@@ -1,0 +1,686 @@
+import {randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {chromium} from 'playwright-core';
+import {nativeAction} from './native-actions.mjs';
+import {collectAX,disposeFrameTarget} from './ax-frames.mjs';
+import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} from './profile-store.mjs';
+import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
+
+const here = new URL('.', import.meta.url);
+const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
+export const rrwebBundle = readFileSync(bundlePath, 'utf8');
+const fixtures = new Map([
+  ['/fixture', readFileSync(new URL('fixture.html', here), 'utf8')],
+  ['/fixture/next', readFileSync(new URL('next.html', here), 'utf8')],
+]);
+const maxWireSize = 600_000;
+const maxEventBytes = 3_000_000;
+const maxResourceSize = 5_000_000;
+const idleTimeout = 30 * 60 * 1000;
+const lifetime = 3 * 60 * 60 * 1000;
+const sessions = new Map(), profileLocks=new Map();
+const MAX_TABS=8;
+let browserPromise;
+
+function siteRegistry() {
+  const filename = process.env.DOM_MIRROR_SITES || new URL('sites.json', here);
+  return JSON.parse(readFileSync(filename, 'utf8'));
+}
+
+function allow(service, address) {
+  try {
+    const url = new URL(address);
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && (service.publicWeb || service.origins.includes(url.origin));
+  } catch {
+    return false;
+  }
+}
+
+function serviceFor(name, url) {
+  const registry = siteRegistry();
+  if(url && (!name || name==='public')) {
+    const address=parseWebURL(url);
+    if(!['http:','https:'].includes(address.protocol))throw Error('Enter an HTTP(S) URL');
+    return {name:'public',site:{publicWeb:true,start:address.href,origins:[]}};
+  }
+  name ||= 'demo';
+  const site = Object.hasOwn(registry, name) ? registry[name] : undefined;
+  if (!site || !Array.isArray(site.origins) || !allow(site, url || site.start)) {
+    throw Error('Choose a registered site: '+Object.keys(registry).join(', ')+'. An operator can enroll additional exact origins in DOM_MIRROR_SITES.');
+  }
+  return {name, site};
+}
+
+function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = chromium.launch({
+      executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+      chromiumSandbox: true,
+      headless: true,
+      // The page cannot make direct HTTP, HTTPS or WebSocket requests. Only the
+      // allowlisted route handler below fetches upstream responses.
+      proxy: {server: 'http://127.0.0.1:9', bypass: '<-loopback>'},
+      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+    }).then(browser => {
+      browser.on('disconnected', () => {
+        browserPromise = undefined;
+        sessions.clear();
+      });
+      return browser;
+    }).catch(error => {browserPromise = undefined; throw error;});
+  }
+  return browserPromise;
+}
+
+async function fetchRoute(route, site) {
+  const req = route.request();
+  if (!allow(site, req.url())) return route.abort('blockedbyclient');
+  const address = new URL(req.url());
+  if (address.origin === 'https://demo.invalid') {
+    const body = fixtures.get(address.pathname);
+    return route.fulfill({status: body ? 200 : 404, contentType:'text/html; charset=utf-8', body:body || ''});
+  }
+  try {
+    const headers = await req.allHeaders();
+    for (const key of ['host','content-length','connection','transfer-encoding','proxy-authorization','accept-encoding']) delete headers[key];
+    const response = await fetch(req.url(), {
+      method:req.method(), headers, body:req.postDataBuffer() || undefined,
+      redirect:'manual', signal:AbortSignal.timeout(12000),
+    });
+    if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
+      if (!allow(site,new URL(response.headers.get('location'), address).href)) {
+        await response.body?.cancel();
+        return route.abort('blockedbyclient');
+      }
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body || []) {
+      size += chunk.byteLength;
+      if (size > maxResourceSize) throw Error('Resource too large');
+      chunks.push(chunk);
+    }
+    const output = Object.fromEntries(response.headers);
+    for (const key of ['content-encoding','content-length','transfer-encoding','connection','set-cookie']) delete output[key];
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) output['set-cookie'] = cookies.join('\n');
+    await route.fulfill({status:response.status,headers:output,body:Buffer.concat(chunks)});
+  } catch {
+    await route.abort('failed').catch(() => {});
+  }
+}
+
+const recorder = rrwebBundle + `
+;(() => {
+  if (window.top !== window) return;
+  rrweb.record({
+    emit: e => __mirrorRecord(e).catch(() => {}),
+    maskInputOptions:{password:true}, recordCanvas:false, recordCrossOriginIframes:false,
+    inlineStylesheet:true, inlineImages:false,
+    sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}
+  });
+})();`;
+
+function onEvent(session,e) {
+  if (e.type === 4) {
+    session.meta = e;
+    return;
+  }
+  if (e.type === 2) {
+    session.generation++;
+    session.snapshotPending = false;
+    session.events = [];
+    session.bytes = 0;
+    session.oversize = false;
+    if (session.meta) append(session, session.meta);
+  }
+  if (session.generation && !session.oversize) append(session,e);
+  wake(session);
+  if (session.bytes > maxEventBytes && !session.snapshotPending) {
+    session.snapshotPending = true;
+    session.page.evaluate(() => rrweb.record.takeFullSnapshot()).catch(() => {});
+  }
+}
+
+function append(session,event) {
+  const bytes = Buffer.byteLength(JSON.stringify(event));
+  if (bytes > maxWireSize - 4096) {
+    session.oversize = true;
+    session.events = [];
+    return;
+  }
+  session.events.push({seq:++session.sequence, event, bytes});
+  session.bytes += bytes;
+}
+
+function tabInfo(session){
+  return {active_tab:session.activeTab?.id,tabs:[...session.tabs.values()].map(t=>({id:t.id,url:t.page.url(),title:t.title||'',active:t===session.activeTab})),...(session.profile?{profile:session.profile}:{})};
+}
+function wake(session){session.revision=(session.revision||0)+1;for(const fn of session.waiters)fn();}
+function checkpoint(session){
+  if(!session.profile||!session.profileReady||!session.context||!session.tabs.size)return Promise.resolve();
+  if(session.checkpoint)return session.checkpoint;
+  const work=(async()=>{
+    const tabs=[...session.tabs.values()].map(t=>t.page.url());
+    const active=Math.max(0,[...session.tabs.values()].indexOf(session.activeTab));
+    const storageState=await session.context.storageState({indexedDB:true});
+    saveProfile(session.owner,session.profile,session.name,{storageState,tabs,active});
+  })();
+  session.checkpoint=work;
+  work.finally(()=>{if(session.checkpoint===work)session.checkpoint=null;}).catch(()=>{});
+  return work;
+}
+function scheduleCheckpoint(session){
+  if(!session.profile||!session.profileReady||session.closing||session.checkpointTimer)return;
+  session.checkpointTimer=setTimeout(()=>{
+    session.checkpointTimer=null;
+    checkpoint(session).catch(()=>console.warn('Browser profile checkpoint failed'));
+  },1200);
+  session.checkpointTimer.unref?.();
+}
+function closeSession(session){
+  if(session.closePromise)return session.closePromise;
+  if(sessions.get(session.id)!==session)return Promise.resolve();
+  session.closing=true;clearTimeout(session.checkpointTimer);wake(session);
+  session.closePromise=(async()=>{
+    try{
+      if(session.profile){
+        try{if(session.checkpoint)await session.checkpoint;await checkpoint(session);}
+        catch{console.warn('Browser profile final checkpoint failed');}
+      }
+      await session.context?.close().catch(()=>{});
+    }finally{if(sessions.get(session.id)===session)sessions.delete(session.id);}
+  })();
+  return session.closePromise;
+}
+const reap=setInterval(()=>{
+  const now=Date.now();
+  for(const session of sessions.values()){
+    if(session.closing)continue;
+    if(now-session.used>idleTimeout||(!session.profile&&now-session.created>lifetime))void serial(session,()=>closeSession(session));
+    else if(session.profile&&!session.closing)checkpoint(session).catch(()=>console.warn('Browser profile checkpoint failed'));
+  }
+},15000);
+reap.unref();
+async function waitSnapshot(session,minimum=0){
+  const until=Date.now()+3000;
+  while((session.generation<=minimum||session.oversize)&&!session.closing&&Date.now()<until)await new Promise(r=>setTimeout(r,25));
+  if(session.generation<=minimum)session.oversize=true;
+}
+function registerTab(session,page){
+  for(const t of session.tabs.values())if(t.page===page)return t;
+  if(session.closing||session.tabs.size>=MAX_TABS){void page.close().catch(()=>{});return null;}
+  const tab={id:randomBytes(12).toString('base64url'),page,title:'',cdp:null};
+  session.tabs.set(tab.id,tab);
+  page.setDefaultTimeout(5000);
+  page.on('frameattached',()=>{if(session.activeTab===tab){session.axEpoch++;wake(session);}});
+  page.on('framedetached',frame=>{disposeFrameTarget(tab,frame);if(session.activeTab===tab){session.axEpoch++;wake(session);}});
+  page.on('framenavigated',frame=>{
+    if(frame!==page.mainFrame()){
+      disposeFrameTarget(tab,frame);
+      if(session.activeTab===tab){session.axEpoch++;wake(session);}
+      return;
+    }
+    if(session.activeTab===tab){
+      session.axEpoch++;
+      session.generation++;
+      session.events=[];session.bytes=0;session.meta=undefined;
+      session.oversize=true;session.sequence++;wake(session);
+      const gen=session.generation;
+      const timer=setTimeout(()=>{
+        if(session.activeTab===tab&&session.generation===gen&&session.oversize&&!session.closing)
+          void page.evaluate(()=>globalThis.rrweb?.record?.takeFullSnapshot?.()).catch(()=>{});
+      },160);
+      timer.unref?.();
+    }
+    scheduleCheckpoint(session);
+  });
+  page.on('domcontentloaded',()=>{void page.title().then(t=>{tab.title=t;wake(session);}).catch(()=>{});});
+  page.on('close',()=>{
+    for(const frame of tab.frameTargets?.keys()||[])disposeFrameTarget(tab,frame);
+    session.tabs.delete(tab.id);wake(session);scheduleCheckpoint(session);
+    if(session.activeTab===tab&&!session.closing)void serial(session,async()=>{
+      if(session.activeTab!==tab)return;
+      const next=session.tabs.values().next().value;
+      if(next)await activateTab(session,next);
+      else await closeSession(session);
+    }).catch(()=>{});
+  });
+  tab.ready=session.context.newCDPSession(page).then(async cdp=>{
+    tab.cdp=cdp;await cdp.send('Accessibility.enable');return cdp;
+  });
+  tab.ready.catch(()=>{});
+  wake(session);return tab;
+}
+async function activateTab(session,tab){
+  if(!tab||tab.page.isClosed())throw Error('Unknown or closed browser tab');
+  const cdp=await tab.ready;
+  if(session.activeTab===tab&&session.cdp===cdp)return;
+  const previous=session.page?.viewportSize();
+  session.activeTab=tab;session.page=tab.page;session.cdp=cdp;
+  session.axEpoch++;session.generation++;session.sequence++;
+  session.events=[];session.bytes=0;session.meta=undefined;session.oversize=true;
+  session.wasPixelFallback=false;session.hasPixels=false;session.snapshotPending=false;
+  await tab.page.bringToFront().catch(()=>{});
+  if(previous){const current=tab.page.viewportSize();if(current&&(current.width!==previous.width||current.height!==previous.height))await tab.page.setViewportSize(previous);}
+  const floor=session.generation;
+  const hasRecorder=await tab.page.evaluate(()=>{
+    if(typeof globalThis.rrweb?.record?.takeFullSnapshot!=='function')return false;
+    rrweb.record.takeFullSnapshot();return true;
+  }).catch(()=>false);
+  if(hasRecorder)await waitSnapshot(session,floor);
+  wake(session);scheduleCheckpoint(session);
+}
+async function navigateTab(session,tab,url){
+  if(url!=='about:blank'){
+    if(!allow(session.site,url))throw Error('Address is outside the registered site origins');
+    if(session.site.publicWeb)await resolvePublic(new URL(url).hostname);
+  }
+  await tab.page.goto(url,{waitUntil:'domcontentloaded',timeout:16000});
+  tab.title=await tab.page.title().catch(()=>tab.title);
+  if(session.activeTab===tab&&session.oversize){
+    const floor=session.generation;
+    const ok=await tab.page.evaluate(()=>{if(typeof globalThis.rrweb?.record?.takeFullSnapshot!=='function')return false;rrweb.record.takeFullSnapshot();return true;}).catch(()=>false);
+    if(ok)await waitSnapshot(session,floor);
+  }
+  wake(session);scheduleCheckpoint(session);
+}
+async function addTab(session,url,activate=true){
+  if(session.tabs.size>=MAX_TABS)throw Error('Browser tab limit reached');
+  const page=await session.context.newPage();
+  const tab=registerTab(session,page);
+  if(!tab)throw Error('Browser tab limit reached');
+  try{
+    if(activate)await activateTab(session,tab);
+    await navigateTab(session,tab,url);
+    return tab;
+  }catch(e){await page.close().catch(()=>{});throw e;}
+}
+async function openProfile(owner,args){
+  const profile=validateProfile(args.profile);
+  if(profile){
+    const previous=loadLast(owner,profile);
+    if(args.resume===true&&!args.url&&!args.service&&previous){
+      if(previous.scope==='public'){const state=loadProfile(owner,profile,'public');const url=state?.tabs?.[state.active];args={...args,url:typeof url==='string'&&url!=='about:blank'?url:previous.url,service:'public'};}
+      else args={...args,service:previous.scope};
+    }
+  }
+  const {name,site}=serviceFor(args.service,args.url);
+  if(site.publicWeb)await resolvePublic(new URL(site.start).hostname);
+  const target=args.url||site.start;
+  const key=profile?profileKey(owner,profile,name):undefined;
+  const closing=key&&[...sessions.values()].find(s=>s.profileKey===key&&s.closing);
+  if(closing?.closePromise)await closing.closePromise;
+  const existing=key&&[...sessions.values()].find(s=>s.profileKey===key&&!s.closing&&s.context);
+  if(existing){
+    return serial(existing,async()=>{
+      existing.used=Date.now();
+      if(args.resume!==true&&existing.page.url()!==target)await navigateTab(existing,existing.activeTab,target);
+      saveLast(owner,profile,name,existing.page.url()==='about:blank'?site.start:existing.page.url());
+      return summarize(existing);
+    });
+  }
+  if(sessions.size>=16||[...sessions.values()].filter(s=>s.owner===owner).length>=5)throw Error('Browser session limit reached. Close an unused session.');
+  const saved=profile?loadProfile(owner,profile,name):null;
+  const session={
+    id:randomBytes(24).toString('base64url'),owner,name,site,profile,profileKey:key,
+    created:Date.now(),used:Date.now(),generation:0,axEpoch:0,sequence:0,events:[],bytes:0,
+    queue:Promise.resolve(),waiters:new Set(),tabs:new Map(),activeTab:null,oversize:true
+  };
+  sessions.set(session.id,session);
+  try{
+    const browser=await getBrowser();
+    const proxy=site.publicWeb?{server:(await publicProxy()).url,bypass:'<-loopback>'}:undefined;
+    const context=await browser.newContext({viewport:{width:920,height:650},serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(saved?{storageState:saved.storageState}:{})});
+    session.context=context;
+    if(!site.publicWeb){
+      await context.route('**/*',route=>fetchRoute(route,site));
+      await context.routeWebSocket('**/*',route=>route.close());
+    }
+    await context.exposeBinding('__mirrorRecord',(source,e)=>{
+      if(session.activeTab?.page===source.page&&source.frame===source.page.mainFrame())onEvent(session,e);
+    });
+    await context.addInitScript({content:recorder});
+    context.on('page',page=>registerTab(session,page));
+    const urls=saved?saved.tabs.filter(u=>typeof u==='string'&&(u==='about:blank'||allow(site,u))).slice(0,MAX_TABS):[];
+    const index=Math.max(0,Math.min(urls.length-1,Number.isInteger(saved?.active)?saved.active:0));
+    const start=args.resume===true&&urls.length?urls[index]:target;
+    const first=await addTab(session,start,true);
+    if(urls.length>1){
+      for(let i=0;i<urls.length&&session.tabs.size<MAX_TABS;i++){
+        if(i===index)continue;
+        try{await addTab(session,urls[i],false);}catch{}
+      }
+    }
+    if(profile){session.profileReady=true;await checkpoint(session);saveLast(owner,profile,name,first.page.url()==='about:blank'?site.start:first.page.url());}
+    return summarize(session);
+  }catch(error){session.profile=undefined;await closeSession(session);throw error;}
+}
+export async function open(owner,args){
+  const profile=validateProfile(args.profile);
+  if(!profile)return openProfile(owner,args);
+  const key=profileKey(owner,profile),previous=profileLocks.get(key)||Promise.resolve();
+  const work=previous.catch(()=>{}).then(()=>openProfile(owner,args));
+  profileLocks.set(key,work);
+  try{return await work;}finally{if(profileLocks.get(key)===work)profileLocks.delete(key);}
+}
+
+function owned(owner,id,siteName) {
+  const session=sessions.get(id);
+  if (!session || session.closing || session.owner!==owner || (siteName && session.name!==siteName) || !session.context) throw Error('Unknown or expired browser session');
+  session.used=Date.now();
+  return session;
+}
+
+function serial(session,fn) {
+  const task=session.queue.then(fn);
+  session.queue=task.catch(()=>{});
+  return task;
+}
+
+async function summarize(session,args={}){
+  const {page,generation}=session;
+  let epoch,docs;
+  // Initial frame attachment may race an AX query. Re-read boundedly rather
+  // than returning actionable references into a superseded document.
+  for(let attempt=0;attempt<5;attempt++){
+    epoch=session.axEpoch;docs=await collectAX(session);
+    if(epoch===session.axEpoch)break;
+    await new Promise(r=>setTimeout(r,40));
+  }
+  const stable=epoch===session.axEpoch;
+  const interactive=new Set(['button','link','heading','textbox','searchbox','checkbox','radio','switch','combobox','listbox','option','menuitem','slider','spinbutton','tab','treeitem']);
+  const usable=n=>!n.ignored&&!['none','generic','InlineTextBox','LineBreak'].includes(n.role?.value);
+  const all=docs.map(doc=>({...doc,nodes:doc.nodes.filter(usable)}));
+  const frameInfo=all.map(doc=>({id:doc.frameId,url:doc.url,nodes:doc.nodes.length,main:doc.root}));
+  const chosen=args.frame_id?all.filter(doc=>doc.frameId===args.frame_id):all;
+  if(!chosen.length)throw Error('Unknown or detached accessibility frame');
+  const limit=Number.isInteger(args.limit)?Math.max(1,Math.min(200,args.limit)):160;
+  const offset=Number.isInteger(args.offset)?Math.max(0,args.offset):0;
+  let candidates=[];
+  if(args.frame_id||offset||args.limit!==undefined){
+    candidates=chosen.flatMap(doc=>doc.nodes.map(node=>({doc,node}))).slice(offset,offset+limit);
+  }else{
+    // Reserve room for nested documents even on a large main page.
+    const lists=chosen.map(doc=>doc.nodes.map(node=>({doc,node})));
+    const main=lists.shift()||[];
+    const reserve=lists.length?Math.min(limit-1,lists.reduce((n,v)=>n+Math.min(v.length,24),0)):0;
+    candidates=main.splice(0,limit-reserve);
+    while(candidates.length<limit&&lists.some(v=>v.length)){
+      for(const list of lists)if(list.length&&candidates.length<limit)candidates.push(list.shift());
+    }
+    if(candidates.length<limit)candidates.push(...main.slice(0,limit-candidates.length));
+  }
+  if(session.axTargetsEpoch!==epoch){session.axTargets=new Map();session.axTargetsEpoch=epoch;}
+  const lines=[];
+  for(const {doc,node} of candidates){
+    const role=node.role?.value,item={role,name:String(node.name?.value||'').slice(0,500)};
+    if(!doc.root)item.frame_id=doc.frameId;
+    if(node.value?.value!==undefined&&!node.properties?.some(p=>p.name==='protected'&&p.value?.value))item.value=String(node.value.value).slice(0,500);
+    for(const prop of node.properties||[])if(['checked','selected','expanded','disabled','level'].includes(prop.name))item[prop.name]=prop.value?.value;
+    if(stable&&interactive.has(role)&&node.backendDOMNodeId){
+      if(doc.root)item.ref=epoch+'.a'+node.backendDOMNodeId;
+      else{
+        item.ref=epoch+'.f'+doc.frameId+'.'+node.backendDOMNodeId;
+        if(session.axTargets.size<8192)session.axTargets.set(item.ref,{cdp:doc.cdp,frame:doc.frame,frameId:doc.frameId,backendNodeId:node.backendDOMNodeId});
+        else delete item.ref;
+      }
+    }
+    if(role!=='StaticText'||item.name)lines.push(item);
+  }
+  const total=chosen.reduce((n,d)=>n+d.nodes.length,0);
+  return {session_id:session.id,service:session.name,url:page.url(),generation,...tabInfo(session),frames:frameInfo,nodes:lines,total,offset,truncated:!stable||offset+candidates.length<total};
+}
+
+// Coordinates are CSS pixels in the real Chromium viewport, never client pixels.
+async function pixelRegions(session,full=false){
+  const page=session.page;
+  const geometry=await page.evaluate((whole)=>{
+    const W=innerWidth,H=innerHeight;
+    const bounds=el=>{
+      const r=el.getBoundingClientRect();
+      const x=Math.max(0,Math.floor(r.left)),y=Math.max(0,Math.floor(r.top));
+      const width=Math.min(W,Math.ceil(r.right))-x,height=Math.min(H,Math.ceil(r.bottom))-y;
+      if(width<2||height<2||getComputedStyle(el).visibility==='hidden')return null;
+      return {x,y,width,height};
+    };
+    let regions=whole?[{x:0,y:0,width:W,height:H}]:[...document.querySelectorAll('canvas,video,iframe,object,embed')].map(bounds).filter(Boolean);
+    // Use one viewport image when a complex page contains too many media surfaces.
+    if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
+    return {regions,W,H,scrollX,scrollY};
+  },full);
+  session.hasPixels=geometry.regions.length>0;
+  let remaining=full?520000:300000;
+  const result=[];
+  for(const rect of geometry.regions){
+    if(remaining<4000)break;
+    try {
+      const clip={x:geometry.scrollX+rect.x,y:geometry.scrollY+rect.y,width:rect.width,height:rect.height,scale:1};
+      let shot=await session.cdp.send('Page.captureScreenshot',{format:'jpeg',quality:60,fromSurface:true,captureBeyondViewport:false,clip});
+      if(shot.data.length>remaining)shot=await session.cdp.send('Page.captureScreenshot',{format:'jpeg',quality:35,fromSurface:true,captureBeyondViewport:false,clip:{...clip,scale:0.65}});
+      if(shot.data.length>remaining)continue;
+      remaining-=shot.data.length;
+      result.push({...rect,jpeg:shot.data});
+    }catch{}
+  }
+  return {regions:result,viewport:{width:geometry.W,height:geometry.H},full:full||geometry.regions.some(r=>r.width===geometry.W&&r.height===geometry.H)};
+}
+
+function changes(session,after) {
+  if(session.oversize)return {session_id:session.id,generation:session.generation,url:session.page.url(),cursor:session.sequence,reset:true,more:false,events:[],fallback:true};
+  const events=session.events;
+  const reset=after===undefined||!events.length||after<events[0].seq||after>session.sequence;
+  const start=reset?0:events.findIndex(e=>e.seq>after);
+  const batch=[];
+  let bytes=0;
+  let cursor=reset?0:after;
+  if(start>=0)for(const entry of events.slice(start)){
+    if(batch.length && bytes+entry.bytes>maxWireSize)break;
+    batch.push(entry.event);bytes+=entry.bytes;cursor=entry.seq;
+  }
+  return {session_id:session.id, generation:session.generation, url:session.page.url(),
+    cursor,reset,more:cursor<session.sequence,events:batch};
+}
+
+export async function snapshot(owner,args,siteName){
+  const session=owned(owner,args.session_id,siteName);
+  if(args.view!=='dom')return readSnapshot(owner,args,siteName,session);
+  session.domReads??=new Map();
+  const key=session.activeTab?.id+':'+String(args.after)+':'+Boolean(args.immediate);
+  const existing=session.domReads.get(key);if(existing)return existing;
+  const work=readSnapshot(owner,args,siteName,session);
+  session.domReads.set(key,work);
+  try{return await work;}finally{if(session.domReads.get(key)===work)session.domReads.delete(key);}
+}
+async function readSnapshot(owner,args,siteName,session){
+  if(!args.immediate && args.view==='dom' && !session.hasPixels && !session.oversize && !session.forcePixels && args.after===session.sequence && session.waiters.size<2) {
+    // Long-poll outside the action queue so an idle viewer never blocks input.
+    await new Promise(resolve=>{
+      const wake=()=>{clearTimeout(timer);session.waiters.delete(wake);resolve();};
+      const timer=setTimeout(wake,5000);
+      session.waiters.add(wake);
+    });
+    owned(owner,args.session_id,siteName);
+  }
+  return serial(session,async()=>{
+    if(args.view==='dom'){
+      const batch=changes(session,args.after);
+      const pixels=await pixelRegions(session,Boolean(batch.fallback||session.forcePixels));
+      if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;}
+      else if(session.wasPixelFallback){Object.assign(batch,changes(session,undefined));}
+      session.wasPixelFallback=Boolean(batch.fallback);
+      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels}}};
+    }
+    if(args.view==='visual'){
+      const pixels=await pixelRegions(session,true);
+      return {structured:await summarize(session),image:pixels.regions[0]?.jpeg};
+    }
+    return {structured:await summarize(session,args)};
+  });
+}
+
+// Long-lived subscription to the actual recorder. No request-per-frame
+// transport. Only graphical content needs a bounded sampling cadence.
+function waitForMirror(session,revision,signal,ms){
+  if(signal.aborted||session.revision!==revision||session.closing)return Promise.resolve();
+  return new Promise(resolve=>{
+    let timer;
+    const finish=()=>{clearTimeout(timer);session.waiters.delete(finish);signal.removeEventListener('abort',finish);resolve();};
+    timer=setTimeout(finish,ms);session.waiters.add(finish);signal.addEventListener('abort',finish,{once:true});
+    if(signal.aborted||session.revision!==revision||session.closing)finish();
+  });
+}
+export function validateSession(owner,id){owned(owner,id);}
+export async function observeMirror(owner,id,after,signal,send){
+  const session=owned(owner,id);
+  let cursor=after,previous='',lastWrite=Date.now();
+  while(!signal.aborted){
+    owned(owner,id);
+    const revision=session.revision;
+    const result=await snapshot(owner,{session_id:id,view:'dom',after:cursor,immediate:true});
+    const frame=result.meta.mirror;
+    cursor=frame.cursor;
+    const value=JSON.stringify(frame);
+    if(value!==previous){await send('mirror',id+':'+cursor,frame);previous=value;lastWrite=Date.now();}
+    else if(Date.now()-lastWrite>=10000){await send('heartbeat','',{});lastWrite=Date.now();}
+    if(frame.more)continue;
+    await waitForMirror(session,revision,signal,session.hasPixels||session.forcePixels||session.oversize?180:10000);
+  }
+}
+export async function act(owner,args,siteName) {
+  const session=owned(owner,args.session_id,siteName);
+  return serial(session,async()=>{
+    if(args.expected_tab&&args.expected_tab!==session.activeTab?.id)throw Error('Active browser tab changed; read browser_snapshot again');
+    if(args.action==='tab_new'){
+      await addTab(session,args.url||(session.site.publicWeb?'about:blank':session.site.start),true);
+      return summarize(session);
+    }
+    if(args.action==='tab_select'){
+      const tab=session.tabs.get(args.tab_id);
+      if(!tab)throw Error('Unknown browser tab');
+      await activateTab(session,tab);return summarize(session);
+    }
+    if(args.action==='tab_close'){
+      const tab=session.tabs.get(args.tab_id||session.activeTab?.id);
+      if(!tab)throw Error('Unknown browser tab');
+      if(session.tabs.size===1){
+        await navigateTab(session,tab,session.site.publicWeb?'about:blank':session.site.start);
+      }else{
+        if(tab===session.activeTab)await activateTab(session,[...session.tabs.values()].find(t=>t!==tab));
+        await tab.page.close();
+      }
+      scheduleCheckpoint(session);return summarize(session);
+    }
+    if(args.action==='close'){
+      await closeSession(session);
+      return {session_id:session.id,closed:true};
+    }
+    if(args.action==='display'){
+      session.forcePixels=args.value==='pixels';return summarize(session);
+    }
+    if(args.action==='resize'){
+      const {width,height}=args;
+      if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>3840||height>2160)throw Error('Invalid viewport dimensions');
+      const old=session.page.viewportSize();
+      if(old.width!==width||old.height!==height)await session.page.setViewportSize({width,height});
+      return {session_id:session.id,generation:session.generation,viewport:session.page.viewportSize()};
+    }
+    if(args.action==='scroll_to'){
+      const match=/^(\d+)\.d(\d+)$/.exec(args.target||'');
+      if(!match||Number(match[1])!==session.generation)throw Error('Stale scroll target');
+      const x=Number(args.x),y=Number(args.y);
+      if(!Number.isFinite(x)||!Number.isFinite(y)||Math.abs(x)>10000000||Math.abs(y)>10000000)throw Error('Invalid scroll position');
+      const id=Number(match[2]),edit_id=String(args.edit_id||'').slice(0,96);
+      const result=await session.page.evaluate(async ({id,x,y,edit_id})=>{
+        const node=rrweb.record.mirror.getNode(id);
+        if(!node)throw Error('Scroll target no longer exists');
+        const target=node.nodeType===9?node.defaultView:node;
+        if(typeof target?.scrollTo!=='function')throw Error('Node cannot scroll');
+        target.scrollTo({left:x,top:y,behavior:'instant'});
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const actual={id,x:node.nodeType===9?target.scrollX:target.scrollLeft,y:node.nodeType===9?target.scrollY:target.scrollTop,edit_id};
+        if(edit_id)await globalThis.__mirrorRecord({type:5,timestamp:Date.now(),data:{tag:'dom-mirror-scroll-ack',payload:actual}});
+        return actual;
+      },{id,x,y,edit_id});
+      return {session_id:session.id,generation:session.generation,scroll:result};
+    }
+
+    if(['click_at','move','down','up','wheel'].includes(args.action)){
+      const vp=session.page.viewportSize();
+      const x=Number(args.x),y=Number(args.y);
+      if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=vp.width||y>=vp.height)throw Error('Coordinates outside current viewport');
+      if(args.action==='click_at')await session.page.mouse.click(x,y);
+      else if(args.action==='move')await session.page.mouse.move(x,y);
+      else if(args.action==='down'){await session.page.mouse.move(x,y);await session.page.mouse.down();}
+      else if(args.action==='up'){await session.page.mouse.move(x,y);await session.page.mouse.up();}
+      else {await session.page.mouse.move(x,y);await session.page.mouse.wheel(Math.max(-2000,Math.min(2000,Number(args.dx)||0)),Math.max(-2000,Math.min(2000,Number(args.dy)||0)));}
+      if(args.action==='wheel'&&args.edit_id)return {session_id:session.id,generation:session.generation};
+      return summarize(session);
+    }
+    if(args.action==='key'){
+      if(!['Enter','Escape','Tab','Shift+Tab','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','Backspace','Delete'].includes(args.key))throw Error('Unsupported key');
+      await session.page.keyboard.press(args.key);return summarize(session);
+    }
+    if(args.action==='type'){await session.page.keyboard.insertText(String(args.value||'').slice(0,4096));return summarize(session);}
+    if(['back','forward','reload'].includes(args.action)){
+      const opt={waitUntil:'domcontentloaded',timeout:16000};
+      if(args.action==='back')await session.page.goBack(opt);
+      else if(args.action==='forward')await session.page.goForward(opt);
+      else await session.page.reload(opt);
+    }else if(args.action==='navigate'){
+      await navigateTab(session,session.activeTab,args.url);
+    }else{
+      if(/^\d+\.f[\w-]+\.\d+$/.test(args.target||'')){
+        const frameTarget=session.axTargets?.get(args.target);
+        if(!frameTarget||session.axTargetsEpoch!==session.axEpoch)throw Error('Stale frame element. Read browser_snapshot again.');
+        await nativeAction(session,frameTarget.backendNodeId,args,frameTarget);
+        return summarize(session);
+      }
+      const match=/^(\d+)\.([ad])(\d+)$/.exec(args.target||'');
+      if(!match||Number(match[1])!==(match[2]==='a'?session.axEpoch:session.generation))throw Error('Stale element. Read browser_snapshot again.');
+      const rrid=Number(match[3]);
+      if(match[2]==='a'){
+        await nativeAction(session,rrid,args);
+        return summarize(session);
+      }
+      const handle=await session.page.evaluateHandle(id=>rrweb.record.mirror.getNode(id),rrid);
+      try{
+        const el=handle.asElement();
+        if(!el)throw Error('Element no longer exists');
+        switch(args.action){
+          case 'click': await el.click({timeout:4000});break;
+          case 'fill': {
+            await el.fill(args.value,{timeout:4000});
+            if(args.edit_id){
+              // The recorder observes setters on a zero-delay timer. Place
+              // the receipt after them, in the same ordered event stream.
+              await el.evaluate(async (node,{id,edit_id})=>{
+                await new Promise(resolve=>setTimeout(resolve,0));
+                const password=node.tagName==='INPUT'&&node.type==='password';
+                const value=String(node.value??node.textContent??'');
+                await globalThis.__mirrorRecord({type:5,timestamp:Date.now(),data:{
+                  tag:'dom-mirror-input-ack',payload:{id,edit_id,...(password?{masked:true}:{value})}
+                }});
+              },{id:rrid,edit_id:args.edit_id});
+              return {session_id:session.id,generation:session.generation,edit_id:args.edit_id};
+            }
+            break;
+          }
+          case 'select': await el.selectOption(args.value,{timeout:4000});break;
+          case 'focus': await el.focus();break;
+          case 'press': if(!['Enter','Escape','Tab','Shift+Tab','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End'].includes(args.key))throw Error('Unsupported key');await el.press(args.key,{timeout:4000});break;
+          default:throw Error('Unsupported action');
+        }
+      }finally{await handle.dispose();}
+    }
+    return summarize(session);
+  }).finally(()=>{scheduleCheckpoint(session);wake(session);});
+}
+
+export async function shutdown() {
+  clearInterval(reap);
+  await Promise.all([...sessions.values()].map(closeSession));
+  if(browserPromise)await (await browserPromise).close();
+  await closePublicProxy();
+}

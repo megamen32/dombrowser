@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import {open,snapshot,act,shutdown} from './browser.mjs';
+try{
+ const owner='hybrid-owner';
+ const p=await open(owner,{service:'demo'});
+ const get=(nodes,role,name)=>nodes.find(n=>n.role===role&&n.name===name)?.ref;
+ const first=(await snapshot(owner,{session_id:p.session_id,view:'dom'})).meta.mirror;
+ assert.ok(first.events.some(e=>e.type===2),'Missing full HTML snapshot');
+ const region=first.pixels.regions.find(r=>r.width<first.pixels.viewport.width&&r.jpeg);
+ assert.ok(region,'Missing pixel region');
+ assert.equal(Buffer.from(region.jpeg,'base64').subarray(0,2).toString('hex'),'ffd8');
+ console.log('PASS DOM plus canvas JPEG',region.width,region.height);
+ const q=await act(owner,{session_id:p.session_id,action:'click_at',x:region.x+region.width/2,y:region.y+region.height/2});
+ assert.ok(q.nodes.some(n=>n.name.includes('Canvas clicks: 1')),'Canvas pointer click not reflected in AX');
+ const second=(await snapshot(owner,{session_id:p.session_id,view:'dom',after:first.cursor})).meta.mirror;
+ assert.notEqual(second.pixels.regions[0].jpeg,region.jpeg,'Canvas update did not reach pixel stream');
+ console.log('PASS Canvas click and image change');
+ await act(owner,{session_id:p.session_id,action:'fill',target:get(q.nodes,'textbox','Поиск'),value:'hybrid test'});
+ await act(owner,{session_id:p.session_id,action:'click',target:get(q.nodes,'button','Выполнить')});
+ await new Promise(r=>setTimeout(r,350));
+ const a=(await snapshot(owner,{session_id:p.session_id})).structured;
+ assert.ok(a.nodes.some(n=>n.name.includes('Результат: hybrid test')));
+ console.log('PASS semantic form interaction in same browser');
+ await act(owner,{session_id:p.session_id,action:'display',value:'pixels'});
+ const full=(await snapshot(owner,{session_id:p.session_id,view:'dom'})).meta.mirror;
+ assert.ok(full.fallback && full.pixels.regions.length && full.pixels.regions[0].width===full.pixels.viewport.width);
+ await act(owner,{session_id:p.session_id,action:'display',value:'dom'});
+ const back=(await snapshot(owner,{session_id:p.session_id,view:'dom',after:full.cursor})).meta.mirror;
+ assert.ok(!back.fallback&&back.events.some(e=>e.type===2));
+ console.log('PASS full screenshot fallback and return to semantic DOM');
+}finally{await shutdown();}

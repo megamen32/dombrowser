@@ -1,0 +1,33 @@
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {dirname,resolve,join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
+const escapeScript=s=>s.replace(/<\/script/gi,'<\\/script');
+// All hosts consume this same generated viewer.
+export function buildViewer(){
+ return read('widget.html')
+ .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
+ .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
+ .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
+ .replace('/* DOM_MIRROR_VIEW */',()=>escapeScript(read('widget.js')));
+}
+export function writeAirlockViewer(dir){
+  mkdirSync(dir,{recursive:true});
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','input-sync.js','widget.js'].map(read).join('\n;\n');
+  const css=read('viewer-style.css');
+  const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
+  const js=asset('js',script),style=asset('css',css);
+  writeFileSync(join(dir,js),script);writeFileSync(join(dir,style),css);
+  const html=read('widget.html').replace('<style>/* VIEWER_STYLE */</style>','<link rel="stylesheet" href="/static/'+style+'">')
+   .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/static/'+js+'"></script>')
+   .replace('<script>/* DOM_INPUT_SYNC */</script>','').replace('<script>/* DOM_MIRROR_VIEW */</script>','');
+  writeFileSync(join(dir,'viewer.html'),html);
+  writeFileSync(join(dir,'viewer-manifest.json'),JSON.stringify({js,style},null,2)+'\n');
+  return {js,style};
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ const out=process.argv[2];if(!out)throw Error('Usage: node viewer-bundle.mjs OUTPUT.html | --airlock DIR');
+ if(out==='--airlock'){console.log(writeAirlockViewer(process.argv[3]));process.exit(0);}
+ mkdirSync(dirname(resolve(out)),{recursive:true});writeFileSync(out,buildViewer());console.log('Generated canonical DOMBrowser viewer: '+out);
+}

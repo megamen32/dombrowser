@@ -1,0 +1,19 @@
+{
+  "name": "dombrowser",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test --test-concurrency=1 test.mjs public-proxy.test.mjs hybrid-test.mjs profile-test.mjs profile-restart-test.mjs frame-test.mjs mcp-auth-test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "playwright-core": "1.65.1",
+    "rrweb": "2.2.2",
+    "ipaddr.js": "1.9.1"
+  }
+}

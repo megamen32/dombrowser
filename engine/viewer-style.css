@@ -1,0 +1,14 @@
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}body{background:#18191d;font:14px system-ui,sans-serif;--bar-bottom:max(8px,env(safe-area-inset-bottom,0px))}
+#surface{position:absolute;inset:0;background:white;overflow:hidden;overscroll-behavior:contain}.replayer-wrapper{position:relative}.replayer-mouse,.replayer-mouse-tail{display:none!important}#surface iframe{display:block;border:0;pointer-events:auto!important}
+#nav,.foot{position:fixed;left:50%;transform:translateX(-50%);max-width:calc(100% - 16px);color:#f6f6f7;border:1px solid rgba(255,255,255,.18);background:rgba(28,30,34,.94);box-shadow:0 3px 15px rgba(0,0,0,.24);backdrop-filter:blur(18px);z-index:10000}
+#nav{bottom:var(--bar-bottom);display:flex;align-items:center;gap:2px;width:680px;margin:0;padding:4px;border-radius:999px}
+#nav button{display:grid;place-items:center;flex:0 0 36px;height:36px;padding:0;border:0;border-radius:50%;color:inherit;background:transparent;cursor:pointer}
+#nav button:enabled:hover{background:rgba(255,255,255,.13)}#nav button:disabled{color:#84878b;cursor:default}#nav button[aria-pressed=true]{color:#44d07b;background:#44d07b19}
+#nav input{flex:1;min-width:0;height:34px;padding:0 12px;border:1px solid rgba(255,255,255,.2);border-radius:999px;background:#232529;color:white;font:inherit}#nav input::placeholder{color:#aeb0b3}#nav :focus-visible{outline:2px solid #44d07b;outline-offset:-2px}
+.foot{bottom:calc(var(--bar-bottom) + 53px);width:max-content;padding:7px 12px;border-radius:12px;font-size:12px;overflow-wrap:anywhere;text-align:center}.foot[hidden]{display:none}[role=alert]{color:#ffb7bf}
+@media(max-width:380px){#nav button{flex-basis:30px}}
+
+#tabbar{position:fixed;top:max(6px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:10001;display:flex;align-items:center;gap:3px;max-width:calc(100% - 16px);width:min(420px,calc(100% - 16px));padding:4px;color:#f6f6f7;background:rgba(28,30,34,.94);border:1px solid #ffffff25;border-radius:999px;box-shadow:0 3px 15px #0003;backdrop-filter:blur(18px)}
+#tabbar[hidden]{display:none}#tabs{min-width:0;flex:1;height:28px;border:0;border-radius:999px;padding:0 9px;background:#232529;color:inherit;font:inherit;text-overflow:ellipsis}#tabbar button{display:grid;place-items:center;flex:0 0 30px;height:30px;border:0;border-radius:50%;color:inherit;background:transparent;cursor:pointer}#tabbar button:hover{background:#ffffff20}
+
+#no-dom-surface{display:none!important}

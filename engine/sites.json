@@ -1,0 +1,10 @@
+{
+  "demo": {
+    "start": "https://demo.invalid/fixture",
+    "origins": ["https://demo.invalid"]
+  },
+  "example": {
+    "start": "https://example.com/",
+    "origins": ["https://example.com", "https://www.iana.org"]
+  }
+}
