@@ -6,9 +6,19 @@ import ipaddr from 'ipaddr.js';
 // The ordinary Web mode uses the actual browser network stack (TLS, cookies,
 // redirects and WebSocket), not fetch/fulfill. Resolve once, validate and dial
 // the selected IP. The listener is loopback-only and lives with this process.
-export function isPublicAddress(value,allowPrivate=false) {
+// Operator-trusted extra destinations, e.g. a local SNI proxy that the
+// network's resolver answers with (DOM_MIRROR_ALLOW_ADDRESSES=203.0.113.1/32).
+export function parseAllowList(raw){
+  return String(raw||'').split(/[\s,]+/).filter(Boolean).map(c=>{
+    const [addr,bits]=c.includes('/')?ipaddr.parseCIDR(c):[ipaddr.parse(c),ipaddr.parse(c).kind()==='ipv4'?32:128];
+    return [addr,bits];
+  });
+}
+const operatorAllow=parseAllowList(process.env.DOM_MIRROR_ALLOW_ADDRESSES);
+export function isPublicAddress(value,allowPrivate=false,allowList=operatorAllow) {
   try {
     const address=ipaddr.process(value);
+    if(allowList.some(([net,bits])=>net.kind()===address.kind()&&address.match(net,bits)))return true;
     const range=address.range();
     if(address.kind()==='ipv4'&&['168.63.129.16','172.17.0.1'].includes(address.toString()))return false;
     if(address.kind()==='ipv6'&&address.toNormalizedString()===ipaddr.parse('fd00:ec2::254').toNormalizedString())return false;
@@ -23,11 +33,55 @@ export function parseWebURL(raw) {
   if(!['http:','https:','ws:','wss:'].includes(u.protocol)||!u.hostname||u.username||u.password)throw Error('Expected HTTP(S) destination');
   return u;
 }
-export async function resolvePublic(host,lookupFn=lookup,allowPrivate=process.env.DOM_MIRROR_ALLOW_PRIVATE_NETWORKS==='1') {
+// Optional upstream egress (residential/mobile proxy, corporate egress).
+// Pure: parses configuration, performs no I/O.
+export function parseUpstream(raw){
+  if(!raw)return null;
+  const u=new URL(raw);
+  if(u.protocol!=='http:'||!u.hostname||u.pathname!=='/'&&u.pathname!==''||u.search)throw Error('DOM_MIRROR_UPSTREAM_PROXY must be http://[user:pass@]host:port');
+  const auth=u.username?'Basic '+Buffer.from(decodeURIComponent(u.username)+':'+decodeURIComponent(u.password)).toString('base64'):undefined;
+  return {host:u.hostname.replace(/^\[|\]$/g,''),port:Number(u.port||80),auth};
+}
+const upstream=()=>parseUpstream(process.env.DOM_MIRROR_UPSTREAM_PROXY);
+export async function resolvePublic(host,lookupFn=lookup,allowPrivate=process.env.DOM_MIRROR_ALLOW_PRIVATE_NETWORKS==='1',via=upstream()) {
   const name=host.replace(/^\[|\]$/g,'');
+  // With an upstream egress the upstream resolves names on its own network;
+  // literal addresses are still checked here.
+  if(via&&!net.isIP(name)){
+    if(/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(name))throw Error('Non-public or protected address is not allowed by the browser network policy');
+    return {address:name,family:0,upstream:true};
+  }
   const answers=net.isIP(name)?[{address:name,family:net.isIP(name)}]:await lookupFn(name,{all:true,verbatim:true});
   if(!answers.length||answers.some(a=>!isPublicAddress(a.address,allowPrivate)))throw Error('Non-public or protected address is not allowed by the browser network policy');
   return answers[0];
+}
+// Opens a raw TCP stream to the destination, directly or as an HTTP CONNECT
+// tunnel through the upstream egress.
+function dialTunnel(addr,port){
+  const via=upstream();
+  return new Promise((resolve,reject)=>{
+    const direct=!(addr.upstream&&via);
+    const socket=direct?net.connect({host:addr.address,port,family:addr.family}):net.connect({host:via.host,port:via.port});
+    socket.setTimeout(20000,()=>socket.destroy(Error('timeout')));
+    socket.once('error',reject);
+    socket.once('connect',()=>{
+      if(direct){socket.setTimeout(0);socket.removeListener('error',reject);resolve(socket);return;}
+      const target=(net.isIPv6(addr.address)?'['+addr.address+']':addr.address)+':'+port;
+      socket.write('CONNECT '+target+' HTTP/1.1\r\nHost: '+target+'\r\n'+(via.auth?'Proxy-Authorization: '+via.auth+'\r\n':'')+'\r\n');
+      let buf=Buffer.alloc(0);
+      const onData=chunk=>{
+        buf=Buffer.concat([buf,chunk]);
+        const end=buf.indexOf('\r\n\r\n');
+        if(end<0){if(buf.length>16384)socket.destroy(Error('Upstream header too large'));return;}
+        socket.removeListener('data',onData);
+        if(!/^HTTP\/1\.[01] 200/.test(buf.subarray(0,end).toString('latin1'))){socket.destroy();reject(Error('Upstream refused'));return;}
+        socket.setTimeout(0);socket.removeListener('error',reject);
+        const rest=buf.subarray(end+4);if(rest.length)socket.unshift(rest);
+        resolve(socket);
+      };
+      socket.on('data',onData);
+    });
+  });
 }
 let serverPromise;
 export async function publicProxy() {
@@ -44,6 +98,8 @@ export async function publicProxy() {
       const addr=await resolvePublic(u.hostname);
       const headers={...req.headers,host:u.host};
       delete headers['proxy-authorization'];delete headers['proxy-connection'];
+      const via=upstream();
+      if(addr.upstream&&via)return {hostname:via.host,port:via.port,method:req.method,path:'http://'+u.host+u.pathname+u.search,headers:{...headers,...(via.auth?{'proxy-authorization':via.auth}:{})},agent:false};
       return {hostname:addr.address,family:addr.family,port:Number(u.port||80),method:req.method,path:u.pathname+u.search,headers,agent:false};
     }
     server.on('request',async(req,res)=>{
@@ -58,10 +114,10 @@ export async function publicProxy() {
         const u=parseWebURL('https://'+req.url);
         if(u.pathname!=='/'||u.search||u.hash)throw Error('Invalid CONNECT target');
         const addr=await resolvePublic(u.hostname);
-        const upstream=net.connect({host:addr.address,port:Number(u.port||443),family:addr.family});
+        const port=Number(u.port||443);
+        const upstream=await dialTunnel(addr,port);
         attach(upstream);
-        upstream.setTimeout(20000,()=>upstream.destroy());
-        upstream.once('connect',()=>{upstream.setTimeout(0);client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);client.pipe(upstream).pipe(client);});
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);client.pipe(upstream).pipe(client);
         upstream.on('error',()=>client.destroy());client.on('close',()=>upstream.destroy());upstream.on('close',()=>client.destroy());
       }catch{client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');}
     });

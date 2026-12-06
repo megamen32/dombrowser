@@ -5,12 +5,19 @@ import {fileURLToPath} from 'node:url';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const escapeScript=s=>s.replace(/<\/script/gi,'<\\/script');
 // All hosts consume this same generated viewer.
-export function buildViewer(){
+function assemble(host){
  return read('widget.html')
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
- .replace('/* DOM_MIRROR_VIEW */',()=>escapeScript(read('widget.js')));
+ .replace('/* DOM_MIRROR_VIEW */',()=>escapeScript(read('widget.js')))
+ .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
+}
+export function buildViewer(){return assemble('');}
+// The standalone /view page: same viewer, plus the live HTTP/SSE transport
+// installed before the view script subscribes to it.
+export function buildLiveViewer(){
+ return assemble(read('live-host.js'));
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
@@ -21,7 +28,7 @@ export function writeAirlockViewer(dir){
   writeFileSync(join(dir,js),script);writeFileSync(join(dir,style),css);
   const html=read('widget.html').replace('<style>/* VIEWER_STYLE */</style>','<link rel="stylesheet" href="/static/'+style+'">')
    .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/static/'+js+'"></script>')
-   .replace('<script>/* DOM_INPUT_SYNC */</script>','').replace('<script>/* DOM_MIRROR_VIEW */</script>','');
+   .replace('<script>/* DOM_INPUT_SYNC */</script>','').replace('<script>/* DOM_LIVE_HOST */</script>','').replace('<script>/* DOM_MIRROR_VIEW */</script>','');
   writeFileSync(join(dir,'viewer.html'),html);
   writeFileSync(join(dir,'viewer-manifest.json'),JSON.stringify({js,style},null,2)+'\n');
   return {js,style};

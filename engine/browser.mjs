@@ -52,6 +52,18 @@ function serviceFor(name, url) {
   return {name, site};
 }
 
+// Headless Chromium announces itself as "HeadlessChrome" in the UA string
+// and client hints; many sites (Google included) answer that with 429 or a
+// wall. Present the ordinary desktop Chrome identity of the same version.
+export function desktopIdentity(version,platform=process.platform){
+  const major=String(version).split('.')[0];
+  const os=platform==='darwin'?'Macintosh; Intel Mac OS X 10_15_7':platform==='win32'?'Windows NT 10.0; Win64; x64':'X11; Linux x86_64';
+  const userAgent=process.env.DOM_MIRROR_USER_AGENT||'Mozilla/5.0 ('+os+') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/'+major+'.0.0.0 Safari/537.36';
+  const brands=[{brand:'Chromium',version:major},{brand:'Google Chrome',version:major},{brand:'Not_A Brand',version:'24'}];
+  const platformName=platform==='darwin'?'macOS':platform==='win32'?'Windows':'Linux';
+  return {userAgent,metadata:{brands,fullVersionList:brands.map(b=>({...b,version:b.brand==='Not_A Brand'?'24.0.0.0':String(version)})),platform:platformName,platformVersion:'',architecture:'x86',model:'',mobile:false}};
+}
+
 function getBrowser() {
   if (!browserPromise) {
     browserPromise = chromium.launch({
@@ -61,7 +73,8 @@ function getBrowser() {
       // The page cannot make direct HTTP, HTTPS or WebSocket requests. Only the
       // allowlisted route handler below fetches upstream responses.
       proxy: {server: 'http://127.0.0.1:9', bypass: '<-loopback>'},
-      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+      // AutomationControlled sets navigator.webdriver=true, an instant bot signal.
+      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-blink-features=AutomationControlled'],
     }).then(browser => {
       browser.on('disconnected', () => {
         browserPromise = undefined;
@@ -248,7 +261,9 @@ function registerTab(session,page){
     }).catch(()=>{});
   });
   tab.ready=session.context.newCDPSession(page).then(async cdp=>{
-    tab.cdp=cdp;await cdp.send('Accessibility.enable');return cdp;
+    tab.cdp=cdp;
+    if(session.identity)await cdp.send('Emulation.setUserAgentOverride',{userAgent:session.identity.userAgent,acceptLanguage:'en-US,en;q=0.9',userAgentMetadata:session.identity.metadata});
+    await cdp.send('Accessibility.enable');return cdp;
   });
   tab.ready.catch(()=>{});
   wake(session);return tab;
@@ -332,7 +347,8 @@ async function openProfile(owner,args){
   try{
     const browser=await getBrowser();
     const proxy=site.publicWeb?{server:(await publicProxy()).url,bypass:'<-loopback>'}:undefined;
-    const context=await browser.newContext({viewport:{width:920,height:650},serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(saved?{storageState:saved.storageState}:{})});
+    const identity=desktopIdentity(browser.version());
+    const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(saved?{storageState:saved.storageState}:{})});
     session.context=context;
     if(!site.publicWeb){
       await context.route('**/*',route=>fetchRoute(route,site));
@@ -342,6 +358,7 @@ async function openProfile(owner,args){
       if(session.activeTab?.page===source.page&&source.frame===source.page.mainFrame())onEvent(session,e);
     });
     await context.addInitScript({content:recorder});
+    session.identity=identity;
     context.on('page',page=>registerTab(session,page));
     const urls=saved?saved.tabs.filter(u=>typeof u==='string'&&(u==='about:blank'||allow(site,u))).slice(0,MAX_TABS):[];
     const index=Math.max(0,Math.min(urls.length-1,Number.isInteger(saved?.active)?saved.active:0));

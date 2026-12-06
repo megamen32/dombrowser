@@ -1,1 +1,47 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Тестовая страница DOM Mirror</title><style>body{font:17px system-ui;margin:0;color:#172435;background:#eef2f5}main{max-width:720px;margin:40px auto;padding:32px;background:white;border-radius:20px}h1{margin-top:0;font-size:31px}label{display:block;margin:18px 0 7px;font-weight:600}input[type=text],select{display:block;width:100%;padding:11px;border:1px solid #8895a4;border-radius:8px;box-sizing:border-box;font:inherit}button,a{font:inherit}button{padding:12px 18px;background:#1758aa;color:white;border:0;border-radius:8px;margin:20px 0;cursor:pointer}output{display:block;background:#e7f7ec;padding:14px;border-radius:8px;margin-bottom:15px}a{color:#1758aa}</style></head><body><main><h1>Тестовый удалённый браузер</h1><p>Эта страница работает в отдельном Chromium, а не внутри Airlock.</p><canvas id="canvas-test" width="200" height="70" style="position:absolute;left:8px;top:8px;width:62px;height:45px;display:block;border:1px solid #ddd"></canvas><output id="canvas-result" aria-live="polite" style="position:absolute;left:8px;top:55px;font-size:11px;padding:2px">Canvas clicks: 0</output><form id="form"><label for="search">Поиск</label><input id="search" type="text" placeholder="Введите запрос"><label for="mode">Режим</label><select id="mode"><option value="quick">Быстрый</option><option value="deep">Глубокий</option></select><label><input type="checkbox" id="enabled"> Дополнительная опция</label><button type="submit">Выполнить</button></form><output id="result" role="status" aria-live="polite">Ожидаю действие</output><a href="/fixture/next">Открыть следующую страницу</a><section style="margin-top:24px"><button type="button" id="profile-save">Save test browser state</button><output id="profile-result" role="status">Stored test state: empty</output><a href="/fixture/next" target="_blank">Open test tab</a></section><section class="rr-block" style="margin-top:24px"><button type="button" id="native-only" onclick="document.querySelector('#native-result').textContent='Native AX passed'">Native-only button</button><output id="native-result" role="status">Native AX pending</output></section><section style="margin-top:24px"><h2>Проверка прокрутки</h2><div id="scroll-test" tabindex="0" style="height:140px;overflow:auto;border:1px solid #bbc6d1;border-radius:8px"><div style="height:900px;padding:8px">Начало вложенной области</div><p>Конец вложенной области</p></div><output id="scroll-result" role="status">Позиция: 0</output><div style="height:700px"></div><p id="page-end">Конец страницы</p></section></main><script>document.querySelector('#form').onsubmit=e=>{e.preventDefault();const x=document.querySelector('#search').value,m=document.querySelector('#mode').value,c=document.querySelector('#enabled').checked;document.querySelector('#result').textContent='Обрабатываю…';setTimeout(()=>document.querySelector('#result').textContent='Результат: '+x+' · '+m+' · '+(c?'да':'нет'),150);};</script><script>(()=>{let c=document.querySelector("#canvas-test"),g=c.getContext("2d"),n=0;function paint(){g.fillStyle=n%2?"#008800":"#a020d0";g.fillRect(0,0,200,70);g.fillStyle="white";g.font="20px sans-serif";g.fillText("Canvas "+n,15,40);}c.onclick=()=>{n++;paint();document.querySelector("#canvas-result").textContent="Canvas clicks: "+n;};paint();})();</script><script>(()=>{const e=document.querySelector('#scroll-test'),o=document.querySelector('#scroll-result');e.addEventListener('scroll',()=>o.textContent='Позиция: '+Math.round(e.scrollTop));window.addEventListener('scroll',()=>document.querySelector('#page-end').textContent='Страница: '+Math.round(scrollY));})();</script><script>(()=>{const out=document.querySelector('#profile-result');const update=()=>{out.textContent=localStorage.getItem('dom-profile-test')==='ready'&&document.cookie.includes('dom_profile_test=ready')?'Stored test state: ready':'Stored test state: empty';};document.querySelector('#profile-save').onclick=()=>{localStorage.setItem('dom-profile-test','ready');document.cookie='dom_profile_test=ready; Path=/; Max-Age=86400; Secure; SameSite=Lax';update();};update();})();</script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>DOMBrowser test fixture</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:16px;min-height:2400px}
+#scroll-test{height:160px;overflow:auto;border:1px solid #888;margin:12px 0}
+#scroll-test .inner{height:1200px;background:linear-gradient(#eef,#fee)}
+canvas{border:1px solid #444;display:block;margin:8px 0}
+</style>
+</head>
+<body>
+<h1>Тестовая форма</h1>
+<form id="form">
+  <label>Поиск <input id="search" type="text" name="q"></label>
+  <label>Режим <select id="mode"><option value="quick">Быстрый</option><option value="deep">Глубокий</option></select></label>
+  <label><input id="exact" type="checkbox"> Дополнительная опция</label>
+  <button id="run" type="submit">Выполнить</button>
+</form>
+<output id="result" role="status">Результат: —</output>
+<p id="stored" role="status">Stored test state: empty</p>
+<button id="save" type="button">Save test browser state</button>
+<p><a id="next" href="/fixture/next">Открыть следующую страницу</a> · <a id="popup" href="/fixture/next" target="_blank">Open test tab</a></p>
+<div class="rr-block"><button id="native" type="button">Native-only button</button><span id="native-out" role="status"></span></div>
+<canvas id="canvas" width="240" height="120" aria-label="Тестовый холст"></canvas>
+<p id="canvas-out" role="status">Canvas clicks: 0</p>
+<div id="scroll-test" tabindex="0" aria-label="Прокрутка"><div class="inner">Прокручиваемая область</div></div>
+<p id="scroll-out" role="status">Позиция: 0</p>
+<script>
+const $=s=>document.querySelector(s);
+$('#form').addEventListener('submit',e=>{
+  e.preventDefault();
+  $('#result').textContent='Результат: '+$('#search').value+' · '+$('#mode').value+' · '+($('#exact').checked?'да':'нет');
+});
+$('#native').addEventListener('click',()=>{$('#native-out').textContent='Native AX passed';});
+const stored=()=>{$('#stored').textContent='Stored test state: '+(localStorage.getItem('dombrowser-test')&&document.cookie.includes('dombrowser_test=ready')?'ready':'empty');};
+$('#save').addEventListener('click',()=>{localStorage.setItem('dombrowser-test','ready');document.cookie='dombrowser_test=ready; path=/; max-age=86400; secure; samesite=lax';stored();});
+stored();
+const canvas=$('#canvas'),ctx=canvas.getContext('2d');let clicks=0;
+function draw(){ctx.fillStyle=clicks%2?'#2a6':'#c33';ctx.fillRect(0,0,240,120);ctx.fillStyle='#fff';ctx.font='20px sans-serif';ctx.fillText('clicks '+clicks,20,66);}
+canvas.addEventListener('click',()=>{clicks++;draw();$('#canvas-out').textContent='Canvas clicks: '+clicks;});
+draw();
+$('#scroll-test').addEventListener('scroll',e=>{$('#scroll-out').textContent='Позиция: '+Math.round(e.target.scrollTop);});
+</script>
+</body>
+</html>

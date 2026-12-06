@@ -13,7 +13,7 @@
     clearTimeout(resizeTimer);resizeTimer=setTimeout(resizeViewport,80);
   }
   async function resizeViewport(){
-    if(!session||disposed||document.hidden||resizeBusy)return;
+    if(!session||disposed||document.hidden||resizeBusy||document.body.hasAttribute('data-readonly'))return;
     const width=Math.min(3840,Math.floor(root.clientWidth)),height=Math.min(2160,Math.floor(root.clientHeight));
     if(width<1||height<1)return;
     const key=width+'x'+height;if(key===lastSize)return;
