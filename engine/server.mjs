@@ -72,7 +72,7 @@ function makeServer(siteName){
           // A link a human can open in any browser to watch and take over.
           const result={...opened,viewer_url:live.link(opened.session_id,'control'),watch_url:live.link(opened.session_id,'watch')};
           const sites=JSON.parse(readFileSync(registryPath,'utf8'));
-          return withText(visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))}),'session_id='+result.session_id+'\nviewer_url='+result.viewer_url+' (show this link to the human: live view, they can take over)\n'+await compactSnapshot(owner,result.session_id,siteName,{limit:80}));
+          return withText(visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))}),'session_id='+result.session_id+'\n'+await compactSnapshot(owner,result.session_id,siteName,{limit:80})+(/^https?:/.test(result.viewer_url)?'\nviewer_url='+result.viewer_url+' (give this link to the human: live view, they can watch and take over)':''));
         }
         case 'browser_snapshot': {
           const {query,role,...rest}=args;
