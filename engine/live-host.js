@@ -44,6 +44,7 @@
  window.DOMBrowserTransport=Object.freeze({
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
+  start(){},
  });
  (async()=>{
   try{
