@@ -8,6 +8,7 @@ import {ListToolsRequestSchema,CallToolRequestSchema,ListResourcesRequestSchema,
 import {open,snapshot,act,shutdown} from './browser.mjs';
 import {buildViewer} from './viewer-bundle.mjs';
 import {agentSpecs,agentToolNames,callAgentTool,compactSnapshot} from './agent-tools.mjs';
+import {createLiveView} from './live-view.mjs';
 
 const resource='ui://dom-mirror/browser-v1.html';
 const mime='text/html;profile=mcp-app';
@@ -24,6 +25,7 @@ const expected=digest('Bearer '+secret);
 // Standalone MCP is explicitly single-tenant: authenticated clients of this
 // deployment share one owner. Untrusted request metadata never sets identity.
 const owner=digest('dombrowser:single-tenant:v1').toString('hex');
+const live=createLiveView({secret,owner});
 const text={type:'string'};
 const fields=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const sid={...text,description:'Browser session returned by browser_open.'};
@@ -66,9 +68,11 @@ function makeServer(siteName){
       switch(req.params.name){
         case 'browser_open': {
           if(siteName && args.service!==undefined && args.service!==siteName)throw Error('This MCP is bound to site '+siteName);
-          const result=await open(owner,siteName?{...args,service:siteName}:args);
+          const opened=await open(owner,siteName?{...args,service:siteName}:args);
+          // A link a human can open in any browser to watch and take over.
+          const result={...opened,viewer_url:live.link(opened.session_id,'control'),watch_url:live.link(opened.session_id,'watch')};
           const sites=JSON.parse(readFileSync(registryPath,'utf8'));
-          return withText(visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))}),'session_id='+result.session_id+'\n'+await compactSnapshot(owner,result.session_id,siteName,{limit:80}));
+          return withText(visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))}),'session_id='+result.session_id+'\nviewer_url='+result.viewer_url+' (show this link to the human: live view, they can take over)\n'+await compactSnapshot(owner,result.session_id,siteName,{limit:80}));
         }
         case 'browser_snapshot': {
           const {query,role,...rest}=args;
@@ -95,6 +99,7 @@ export const listener=http.createServer(async(req,res)=>{
     res.writeHead(200,{'Content-Type':'application/json'}).end('{"ready":true}');return;
   }
   const pathname=new URL(req.url,'http://127.0.0.1').pathname;
+  if(await live.handle(req,res,pathname))return;
   const siteMatch=/^\/sites\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/mcp$/.exec(pathname);
   if(pathname!=='/mcp' && !siteMatch){res.writeHead(404).end();return;}
   if(!timingSafeEqual(expected,digest(req.headers.authorization||''))){res.writeHead(401).end();return;}

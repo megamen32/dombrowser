@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isPublicAddress,resolvePublic,parseWebURL,publicProxy,closePublicProxy} from './public-proxy.mjs';
+import {isPublicAddress,resolvePublic,parseWebURL,parseUpstream,publicProxy,closePublicProxy} from './public-proxy.mjs';
 import http from 'node:http';
 import net from 'node:net';
 test('public IPs only and DNS pinning',async()=>{
@@ -21,4 +21,12 @@ test('proxy refuses HTTP and CONNECT to private address',async()=>{
   const result=await new Promise((resolve,reject)=>{const s=net.connect({host:u.hostname,port:Number(u.port)},()=>s.write('CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n'));s.once('data',b=>{resolve(b.toString());s.destroy();});s.on('error',reject);});
   assert.match(result,/403 Forbidden/);
  }finally{await closePublicProxy();}
+});test('upstream egress configuration',async()=>{
+ assert.equal(parseUpstream(''),null);
+ assert.deepEqual(parseUpstream('http://u:p%40ss@10.0.0.5:3128'),{host:'10.0.0.5',port:3128,auth:'Basic '+Buffer.from('u:p@ss').toString('base64')});
+ assert.throws(()=>parseUpstream('socks5://h:1'));
+ const via={host:'proxy',port:1};
+ assert.deepEqual(await resolvePublic('example.com',async()=>{throw Error('no local DNS');},false,via),{address:'example.com',family:0,upstream:true});
+ await assert.rejects(resolvePublic('127.0.0.1',undefined,false,via),/Non-public/);
+ await assert.rejects(resolvePublic('printer.local',undefined,false,via),/Non-public/);
 });

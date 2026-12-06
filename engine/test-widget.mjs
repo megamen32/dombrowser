@@ -125,7 +125,7 @@ try{
   assert.ok(nested.nested>=600);
   const s2=await call('browser_snapshot',{session_id:sid});
   assert.ok(s2.structuredContent.nodes.some(n=>n.name==='Позиция: '+Math.round(nested.nested)));
-  await mirror.locator('h1').hover();
+  await mirror.locator('h1').hover({position:{x:4,y:4}});
   await page.mouse.wheel(0,520);
   await page.waitForTimeout(900);
   const rootScroll=await scrollView();

@@ -12,3 +12,5 @@
 #tabbar[hidden]{display:none}#tabs{min-width:0;flex:1;height:28px;border:0;border-radius:999px;padding:0 9px;background:#232529;color:inherit;font:inherit;text-overflow:ellipsis}#tabbar button{display:grid;place-items:center;flex:0 0 30px;height:30px;border:0;border-radius:50%;color:inherit;background:transparent;cursor:pointer}#tabbar button:hover{background:#ffffff20}
 
 #no-dom-surface{display:none!important}
+
+body[data-readonly] #surface{pointer-events:none}body[data-readonly] #surface *{pointer-events:none!important}body[data-readonly] #nav,body[data-readonly] #tab-new,body[data-readonly] #tab-close{display:none}

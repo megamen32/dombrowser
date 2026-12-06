@@ -1,0 +1,82 @@
+// HTTP edge for the standalone live viewer (/view). Authorization is a
+// per-session capability token from view-token.mjs, independent of the MCP
+// bearer, so a link can be shown to a human without granting MCP access.
+import {createHash} from 'node:crypto';
+import {once} from 'node:events';
+import {snapshot,act,observeMirror,validateSession} from './browser.mjs';
+import {buildLiveViewer} from './viewer-bundle.mjs';
+import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
+
+const MAX_STREAMS=16;
+export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000)}){
+  const key=createHash('sha256').update('dombrowser:view-key:v1\n'+secret).digest();
+  const page=buildLiveViewer();
+  let streams=0;
+  const link=(session_id,mode='control')=>{
+    validateSession(owner,session_id);
+    const token=signViewToken(key,{session_id,mode,exp:now()+ttlSeconds});
+    return viewerURL(publicBase,token);
+  };
+  const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
+  const claimsOf=req=>{
+    const m=/^View (\S+)$/.exec(req.headers.authorization||'');
+    return m?verifyViewToken(key,m[1],now()):null;
+  };
+  async function body(req){
+    const parts=[];let size=0;
+    for await(const part of req){size+=part.length;if(size>65536)throw Error('Request too large');parts.push(part);}
+    const value=parts.length?JSON.parse(Buffer.concat(parts).toString('utf8')):{};
+    if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid request');
+    return value;
+  }
+  // Returns true when the request was a viewer route and has been answered.
+  async function handle(req,res,pathname){
+    if(pathname==='/view'){
+      if(req.method!=='GET'){res.writeHead(405,{Allow:'GET'}).end();return true;}
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: data:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src 'self'; frame-src 'self' blob: data:; child-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors "+frameAncestors});
+      res.end(page);return true;
+    }
+    if(!pathname.startsWith('/view-api/'))return false;
+    if(req.method!=='POST'){res.writeHead(405,{Allow:'POST'}).end();return true;}
+    const claims=claimsOf(req);
+    if(!claims){json(res,401,{error:'Invalid or expired viewer link'});return true;}
+    const ctl=new AbortController();res.on('close',()=>ctl.abort());
+    try{
+      const data=await body(req);
+      if(pathname==='/view-api/hello'){
+        validateSession(owner,claims.session_id);
+        json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:''},content:[]});return true;
+      }
+      if(pathname==='/view-api/rpc'){
+        const args=data.arguments||{};
+        if(!viewerMayCall(claims,data.name,args)){json(res,403,{isError:true,content:[{type:'text',text:'Not allowed by this viewer link'}]});return true;}
+        if(data.name==='browser_snapshot'){const r=await snapshot(owner,args);json(res,200,{structuredContent:r.structured,content:[],...(r.meta?{_meta:r.meta}:{})});}
+        else json(res,200,{structuredContent:await act(owner,args),content:[]});
+        return true;
+      }
+      if(pathname==='/view-api/events'){
+        if(streams>=MAX_STREAMS){json(res,503,{error:'Viewer capacity reached'});return true;}
+        validateSession(owner,claims.session_id);
+        streams++;
+        try{
+          res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no'});
+          res.flushHeaders();
+          const send=async(event,id,value)=>{
+            if(ctl.signal.aborted)return;
+            const line=(id?'id: '+id+'\n':'')+'event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n';
+            if(!res.write(line))await Promise.race([once(res,'drain'),once(res,'close')]);
+          };
+          try{await observeMirror(owner,claims.session_id,undefined,ctl.signal,send);}
+          catch(e){if(!ctl.signal.aborted)await send('browser-error','',{message:String(e.message).slice(0,600)});}
+        }finally{streams--;res.end();}
+        return true;
+      }
+      json(res,404,{error:'Unknown viewer route'});return true;
+    }catch(e){
+      if(!res.headersSent)json(res,200,{isError:true,content:[{type:'text',text:String(e.message).slice(0,600)}]});else res.end();
+      return true;
+    }
+  }
+  return {link,handle};
+}
