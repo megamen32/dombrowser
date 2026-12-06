@@ -54,6 +54,8 @@ test('standalone MCP authenticates without external owner metadata', {timeout:30
     assert.ok(spoof.structuredContent.nodes.some(n=>n.role==='textbox'));
     // Agent tools over the wire: compact text in content, model-only visibility.
     const names=list.tools.map(t=>t.name);
+    assert.deepEqual(list.tools.find(t=>t.name==='browser_action')._meta.ui.visibility,['app']);
+    assert.equal(list.tools.find(t=>t.name==='browser_open')._meta.ui.resourceUri,'ui://dom-mirror/browser-v1.html');
     for(const n of ['browser_click','browser_type','browser_key','browser_scroll','browser_navigate','browser_read','browser_screenshot','browser_wait','browser_tabs','browser_eval'])assert.ok(names.includes(n),n);
     assert.match(open.content[0].text,/^session_id=\S+\nhttps:\/\/demo\.invalid\/fixture/);
     const typed=await tool('browser_type',{session_id:sid,find:'Поиск',role:'textbox',text:'wire',submit:true});
