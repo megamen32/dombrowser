@@ -71,6 +71,22 @@ separate tenants run separate instances and profile directories. Never expose
 this endpoint directly to the internet; remote MCP needs an appropriate
 authenticated HTTPS boundary.
 
+## Live viewer link
+
+`browser_open` returns `viewer_url` (watch and take over) and `watch_url`
+(read-only). Each is a per-session capability link (HMAC token in the URL
+fragment, default lifetime 12 h, `DOM_MIRROR_VIEW_TTL_S`); it grants no MCP
+access. Set `DOM_MIRROR_PUBLIC_URL` to the external HTTPS origin that forwards
+`/view` and `/view-api/*` to this server (keep `/mcp` private), and
+`DOM_MIRROR_FRAME_ANCESTORS` to allow embedding (default `'self'`).
+
+## Upstream egress
+
+`DOM_MIRROR_UPSTREAM_PROXY=http://[user:pass@]host:port` sends public-mode
+traffic through an HTTP CONNECT proxy (residential/mobile egress). Names are
+then resolved by the upstream; literal private addresses are still refused.
+See [docs/scramjet-mode.md](docs/scramjet-mode.md) for captcha strategy.
+
 ## Native HTTPS + SSE worker
 
 Run `node engine/airlock-server.mjs` as an unprivileged service. Configure
@@ -88,7 +104,8 @@ Routes: authenticated `GET /health`, `POST /rpc` and `POST /events`
 
 ## Verification
 
-Run `cd engine && npm test` with Chrome and the sandbox available. Tests
+Run `cd engine && npm test` with Chrome and the sandbox available (as an
+unprivileged user; set `CHROME_BIN`). Tests
 cover native actions, AX frames, persistent profiles and public URL policy.
 The additional widget and Airlock Inspect integration tests need their
 respective isolated server/SDK assets. Do not point tests at a personal
