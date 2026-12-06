@@ -33,3 +33,12 @@ test('desktop identity hides headless markers',async()=>{
   assert.equal(id.metadata.platform,'Linux');
   assert.match(desktopIdentity('131.0.1','darwin').userAgent,/Macintosh/);
 });
+test('mirror batches are gzip-packed on the wire and round-trip',async()=>{
+  const {packMirror,unpackMirror}=await import('./mirror-wire.mjs');
+  const small={session_id:'s',events:[{type:3,data:{}}],cursor:1};
+  assert.equal(packMirror(small),small);
+  const big={session_id:'s',cursor:9,events:Array.from({length:2000},(_,i)=>({type:3,data:{text:'node '+i+' '.repeat(20)}}))};
+  const packed=packMirror(big);
+  assert.deepEqual(packed.events,[]);assert.ok(packed.events_gz.length<JSON.stringify(big.events).length/4);
+  assert.deepEqual(unpackMirror(packed),big);
+});

@@ -19,7 +19,7 @@ test('a human opens the viewer link, watches the agent and takes over', {timeout
   const port=probe.address().port;await new Promise(r=>probe.close(r));
   const base='http://127.0.0.1:'+port;
   const child=spawn(process.execPath,['server.mjs'],{cwd:new URL('.',import.meta.url),
-    env:{...process.env,PORT:String(port),DOM_MIRROR_SECRET_FILE:credential,DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_PUBLIC_URL:base},stdio:['ignore','pipe','pipe']});
+    env:{...process.env,PORT:String(port),DOM_MIRROR_SECRET_FILE:credential,DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_PUBLIC_URL:base,DOM_MIRROR_PACK_THRESHOLD:'1'},stdio:['ignore','pipe','pipe']});
   let stderr='';child.stderr.on('data',d=>{stderr=(stderr+d).slice(-2000);});
   let id=0,browser;
   const tool=async(name,args)=>{

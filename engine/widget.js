@@ -177,7 +177,7 @@
     }else if(data.method==='ui/notifications/tool-result'){attach(data.params);}
     else if(data.method==='dom-browser/transport'){setTransport(data.params?.mode);}
     else if(data.method==='dom-browser/batch'){
-      if(pushMode&&data.params?.session_id===session&&!disposed)show(data.params);
+      if(pushMode&&data.params?.session_id===session&&!disposed)showPushed(data.params);
     }
     else if(data.method==='ui/resource-teardown'){
       disposed=true;clearTimeout(timer);clearTimeout(resizeTimer);inputSync.reset();outbound({id:data.id,result:{}});
@@ -247,6 +247,17 @@
       const target=ref(e.target);if(target)action({action:'focus',target});
     },listener);
   }
+  // Large batches arrive gzip+base64 (events_gz); inflate in order.
+  async function unpack(batch){
+    if(!batch?.events_gz)return batch;
+    const bin=Uint8Array.from(atob(batch.events_gz),c=>c.charCodeAt(0));
+    const text=await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    const {events_gz,...rest}=batch;return {...rest,events:JSON.parse(text)};
+  }
+  let pushQueue=Promise.resolve();
+  function showPushed(batch){
+    pushQueue=pushQueue.then(()=>unpack(batch)).then(b=>{if(pushMode&&b.session_id===session&&!disposed)show(b);}).catch(fail);
+  }
   function show(batch){
     updateSurface(batch);
     updateTabs(batch);
@@ -255,7 +266,7 @@
       if(!pixelMode){inputSync.reset();if(player)player.destroy();player=null;root.replaceChildren();pixelMode=true;}
       drawPixels(document,root,lastPixels,true);cursor=batch.cursor;generation=batch.generation;
       if(document.activeElement!==address)address.value=batch.url;
-      state.textContent='Графический режим · A11y доступен агенту';error.textContent='';return;
+      state.textContent=batch.fallback_reason==='manual'?'Графический режим (вручную) · кнопка справа вернёт DOM':'Графический режим (авто: страница слишком тяжёлая для DOM) · кнопка справа повторит DOM';error.textContent='';return;
     }
     if(pixelMode){root.replaceChildren();pixelMode=false;player=null;}
 
@@ -285,7 +296,9 @@
       const result=await call('browser_snapshot',{session_id:id,view:'dom',...(cursor!==undefined?{after:cursor}:{})});
       if(session!==id||disposed||epoch!==transportEpoch||pushMode)return;
       if(!result._meta?.mirror)throw Error('Интерфейс не получил данные страницы');
-      show(result._meta.mirror);if(result._meta.mirror.more)delay=0;else if(result._meta.mirror.pixels?.regions?.length)delay=180;
+      const mirror=await unpack(result._meta.mirror);
+      if(session!==id||disposed||epoch!==transportEpoch||pushMode)return;
+      show(mirror);if(result._meta.mirror.more)delay=0;else if(result._meta.mirror.pixels?.regions?.length)delay=180;
     }catch(e){fail(e);delay=4000;}
     if(!disposed&&id===session&&!pushMode&&epoch===transportEpoch)timer=setTimeout(()=>poll(id),document.hidden?Math.max(4500,delay):delay);
   }
@@ -297,7 +310,7 @@
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session)action({action:name});});
   const foot=document.querySelector('.foot');
   if(foot){
-    const status=()=>{const t=state.textContent;const pixels=t.startsWith('Графический режим');foot.hidden=(t==='Подключено'||pixels)&&!error.textContent.trim();document.querySelector('#display').setAttribute('aria-pressed',String(pixels));};
+    const status=()=>{const t=state.textContent;const pixels=t.startsWith('Графический режим');foot.hidden=(t==='Подключено'||t.startsWith('Графический режим (вручную)'))&&!error.textContent.trim();document.querySelector('#display').setAttribute('aria-pressed',String(pixels));};
     new MutationObserver(status).observe(foot,{childList:true,subtree:true,characterData:true});status();
   }
   document.querySelector('#display').addEventListener('click',()=>{if(session)action({action:'display',value:pixelMode?'dom':'pixels'});});

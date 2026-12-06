@@ -14,8 +14,11 @@ const fixtures = new Map([
   ['/fixture', readFileSync(new URL('fixture.html', here), 'utf8')],
   ['/fixture/next', readFileSync(new URL('next.html', here), 'utf8')],
 ]);
-const maxWireSize = 600_000;
-const maxEventBytes = 3_000_000;
+// Uncompressed sizes; the wire is gzip-packed at the edges (mirror-wire.mjs).
+// A heavy page (Google Trends) has a ~0.7 MB full snapshot.
+const maxWireSize = 3_000_000;   // one batch, a single larger event goes alone
+const maxEventSize = 8_000_000;  // one rrweb event; beyond it -> pixel fallback
+const maxEventBytes = 16_000_000; // buffered history before a fresh snapshot
 const maxResourceSize = 5_000_000;
 const idleTimeout = 30 * 60 * 1000;
 const lifetime = 3 * 60 * 60 * 1000;
@@ -158,7 +161,7 @@ function onEvent(session,e) {
 
 function append(session,event) {
   const bytes = Buffer.byteLength(JSON.stringify(event));
-  if (bytes > maxWireSize - 4096) {
+  if (bytes > maxEventSize) {
     session.oversize = true;
     session.events = [];
     return;
@@ -524,7 +527,7 @@ async function readSnapshot(owner,args,siteName,session){
     if(args.view==='dom'){
       const batch=changes(session,args.after);
       const pixels=await pixelRegions(session,Boolean(batch.fallback||session.forcePixels));
-      if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;}
+      if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;batch.fallback_reason=session.forcePixels?'manual':'auto';}
       else if(session.wasPixelFallback){Object.assign(batch,changes(session,undefined));}
       session.wasPixelFallback=Boolean(batch.fallback);
       return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels}}};
@@ -594,7 +597,15 @@ export async function act(owner,args,siteName) {
       return {session_id:session.id,closed:true};
     }
     if(args.action==='display'){
-      session.forcePixels=args.value==='pixels';return summarize(session);
+      session.forcePixels=args.value==='pixels';
+      // Manual switch back to DOM: retry a full snapshot even after an
+      // automatic (oversize) fallback.
+      if(!session.forcePixels&&session.oversize){
+        const floor=session.generation;
+        const ok=await session.page.evaluate(()=>{if(typeof globalThis.rrweb?.record?.takeFullSnapshot!=='function')return false;rrweb.record.takeFullSnapshot();return true;}).catch(()=>false);
+        if(ok)await waitSnapshot(session,floor);
+      }
+      wake(session);return summarize(session);
     }
     if(args.action==='resize'){
       const {width,height}=args;
