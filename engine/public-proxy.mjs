@@ -6,9 +6,19 @@ import ipaddr from 'ipaddr.js';
 // The ordinary Web mode uses the actual browser network stack (TLS, cookies,
 // redirects and WebSocket), not fetch/fulfill. Resolve once, validate and dial
 // the selected IP. The listener is loopback-only and lives with this process.
-export function isPublicAddress(value,allowPrivate=false) {
+// Operator-trusted extra destinations, e.g. a local SNI proxy that the
+// network's resolver answers with (DOM_MIRROR_ALLOW_ADDRESSES=203.0.113.1/32).
+export function parseAllowList(raw){
+  return String(raw||'').split(/[\s,]+/).filter(Boolean).map(c=>{
+    const [addr,bits]=c.includes('/')?ipaddr.parseCIDR(c):[ipaddr.parse(c),ipaddr.parse(c).kind()==='ipv4'?32:128];
+    return [addr,bits];
+  });
+}
+const operatorAllow=parseAllowList(process.env.DOM_MIRROR_ALLOW_ADDRESSES);
+export function isPublicAddress(value,allowPrivate=false,allowList=operatorAllow) {
   try {
     const address=ipaddr.process(value);
+    if(allowList.some(([net,bits])=>net.kind()===address.kind()&&address.match(net,bits)))return true;
     const range=address.range();
     if(address.kind()==='ipv4'&&['168.63.129.16','172.17.0.1'].includes(address.toString()))return false;
     if(address.kind()==='ipv6'&&address.toNormalizedString()===ipaddr.parse('fd00:ec2::254').toNormalizedString())return false;

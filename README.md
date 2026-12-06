@@ -80,6 +80,12 @@ access. Set `DOM_MIRROR_PUBLIC_URL` to the external HTTPS origin that forwards
 `/view` and `/view-api/*` to this server (keep `/mcp` private), and
 `DOM_MIRROR_FRAME_ANCESTORS` to allow embedding (default `'self'`).
 
+## Network policy
+
+`DOM_MIRROR_ALLOW_ADDRESSES` (comma-separated IPs/CIDRs) trusts extra
+destinations the public-address check would refuse, e.g. a local SNI proxy
+that the network resolver returns for some hosts.
+
 ## Upstream egress
 
 `DOM_MIRROR_UPSTREAM_PROXY=http://[user:pass@]host:port` sends public-mode

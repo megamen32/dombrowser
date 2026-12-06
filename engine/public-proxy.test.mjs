@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {isPublicAddress,resolvePublic,parseWebURL,parseUpstream,publicProxy,closePublicProxy} from './public-proxy.mjs';
+import {parseAllowList,isPublicAddress,resolvePublic,parseWebURL,parseUpstream,publicProxy,closePublicProxy} from './public-proxy.mjs';
 import http from 'node:http';
 import net from 'node:net';
 test('public IPs only and DNS pinning',async()=>{
@@ -29,4 +29,12 @@ test('proxy refuses HTTP and CONNECT to private address',async()=>{
  assert.deepEqual(await resolvePublic('example.com',async()=>{throw Error('no local DNS');},false,via),{address:'example.com',family:0,upstream:true});
  await assert.rejects(resolvePublic('127.0.0.1',undefined,false,via),/Non-public/);
  await assert.rejects(resolvePublic('printer.local',undefined,false,via),/Non-public/);
+});
+test('operator allow list',()=>{
+ const list=parseAllowList('203.0.113.1/32, 2001:db8::1');
+ assert.ok(isPublicAddress('203.0.113.1',false,list));
+ assert.ok(!isPublicAddress('203.0.113.2',false,list));
+ assert.ok(isPublicAddress('2001:db8::1',false,list));
+ assert.ok(!isPublicAddress('127.0.0.1',false,list));
+ assert.ok(!isPublicAddress('203.0.113.1'));
 });
