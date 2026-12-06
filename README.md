@@ -40,6 +40,32 @@ authorization settings. An MCP Apps-capable host displays the interactive
 browser resource. Use `browser_open` (service `demo` for the local fixture),
 `browser_snapshot` and `browser_action`.
 
+### Agent tools
+
+Besides the app-facing `browser_open` / `browser_snapshot` / `browser_action`,
+the MCP lists model-only tools with one shape: `session_id` from
+`browser_open`, and an element given as `ref` (from a snapshot) or `find`
+(accessible-name text, optional `role`).
+
+| Tool | Does |
+|---|---|
+| `browser_snapshot` | compact lines `e12 button "Search" = "value" [flags]`; `query`/`role` filter, `offset`/`limit` page |
+| `browser_click` | ref/find or x,y; `button`, `double` |
+| `browser_type` | fills (or `clear:false` appends); picks `<select>` options by value or label; `submit` presses Enter |
+| `browser_key` | any key or chord (`Control+a`), optional ref/find to focus first, `repeat` |
+| `browser_scroll` | page or area under ref: `down/up/left/right/top/bottom`, `pages`; ref alone scrolls into view |
+| `browser_navigate` | `url` or `go: back/forward/reload` |
+| `browser_read` | page or element text, `offset`/`max_chars` |
+| `browser_screenshot` | JPEG of viewport, `full_page` or one element |
+| `browser_wait` | until `text` appears, `gone` disappears or `url` matches |
+| `browser_tabs` | `list/new/select/close/close_session` |
+| `browser_eval` | JS expression or body (`return …`) in the page, JSON result |
+
+Acting tools answer with the page header and only the lines that changed
+(`observe: diff`), the first snapshot page after a navigation, or nothing
+(`observe: none`). Refs survive frame churn; a ref of a removed element
+fails with "Element is gone", never acts on another node.
+
 All authenticated callers to a standalone instance are the same tenant. For
 separate tenants run separate instances and profile directories. Never expose
 this endpoint directly to the internet; remote MCP needs an appropriate

@@ -684,3 +684,11 @@ export async function shutdown() {
   if(browserPromise)await (await browserPromise).close();
   await closePublicProxy();
 }
+
+// Agent-tool port (agent-tools.mjs). Runs fn in the session's action queue
+// with the same checkpoint/wake discipline as act(); the widget path is untouched.
+export function withSession(owner,id,siteName,fn){
+  const session=owned(owner,id,siteName);
+  return serial(session,()=>fn(session)).finally(()=>{scheduleCheckpoint(session);wake(session);});
+}
+export function sessionTabs(session){return tabInfo(session);}
