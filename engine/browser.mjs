@@ -73,7 +73,8 @@ function getBrowser() {
       // The page cannot make direct HTTP, HTTPS or WebSocket requests. Only the
       // allowlisted route handler below fetches upstream responses.
       proxy: {server: 'http://127.0.0.1:9', bypass: '<-loopback>'},
-      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+      // AutomationControlled sets navigator.webdriver=true, an instant bot signal.
+      args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-blink-features=AutomationControlled'],
     }).then(browser => {
       browser.on('disconnected', () => {
         browserPromise = undefined;
