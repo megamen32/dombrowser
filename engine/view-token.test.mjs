@@ -25,3 +25,11 @@ test('viewer permissions',()=>{
   assert.equal(viewerURL('https://b.example/',"a.b"),'https://b.example/view#a.b');
   assert.equal(viewerURL('',"a.b"),'/view#a.b');
 });
+test('desktop identity hides headless markers',async()=>{
+  const {desktopIdentity}=await import('./browser.mjs');
+  const id=desktopIdentity('131.0.6778.85','linux');
+  assert.match(id.userAgent,/Chrome\/131\.0\.0\.0 Safari/);
+  assert.ok(!/Headless/i.test(JSON.stringify(id)));
+  assert.equal(id.metadata.platform,'Linux');
+  assert.match(desktopIdentity('131.0.1','darwin').userAgent,/Macintosh/);
+});
