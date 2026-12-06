@@ -7,6 +7,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {ListToolsRequestSchema,CallToolRequestSchema,ListResourcesRequestSchema,ReadResourceRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {open,snapshot,act,shutdown} from './browser.mjs';
 import {buildViewer} from './viewer-bundle.mjs';
+import {agentSpecs,agentToolNames,callAgentTool,compactSnapshot} from './agent-tools.mjs';
 
 const resource='ui://dom-mirror/browser-v1.html';
 const mime='text/html;profile=mcp-app';
@@ -30,12 +31,15 @@ const appMeta={ui:{visibility:['app','model']},'openai/widgetAccessible':true};
 const specs=[
   {name:'browser_open',description:'Open an isolated Chromium browser and an interactive accessible DOM Mirror widget. Use a registered site alias or any ordinary public HTTP(S) URL. The demo opens by default. Named site-specific MCPs remain restricted to their registered origins.', inputSchema:fields({service:text,url:text,profile:{type:'string',maxLength:48},resume:{type:'boolean'}}),
     _meta:{...appMeta,ui:{...appMeta.ui,resourceUri:resource},'openai/outputTemplate':resource},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
-  {name:'browser_snapshot',description:'Read the current tab accessibility tree and stable actionable refs. The app can request incremental DOM events and media-region JPEG frames via view=dom. Use view=visual only for graphical elements.',
-    inputSchema:fields({session_id:sid,view:{enum:['ax','dom','visual'],type:'string'},after:{type:'integer',minimum:0},frame_id:text,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}},['session_id']),_meta:appMeta,annotations:{readOnlyHint:true}},
-  {name:'browser_action',description:'Act on a current element ref in the same browser session. Submit text or select values, follow links, focus, press a key, navigate within this site, or close the session.',
+  {name:'browser_snapshot',description:'Read the page as compact lines: `ref role "name" = "value" [flags]`. Refs (e123, e45@1 inside frames) feed browser_click/type/key/scroll/read/screenshot. query/role filter lines (find a button without reading the whole page); offset/limit paginate. view=visual adds a JPEG; view=dom is for the app.',
+    inputSchema:fields({session_id:sid,query:{...text,description:'Case-insensitive substring of name or value.'},role:{...text,description:'Only this role, e.g. button, link, textbox, heading.'},view:{enum:['ax','dom','visual'],type:'string'},after:{type:'integer',minimum:0},frame_id:text,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}},['session_id']),_meta:appMeta,annotations:{readOnlyHint:true}},
+  {name:'browser_action',description:'Low-level action channel used by the interactive viewer. Agents should prefer browser_click, browser_type, browser_key, browser_scroll, browser_navigate and browser_tabs. Act on a current element ref in the same browser session. Submit text or select values, follow links, focus, press a key, navigate within this site, or close the session.',
     inputSchema:fields({session_id:sid,action:{type:'string',enum:['click','fill','select','focus','press','navigate','close','display','click_at','move','down','up','wheel','key','type','resize','scroll_to','back','forward','reload','tab_new','tab_select','tab_close']},target:text,tab_id:text,expected_tab:text,value:{type:'string',maxLength:4096},key:text,url:text,edit_id:{type:'string',maxLength:96,description:'Optional widget edit receipt; omit for agent actions.'},x:{type:'number'},y:{type:'number'},dx:{type:'number'},dy:{type:'number'},width:{type:'integer',minimum:1,maximum:3840},height:{type:'integer',minimum:1,maximum:2160}},['session_id','action']),_meta:appMeta,annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:true}},
+  ...agentSpecs.map(spec=>({...spec,_meta:{ui:{visibility:['model']}}})),
 ];
 const viewMeta={ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}},'openai/widgetPrefersBorder':true,'openai/widgetCSP':{connect_domains:[],resource_domains:[]}};
+// Models read content; apps read structuredContent. Content gets the compact view.
+const withText=(response,body)=>({...response,content:[{type:'text',text:body}]});
 const visible=(structured,meta)=>({content:[{type:'text',text:JSON.stringify(structured)}],structuredContent:structured,...(meta?{_meta:meta}:{})});
 
 function makeServer(siteName){
@@ -64,11 +68,20 @@ function makeServer(siteName){
           if(siteName && args.service!==undefined && args.service!==siteName)throw Error('This MCP is bound to site '+siteName);
           const result=await open(owner,siteName?{...args,service:siteName}:args);
           const sites=JSON.parse(readFileSync(registryPath,'utf8'));
-          return visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))});
+          return withText(visible(result,{services:Object.entries(sites).filter(([id])=>!siteName||id===siteName).map(([id,v])=>({id,start:v.start}))}),'session_id='+result.session_id+'\n'+await compactSnapshot(owner,result.session_id,siteName,{limit:80}));
         }
-        case 'browser_snapshot': {const result=await snapshot(owner,args,siteName);const response=visible(result.structured,result.meta);if(result.image)response.content.push({type:'image',data:result.image,mimeType:'image/jpeg'});return response;}
+        case 'browser_snapshot': {
+          const {query,role,...rest}=args;
+          const result=await snapshot(owner,rest,siteName);
+          let response=visible(result.structured,result.meta);
+          if(rest.view!=='dom')response=withText(response,await compactSnapshot(owner,rest.session_id,siteName,{query,role,offset:rest.offset,limit:rest.limit}));
+          if(result.image)response.content.push({type:'image',data:result.image,mimeType:'image/jpeg'});
+          return response;
+        }
         case 'browser_action': return visible(await act(owner,args,siteName));
-        default:throw Error('Unknown browser tool');
+        default:
+          if(agentToolNames.has(req.params.name))return await callAgentTool(req.params.name,owner,args,siteName);
+          throw Error('Unknown browser tool');
       }
     }catch(error){
       return {isError:true,content:[{type:'text',text:String(error.message).slice(0,600)}]};

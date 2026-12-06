@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test --test-concurrency=1 test.mjs public-proxy.test.mjs hybrid-test.mjs profile-test.mjs profile-restart-test.mjs frame-test.mjs mcp-auth-test.mjs"
+    "test": "node --test --test-concurrency=1 test.mjs public-proxy.test.mjs hybrid-test.mjs profile-test.mjs profile-restart-test.mjs frame-test.mjs mcp-auth-test.mjs agent-tools-test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",

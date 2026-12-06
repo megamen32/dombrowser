@@ -52,7 +52,19 @@ test('standalone MCP authenticates without external owner metadata', {timeout:30
     const spoof=await tool('browser_snapshot',{session_id:sid,view:'ax'},{'dombrowser/test-owner':'different'});
     assert.ok(!spoof.isError,'client metadata cannot change server-owned identity');
     assert.ok(spoof.structuredContent.nodes.some(n=>n.role==='textbox'));
-    const close=await tool('browser_action',{session_id:sid,action:'close'});
+    // Agent tools over the wire: compact text in content, model-only visibility.
+    const names=list.tools.map(t=>t.name);
+    for(const n of ['browser_click','browser_type','browser_key','browser_scroll','browser_navigate','browser_read','browser_screenshot','browser_wait','browser_tabs','browser_eval'])assert.ok(names.includes(n),n);
+    assert.match(open.content[0].text,/^session_id=\S+\nhttps:\/\/demo\.invalid\/fixture/);
+    const typed=await tool('browser_type',{session_id:sid,find:'Поиск',role:'textbox',text:'wire',submit:true});
+    assert.ok(!typed.isError,typed.content[0].text);
+    const waited=await tool('browser_wait',{session_id:sid,text:'Результат: wire'});
+    assert.doesNotMatch(waited.content[0].text,/timeout/);
+    const filtered=await tool('browser_snapshot',{session_id:sid,role:'button'});
+    assert.match(filtered.content[0].text,/matches\n(e\d+ button .*\n?)+$/);
+    const bad=await tool('browser_key',{session_id:sid,key:'Enter;x'});
+    assert.ok(bad.isError&&/Bad key/.test(bad.content[0].text));
+    const close=await tool('browser_tabs',{session_id:sid,action:'close_session'});
     assert.ok(!close.isError);
   }finally{
     if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null)child.kill('SIGKILL');}
