@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
+import {packMeta,packingSend} from './mirror-wire.mjs';
 import {open,snapshot,act,observeMirror,validateSession,shutdown} from './browser.mjs';
 const credentials=process.env.CREDENTIALS_DIRECTORY||process.env.DOM_BROWSER_CREDENTIALS;
 if(!credentials)throw Error('Missing private browser service credentials');
@@ -44,7 +45,7 @@ const server=https.createServer({key:read('engine.key'),cert:read('engine.crt'),
    }
    if(data.name==='browser_snapshot'){
     const result=await snapshot(data.owner,a);
-    json(res,200,reply(result.structured,result.meta,result.image));return;
+    json(res,200,reply(result.structured,packMeta(result.meta),result.image));return;
    }
    if(data.name==='browser_action'){
     json(res,200,reply(await act(data.owner,a)));return;
@@ -63,7 +64,7 @@ const server=https.createServer({key:read('engine.key'),cert:read('engine.crt'),
    const line=(id?'id: '+id+'\n':'')+'event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n';
    if(!res.write(line))await Promise.race([once(res,'drain'),once(res,'close')]);
   };
-  try{await observeMirror(data.owner,data.session_id,data.after,ctl.signal,send);}
+  try{await observeMirror(data.owner,data.session_id,data.after,ctl.signal,packingSend(send));}
   catch(e){if(!ctl.signal.aborted)await send('browser-error','',{message:String(e.message).slice(0,600)});}
   finally{streams--;res.end();}
  }catch(e){

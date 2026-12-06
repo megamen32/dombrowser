@@ -9,6 +9,7 @@ import {open,snapshot,act,shutdown} from './browser.mjs';
 import {buildViewer} from './viewer-bundle.mjs';
 import {agentSpecs,agentToolNames,callAgentTool,compactSnapshot} from './agent-tools.mjs';
 import {createLiveView} from './live-view.mjs';
+import {packMeta} from './mirror-wire.mjs';
 
 const resource='ui://dom-mirror/browser-v1.html';
 const mime='text/html;profile=mcp-app';
@@ -79,7 +80,7 @@ function makeServer(siteName){
         case 'browser_snapshot': {
           const {query,role,...rest}=args;
           const result=await snapshot(owner,rest,siteName);
-          let response=visible(result.structured,result.meta);
+          let response=visible(result.structured,packMeta(result.meta));
           if(rest.view!=='dom')response=withText(response,await compactSnapshot(owner,rest.session_id,siteName,{query,role,offset:rest.offset,limit:rest.limit}));
           if(result.image)response.content.push({type:'image',data:result.image,mimeType:'image/jpeg'});
           return response;

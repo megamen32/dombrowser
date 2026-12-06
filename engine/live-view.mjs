@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {snapshot,act,observeMirror,validateSession} from './browser.mjs';
 import {buildLiveViewer} from './viewer-bundle.mjs';
+import {packMeta,packingSend} from './mirror-wire.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
 
 const MAX_STREAMS=16;
@@ -51,7 +52,7 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
       if(pathname==='/view-api/rpc'){
         const args=data.arguments||{};
         if(!viewerMayCall(claims,data.name,args)){json(res,403,{isError:true,content:[{type:'text',text:'Not allowed by this viewer link'}]});return true;}
-        if(data.name==='browser_snapshot'){const r=await snapshot(owner,args);json(res,200,{structuredContent:r.structured,content:[],...(r.meta?{_meta:r.meta}:{})});}
+        if(data.name==='browser_snapshot'){const r=await snapshot(owner,args);json(res,200,{structuredContent:r.structured,content:[],...(r.meta?{_meta:packMeta(r.meta)}:{})});}
         else json(res,200,{structuredContent:await act(owner,args),content:[]});
         return true;
       }
@@ -67,7 +68,7 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
             const line=(id?'id: '+id+'\n':'')+'event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n';
             if(!res.write(line))await Promise.race([once(res,'drain'),once(res,'close')]);
           };
-          try{await observeMirror(owner,claims.session_id,undefined,ctl.signal,send);}
+          try{await observeMirror(owner,claims.session_id,undefined,ctl.signal,packingSend(send));}
           catch(e){if(!ctl.signal.aborted)await send('browser-error','',{message:String(e.message).slice(0,600)});}
         }finally{streams--;res.end();}
         return true;
