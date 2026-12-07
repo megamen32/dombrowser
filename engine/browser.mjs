@@ -6,6 +6,7 @@ import {nativeAction} from './native-actions.mjs';
 import {collectAX,disposeFrameTarget} from './ax-frames.mjs';
 import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} from './profile-store.mjs';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
+import {captureTab,rewriteEvent,resourceCache,resourceOrigin} from './resources/runtime.mjs';
 
 const here = new URL('.', import.meta.url);
 const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
@@ -81,6 +82,7 @@ function getBrowser() {
     }).then(browser => {
       browser.on('disconnected', () => {
         browserPromise = undefined;
+        for(const session of sessions.values())resourceCache.releaseSession(session.id);
         sessions.clear();
       });
       return browser;
@@ -127,13 +129,13 @@ async function fetchRoute(route, site) {
   }
 }
 
-const recorder = rrwebBundle + `
+export const recorder = rrwebBundle + `
 ;(() => {
   if (window.top !== window) return;
   rrweb.record({
     emit: e => __mirrorRecord(e).catch(() => {}),
     maskInputOptions:{password:true}, recordCanvas:false, recordCrossOriginIframes:false,
-    inlineStylesheet:true, inlineImages:false,
+    inlineStylesheet:true, inlineImages:false, recordAfter:'DOMContentLoaded',
     sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}
   });
 })();`;
@@ -151,7 +153,7 @@ function onEvent(session,e) {
     session.oversize = false;
     if (session.meta) append(session, session.meta);
   }
-  if (session.generation && !session.oversize) append(session,e);
+  if (session.generation && !session.oversize) append(session,rewriteEvent(session,e));
   wake(session);
   if (session.bytes > maxEventBytes && !session.snapshotPending) {
     session.snapshotPending = true;
@@ -206,7 +208,7 @@ function closeSession(session){
         catch{console.warn('Browser profile final checkpoint failed');}
       }
       await session.context?.close().catch(()=>{});
-    }finally{if(sessions.get(session.id)===session)sessions.delete(session.id);}
+    }finally{for(const tab of session.tabs.values())tab.resourceCapture?.close();resourceCache.releaseSession(session.id);if(sessions.get(session.id)===session)sessions.delete(session.id);}
   })();
   return session.closePromise;
 }
@@ -229,6 +231,7 @@ function registerTab(session,page){
   if(session.closing||session.tabs.size>=MAX_TABS){void page.close().catch(()=>{});return null;}
   const tab={id:randomBytes(12).toString('base64url'),page,title:'',cdp:null};
   session.tabs.set(tab.id,tab);
+  captureTab(session,tab,wake);
   page.setDefaultTimeout(5000);
   page.on('frameattached',()=>{if(session.activeTab===tab){session.axEpoch++;wake(session);}});
   page.on('framedetached',frame=>{disposeFrameTarget(tab,frame);if(session.activeTab===tab){session.axEpoch++;wake(session);}});
@@ -456,20 +459,27 @@ async function summarize(session,args={}){
 // Coordinates are CSS pixels in the real Chromium viewport, never client pixels.
 async function pixelRegions(session,full=false){
   const page=session.page;
-  const geometry=await page.evaluate((whole)=>{
+  const geometry=await page.evaluate(({whole,resourceMode})=>{
     const W=innerWidth,H=innerHeight;
     const bounds=el=>{
       const r=el.getBoundingClientRect();
       const x=Math.max(0,Math.floor(r.left)),y=Math.max(0,Math.floor(r.top));
       const width=Math.min(W,Math.ceil(r.right))-x,height=Math.min(H,Math.ceil(r.bottom))-y;
-      if(width<2||height<2||getComputedStyle(el).visibility==='hidden')return null;
-      return {x,y,width,height};
+      const style=getComputedStyle(el);
+      if(width<2||height<2||style.visibility==='hidden'||Number(style.opacity)===0||style.display==='none')return null;
+      // Ignore transparent/offscreen/covered embeds. The old count-only
+      // fallback converted complex news sites to a full screenshot.
+      if(!resourceMode)return {x,y,width,height};
+      const visible=[[x+width/2,y+height/2],[x+1,y+1],[x+width-1,y+height-1]].some(([cx,cy])=>{
+        const top=document.elementFromPoint(cx,cy);return top===el||el.contains(top);
+      });
+      return visible?{x,y,width,height}:null;
     };
     let regions=whole?[{x:0,y:0,width:W,height:H}]:[...document.querySelectorAll('canvas,video,iframe,object,embed')].map(bounds).filter(Boolean);
-    // Use one viewport image when a complex page contains too many media surfaces.
-    if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
+    if(resourceMode)regions=regions.sort((a,b)=>b.width*b.height-a.width*a.height).slice(0,8);
+    else if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
     return {regions,W,H,scrollX,scrollY};
-  },full);
+  },{whole:full,resourceMode:Boolean(resourceOrigin)});
   session.hasPixels=geometry.regions.length>0;
   let remaining=full?520000:300000;
   const result=[];
@@ -484,7 +494,7 @@ async function pixelRegions(session,full=false){
       result.push({...rect,jpeg:shot.data});
     }catch{}
   }
-  return {regions:result,viewport:{width:geometry.W,height:geometry.H},full:full||geometry.regions.some(r=>r.width===geometry.W&&r.height===geometry.H)};
+  return {regions:result,viewport:{width:geometry.W,height:geometry.H},full:full||(!resourceOrigin&&geometry.regions.some(r=>r.width===geometry.W&&r.height===geometry.H))};
 }
 
 function changes(session,after) {
@@ -525,12 +535,13 @@ async function readSnapshot(owner,args,siteName,session){
   }
   return serial(session,async()=>{
     if(args.view==='dom'){
+      if(resourceOrigin&&(args.after===undefined||args.after!==session.sequence))await session.activeTab?.resourceCapture?.waitIdle(800);
       const batch=changes(session,args.after);
       const pixels=await pixelRegions(session,Boolean(batch.fallback||session.forcePixels));
       if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;batch.fallback_reason=session.forcePixels?'manual':'auto';}
       else if(session.wasPixelFallback){Object.assign(batch,changes(session,undefined));}
       session.wasPixelFallback=Boolean(batch.fallback);
-      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels}}};
+      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels,...(resourceOrigin?{resourceOrigin,resourceRevision:session.activeTab?.resourceRevision||0}:{})}}};
     }
     if(args.view==='visual'){
       const pixels=await pixelRegions(session,true);

@@ -13,3 +13,5 @@ coverage/
 /adapters/airlock/panel/web/
 /adapters/airlock/agent
 /adapters/airlock/agent.exe
+
+/.npm-cache/

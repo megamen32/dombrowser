@@ -1,0 +1,57 @@
+# Resource Origin measurements (server 100, 2026-12-07)
+
+## Baseline, a578eba
+Real Pikabu: 12,670 recorded DOM nodes, 79 inline stylesheets / 82,772
+bytes, external main stylesheet CSSOM SecurityError, 51 image elements,
+zero embedded image payloads. Normal Chromium used Roboto/Open Sans.
+
+## Resource slice, isolated
+Real Pikabu capture: cross-origin main CSS 706,371 bytes, 24 captured
+responses, 23 unique blobs / 1,562,321 bytes; 11 of 15 rewritten image
+references in the recorded full snapshot ready. No capture failures in that
+sample. Existing hybrid fallback prevented delivery in that particular run.
+Subsequent real-site run had no usable full snapshot; do not treat capture
+metrics as a verified end-to-end live preview.
+
+Deterministic two-origin fixture: exact measured geometry and font, 0
+pixels exceeding RGB difference threshold 20 at 420x240, CSS, import, TTF
+and raster all fetched from upstream exactly once. Dynamic image mutation
+also replayed. 4 initial contract tests RED, then GREEN.
+
+Full baseline npm test: 12/17 passed, five failures.
+Candidate before adding visual fixture to npm test: 16/21 passed, same
+five test names (native frame AX, hybrid stale ref, live viewer AX,
+owner profile, and two-owner AX actions). Visual fixture passed separately.
+No production deployment or real ChatGPT CSP validation performed.
+
+Additional RED/GREEN regression: rrweb defaults to waiting for full load.
+On the real Pikabu page, readyState remained interactive and takeFullSnapshot
+failed with "please take full snapshot after start recording". A fixture
+with a stalled image reproduced the defect. recordAfter: DOMContentLoaded
+passes that test. The next live Pikabu navigation timed out at the existing
+16-second timeout; the real-site visual gate is still open.
+
+## Public HTTPS canary acceptance (2026-12-07)
+
+- Dedicated TLS origin: assets.dombrowser.bezrabotnyi.com; valid Let's Encrypt
+  certificate, Nginx resource-only route, separate engine on port 37864.
+  Root, MCP, viewer and control paths return 404; POST to /r/ returns 405.
+- Real bundled MCP Apps UI in a loopback host with restricted CSP: fixture
+  CSS, image and font all load, each upstream request occurs exactly once,
+  and resource capability is revoked after close.
+- Real Pikabu smoke through the public HTTPS origin: 8,618 reconstructed
+  elements, external stylesheet applied, 15 raster responses and 3 WOFF2
+  responses succeeded (three loaded Roboto faces). Both visible image
+  elements loaded; 13 of 48 total image elements had loaded mirrored images
+  at the measurement point. The viewer remained in DOM mode.
+  13 requests returned 503 (pending/unavailable resources); SVG and media
+  remain unsupported in this slice. No claim of whole-page pixel equality.
+- Font response inspection showed Pikabu serves WOFF2 as
+  application/octet-stream. Added RED/GREEN capture regression with a
+  strict font-request and binary-header check. All 8 resource-origin
+  tests pass. Prior unrelated AX/profile failures are not resolved here.
+- Real-site smoke revoked the CSS capability after closing the session.
+  One preceding navigation attempt timed out at the existing 16s limit.
+- This is a real site with the real MCP Apps bundle, but the host used for
+  the test is a local CSP harness, not the actual ChatGPT client.
+  The production engine and its existing connector are unchanged.

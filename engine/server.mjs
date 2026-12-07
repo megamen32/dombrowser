@@ -10,6 +10,7 @@ import {buildViewer} from './viewer-bundle.mjs';
 import {agentSpecs,agentToolNames,callAgentTool,compactSnapshot} from './agent-tools.mjs';
 import {createLiveView} from './live-view.mjs';
 import {packMeta} from './mirror-wire.mjs';
+import {resourceOrigin,serveResource} from './resources/runtime.mjs';
 
 const resource='ui://dom-mirror/browser-v1.html';
 const mime='text/html;profile=mcp-app';
@@ -42,7 +43,8 @@ const specs=[
     inputSchema:fields({session_id:sid,action:{type:'string',enum:['click','fill','select','focus','press','navigate','close','display','click_at','move','down','up','wheel','key','type','resize','scroll_to','back','forward','reload','tab_new','tab_select','tab_close']},target:text,tab_id:text,expected_tab:text,value:{type:'string',maxLength:4096},key:text,url:text,edit_id:{type:'string',maxLength:96,description:'Optional widget edit receipt; omit for agent actions.'},x:{type:'number'},y:{type:'number'},dx:{type:'number'},dy:{type:'number'},width:{type:'integer',minimum:1,maximum:3840},height:{type:'integer',minimum:1,maximum:2160}},['session_id','action']),_meta:{...appMeta,ui:{visibility:['app']}},annotations:{readOnlyHint:false,destructiveHint:true,openWorldHint:true}},
   ...agentSpecs.map(spec=>({...spec,_meta:{ui:{visibility:['model']}}})),
 ];
-const viewMeta={ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}},'openai/widgetPrefersBorder':true,'openai/widgetCSP':{connect_domains:[],resource_domains:[]}};
+const resourceDomains=resourceOrigin?[resourceOrigin]:[];
+const viewMeta={ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains}},'openai/widgetPrefersBorder':true,'openai/widgetCSP':{connect_domains:[],resource_domains:resourceDomains}};
 // Models read content; apps read structuredContent. Content gets the compact view.
 const withText=(response,body)=>({...response,content:[{type:'text',text:body}]});
 const visible=(structured,meta)=>({content:[{type:'text',text:JSON.stringify(structured)}],structuredContent:structured,...(meta?{_meta:meta}:{})});
@@ -102,6 +104,7 @@ export const listener=http.createServer(async(req,res)=>{
     res.writeHead(200,{'Content-Type':'application/json'}).end('{"ready":true}');return;
   }
   const pathname=new URL(req.url,'http://127.0.0.1').pathname;
+  if(resourceOrigin&&serveResource(req,res,pathname))return;
   if(await live.handle(req,res,pathname))return;
   const siteMatch=/^\/sites\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/mcp$/.exec(pathname);
   if(pathname!=='/mcp' && !siteMatch){res.writeHead(404).end();return;}

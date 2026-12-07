@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {snapshot,act,observeMirror,validateSession} from './browser.mjs';
 import {buildLiveViewer} from './viewer-bundle.mjs';
+import {resourceOrigin} from './resources/runtime.mjs';
 import {packMeta,packingSend} from './mirror-wire.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
 
@@ -35,7 +36,7 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
     if(pathname==='/view'){
       if(req.method!=='GET'){res.writeHead(405,{Allow:'GET'}).end();return true;}
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
-        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: data:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src 'self'; frame-src 'self' blob: data:; child-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors "+frameAncestors});
+        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' "+(resourceOrigin||'https:')+" data:; img-src "+(resourceOrigin||'https:')+" data: blob:; font-src "+(resourceOrigin||'https:')+" data:; media-src "+(resourceOrigin||'https:')+" data: blob:; connect-src 'self'; frame-src 'self' blob: data:; child-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors "+frameAncestors});
       res.end(page);return true;
     }
     if(!pathname.startsWith('/view-api/'))return false;

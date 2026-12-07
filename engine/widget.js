@@ -213,6 +213,7 @@
     markSurface(f);
     f.title='Удалённая страница';f.style.pointerEvents='auto';f.removeAttribute('tabindex');
     const d=f.contentDocument;
+    trackAssets(d);
     if(bound.has(d)){
       if(!rebuild)return;
       bound.get(d).abort();
@@ -258,6 +259,34 @@
   function showPushed(batch){
     pushQueue=pushQueue.then(()=>unpack(batch)).then(b=>{if(pushMode&&b.session_id===session&&!disposed)show(b);}).catch(fail);
   }
+  let assetRevision=-1,assetOrigin='',assetDocument=null;
+  const assetErrors=new Set();
+  function trackAssets(doc){
+    if(doc===assetDocument)return;
+    assetDocument=doc;assetRevision=-1;assetErrors.clear();
+    doc.addEventListener('error',e=>{
+      const el=e.target;
+      if(el?.matches?.('img,link[rel="stylesheet"],source'))assetErrors.add(el);
+    },true);
+  }
+  function retryAssets(batch){
+    if(!batch.resourceOrigin)return;
+    const d=root.querySelector('iframe')?.contentDocument;if(!d)return;
+    trackAssets(d);
+    if(assetOrigin===batch.resourceOrigin&&assetRevision===batch.resourceRevision)return;
+    assetOrigin=batch.resourceOrigin;assetRevision=batch.resourceRevision;
+    for(const el of assetErrors){
+      if(!el.isConnected||el.ownerDocument!==d){assetErrors.delete(el);continue;}
+      // Restrict retry to captured capabilities. Never fetch the original website.
+      const attr=el.tagName==='LINK'?'href':'src';
+      try{
+        const u=new URL(el.getAttribute(attr),d.baseURI);
+        if(u.origin!==assetOrigin||!u.pathname.startsWith('/r/'))continue;
+        u.searchParams.set('retry',String(assetRevision));el.setAttribute(attr,u.href);
+        assetErrors.delete(el);
+      }catch{}
+    }
+  }
   function show(batch){
     updateSurface(batch);
     updateTabs(batch);
@@ -287,7 +316,7 @@
     cursor=batch.cursor;
     if(document.activeElement!==address)address.value=batch.url;
     state.textContent='Подключено';if(!inputSync.failed())error.textContent='';
-    bind();const d=root.querySelector('iframe')?.contentDocument;if(d?.body)drawPixels(d,d.body,lastPixels,false);
+    bind();retryAssets(batch);const d=root.querySelector('iframe')?.contentDocument;if(d?.body)drawPixels(d,d.body,lastPixels,false);
   }
   async function poll(id){
     if(disposed||id!==session||pushMode)return;
