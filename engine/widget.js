@@ -2,6 +2,9 @@
   const root=document.querySelector('#surface'),address=document.querySelector('#address');
   const state=document.querySelector('#state'),error=document.querySelector('#error');
   const pending=new Map(),bound=new WeakMap();
+  const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
+  let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
+
   let next=0,origin,session,cursor,generation,player,timer,activeTab,disposed=false,lastPixels=[],pixelMode=false;
   const inputSync=createDOMInputSync({getPlayer:()=>player,getGeneration:()=>generation,getSession:()=>session,
     send:(id,params)=>call('browser_action',{session_id:id,...(activeTab?{expected_tab:activeTab}:{}),...params}),fail,isDisposed:()=>disposed,scrollEnabled:true});
@@ -162,6 +165,7 @@
   function attach(result){
     const id=result?.structuredContent?.session_id;
     if(!id||id===session)return;
+    cancelDisplay();lastDisplayFrame=null;displayError='';domReady=false;domPresentation=null;
     inputSync.reset();resizeEpoch++;lastSize='';activeTab=undefined;
     if(localTransport){if(player)player.destroy();player=null;root.replaceChildren();surfaceKey='';surfaceVersion++;}
     session=id;cursor=undefined;generation=undefined;updateTabs(result.structuredContent);
@@ -180,7 +184,7 @@
       if(pushMode&&data.params?.session_id===session&&!disposed)showPushed(data.params);
     }
     else if(data.method==='ui/resource-teardown'){
-      disposed=true;clearTimeout(timer);clearTimeout(resizeTimer);inputSync.reset();outbound({id:data.id,result:{}});
+      disposed=true;cancelDisplay();clearTimeout(timer);clearTimeout(resizeTimer);inputSync.reset();outbound({id:data.id,result:{}});
     }
   }
   if(localTransport)localTransport.subscribe(data=>receive(data));
@@ -195,18 +199,47 @@
     el.addEventListener('wheel',e=>{e.preventDefault();e.stopPropagation();wheelFallback(e,point(e));},{passive:false});
     el.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;e.preventDefault();e.stopPropagation();if(e.key.length===1&&e.key!==' ')action({action:'type',value:e.key});else action({action:'key',key:e.key===' '?'Space':e.key});});
   }
+  function validRegion(doc,r){
+    const el=player?.getMirror().getNode(r.nodeId),view=doc.defaultView;
+    if(!el?.isConnected||el.ownerDocument!==doc||!view||el.nodeType!==1)return false;
+    const b=el.getBoundingClientRect(),style=view.getComputedStyle(el);
+    if(b.width<2||b.height<2||style.display==='none'||style.visibility==='hidden'||Number(style.opacity)===0)return false;
+    const x=Math.max(0,Math.floor(b.left)),y=Math.max(0,Math.floor(b.top));
+    const w=Math.min(view.innerWidth,Math.ceil(b.right))-x,h=Math.min(view.innerHeight,Math.ceil(b.bottom))-y;
+    // A previous screenshot must never cover unrelated content after scrolling,
+    // a popup closes, styles settle, or a new document is replayed.
+    if(w<2||h<2||[x-r.x,y-r.y,w-r.width,h-r.height].some(d=>Math.abs(d)>4))return false;
+    return [[x+w/2,y+h/2],[x+1,y+1],[x+w-1,y+h-1]].every(([cx,cy])=>{
+      const top=doc.elementFromPoint(cx,cy);return top===el||el.contains(top);
+    });
+  }
   function drawPixels(doc,container,regions,whole){
     if(!doc||!container)return;
     const old=Array.from(container.querySelectorAll('[data-dom-mirror-pixel]'));
+    if(!whole){
+      // Our previous overlays must not participate in the anchor hit test.
+      for(const img of old)img.style.setProperty('pointer-events','none','important');
+      regions=regions.filter(r=>Number.isInteger(r.nodeId)&&r.nodeId>0&&validRegion(doc,r));
+    }
     for(let i=0;i<regions.length;i++){
       const r=regions[i];let img=old[i];
       if(!img){img=doc.createElement('img');img.alt=whole?'Изображение удалённой страницы':'Графический элемент удалённой страницы';img.dataset.domMirrorPixel='';img.draggable=false;container.append(img);}
-      const key=[r.x,r.y,r.width,r.height].join(':');
+      const key=[r.nodeId||0,r.x,r.y,r.width,r.height].join(':');
       if(img.dataset.rect!==key){if(img.dataset.rect){const n=img.cloneNode(false);img.replaceWith(n);img=n;}img.dataset.rect=key;pointer(img,r);}
+      if(!whole)img.dataset.nodeId=String(r.nodeId);
       img.style.cssText=(whole?'display:block;width:100%;height:100%;object-fit:fill;touch-action:none;':surfaceStyle+'left:'+r.x+'px;top:'+r.y+'px;width:'+r.width+'px;height:'+r.height+'px;');
-      img.style.setProperty('pointer-events','auto','important');img.style.setProperty('z-index','2147483646','important');img.src='data:image/jpeg;base64,'+r.jpeg;
+      img.style.setProperty('pointer-events','auto','important');img.style.setProperty('z-index','2147483646','important');const src='data:image/jpeg;base64,'+r.jpeg;if(img.getAttribute('src')!==src)img.src=src;
     }
     for(let i=regions.length;i<old.length;i++)old[i].remove();
+  }
+  function refreshPixels(){
+    if(pixelMode||disposed)return;
+    const d=root.querySelector('iframe')?.contentDocument;
+    if(d?.body)drawPixels(d,d.body,lastPixels,false);
+  }
+  function schedulePixelRefresh(){
+    if(pixelRefresh)return;
+    pixelRefresh=requestAnimationFrame(()=>{pixelRefresh=0;refreshPixels()});
   }
   function bind(rebuild=false){
     const f=root.querySelector('iframe');if(!f||!f.contentDocument)return;
@@ -220,6 +253,9 @@
     }
     const controller=new AbortController();bound.set(d,controller);
     const listener={capture:true,signal:controller.signal};
+    d.addEventListener('scroll',refreshPixels,listener);
+    d.addEventListener('load',schedulePixelRefresh,listener);
+    d.defaultView?.addEventListener('resize',refreshPixels,{signal:controller.signal});
     const ref=el=>{const id=player.getMirror().getId(el);return id>0?generation+'.d'+id:null;};
     d.addEventListener('click',e=>{
       if(!e.isTrusted||!e.target.closest||e.target.closest('[data-dom-mirror-pixel]'))return;
@@ -287,36 +323,108 @@
       }catch{}
     }
   }
+  function cancelDisplay(){
+    if(displayRequest)clearTimeout(displayRequest.timer);
+    displayRequest=null;
+    renderDisplayStatus();
+  }
+  function renderDisplayStatus(){
+    const busy=Boolean(displayRequest);
+    displayButton.disabled=busy;
+    displayButton.setAttribute('aria-busy',String(busy));
+    displayButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='pixels'));
+    if(busy){
+      const label=displayRequest.mode==='pixels'?'Переключаю в экран…':'Переключаю в DOM…';
+      if(state.textContent!==label)state.textContent=label;
+    }
+    if(foot){
+      const t=state.textContent;
+      foot.hidden=!busy&&(t==='Подключено'||t.startsWith('Графический режим (вручную)'))&&!error.textContent.trim();
+    }
+  }
+  function finishDisplay(message=''){
+    if(!displayRequest)return;
+    cancelDisplay();
+    displayError=message;
+    state.textContent=lastDisplayFrame?.label||'Подключено';
+    if(message)error.textContent=' '+message;
+    renderDisplayStatus();
+  }
+  function reconcileDisplay(){
+    const request=displayRequest,frame=lastDisplayFrame;
+    if(!request||request.revision==null||!frame||frame.revision<request.revision)return;
+    if(frame.mode===request.mode)finishDisplay();
+    else if(request.mode==='dom'&&frame.reason==='auto')finishDisplay('DOM недоступен, оставлен экран.');
+    else if(frame.revision>request.revision)finishDisplay('Режим изменён другим запросом.');
+  }
+  function presented(batch,label,mode=pixelMode?'pixels':'dom'){
+    if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
+    lastDisplayFrame={revision:batch.display_revision||0,mode,reason:batch.fallback_reason,label};
+    if(!displayRequest)state.textContent=label;
+    reconcileDisplay();renderDisplayStatus();
+  }
+  async function toggleDisplay(){
+    if(!session||displayRequest||disposed)return;
+    const id=session,mode=lastDisplayFrame?.mode==='pixels'?'dom':'pixels';
+    displayError='';error.textContent='';
+    const request={mode,revision:null,timer:null};
+    displayRequest=request;
+    request.timer=setTimeout(()=>{if(displayRequest===request)finishDisplay('Не удалось получить новый кадр. Повтори переключение.');},25000);
+    renderDisplayStatus();
+    try{
+      // This is a presentation operation: it must not wait for or be blocked
+      // by unacknowledged edits in the site's input queue.
+      const result=await call('browser_action',{session_id:id,...(activeTab?{expected_tab:activeTab}:{}),action:'display',value:mode});
+      if(displayRequest!==request||session!==id||disposed)return;
+      const revision=result.structuredContent?.display_revision;
+      if(!Number.isInteger(revision))throw Error('Не получено подтверждение режима');
+      request.revision=revision;
+      reconcileDisplay();
+      if(!pushMode){transportEpoch++;clearTimeout(timer);cursor=undefined;void poll(id);}
+    }catch(e){if(displayRequest===request)finishDisplay(e.message||'Ошибка переключения режима');}
+  }
   function show(batch){
+    if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
     updateSurface(batch);
     updateTabs(batch);
     lastPixels=batch.pixels?.regions||[];
     if(batch.fallback){
-      if(!pixelMode){inputSync.reset();if(player)player.destroy();player=null;root.replaceChildren();pixelMode=true;}
+      if(!lastPixels.length){if(!displayRequest){error.textContent=' Не удалось получить изображение';renderDisplayStatus();}return;}
+      if(!pixelMode){inputSync.reset();if(player)player.destroy();player=null;root.replaceChildren();pixelMode=true;domReady=false;domPresentation=null;}
       drawPixels(document,root,lastPixels,true);cursor=batch.cursor;generation=batch.generation;
       if(document.activeElement!==address)address.value=batch.url;
-      state.textContent=batch.fallback_reason==='manual'?'Графический режим (вручную) · кнопка справа вернёт DOM':'Графический режим (авто: страница слишком тяжёлая для DOM) · кнопка справа повторит DOM';error.textContent='';return;
+      if(!displayError)error.textContent='';
+      const label=batch.fallback_reason==='manual'?'Графический режим (вручную) · кнопка справа вернёт DOM':'Графический режим (авто: страница слишком тяжёлая для DOM) · кнопка справа повторит DOM';
+      const img=root.querySelector('[data-dom-mirror-pixel]');
+      const ready=()=>{if(!disposed&&pixelMode&&img?.isConnected&&img.complete&&img.naturalWidth>0)presented(batch,label,'pixels');};
+      if(img?.complete&&img.naturalWidth>0)ready();else img?.addEventListener('load',ready,{once:true});return;
     }
     if(pixelMode){root.replaceChildren();pixelMode=false;player=null;}
 
     if(batch.reset||!player||generation!==batch.generation){
       if(generation!==undefined&&generation!==batch.generation){inputSync.reset();}
       if(player)player.destroy();
-      root.replaceChildren();generation=batch.generation;
+      root.replaceChildren();generation=batch.generation;domReady=false;
       player=new rrweb.Replayer([],{root,liveMode:true,useVirtualDom:false,mouseTail:false,triggerFocus:false,showWarning:false});
-      player.on('fullsnapshot-rebuilded',()=>{bind(true);inputSync.restoreDrafts();const d=root.querySelector('iframe')?.contentDocument;if(d?.body)drawPixels(d,d.body,lastPixels,false);});
+      const currentPlayer=player;
+      player.on('fullsnapshot-rebuilded',()=>{
+        if(player!==currentPlayer||pixelMode||disposed)return;
+        bind(true);inputSync.restoreDrafts();refreshPixels();domReady=Boolean(root.querySelector('iframe')?.contentDocument?.body);
+        if(domReady&&domPresentation)presented(domPresentation,'Подключено','dom');
+      });
       // Public rrweb replay hook: restore newer drafts before a paint,
       // and release only when the corresponding fence arrives.
-      player.on('event-cast',inputSync.onReplay);
+      player.on('event-cast',event=>{inputSync.onReplay(event);schedulePixelRefresh();});
       player.startLive(Date.now());
       player.enableInteract();
     }
+    domPresentation=batch;
     for(const e of batch.events)player.addEvent(e);
     if(batch.viewport){const f=root.querySelector('iframe');if(f){f.style.width=batch.viewport.width+'px';f.style.height=batch.viewport.height+'px';}}
     cursor=batch.cursor;
     if(document.activeElement!==address)address.value=batch.url;
-    state.textContent='Подключено';if(!inputSync.failed())error.textContent='';
-    bind();retryAssets(batch);const d=root.querySelector('iframe')?.contentDocument;if(d?.body)drawPixels(d,d.body,lastPixels,false);
+    if(!inputSync.failed()&&!displayError)error.textContent='';
+    bind();retryAssets(batch);refreshPixels();if(domReady)presented(batch,'Подключено','dom');
   }
   async function poll(id){
     if(disposed||id!==session||pushMode)return;
@@ -337,12 +445,9 @@
   document.querySelector('#nav').addEventListener('submit',e=>{e.preventDefault();if(session)action({action:'navigate',url:address.value});});
   document.querySelector('#demo')?.addEventListener('click',()=>{if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});});
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session)action({action:name});});
-  const foot=document.querySelector('.foot');
-  if(foot){
-    const status=()=>{const t=state.textContent;const pixels=t.startsWith('Графический режим');foot.hidden=(t==='Подключено'||t.startsWith('Графический режим (вручную)'))&&!error.textContent.trim();document.querySelector('#display').setAttribute('aria-pressed',String(pixels));};
-    new MutationObserver(status).observe(foot,{childList:true,subtree:true,characterData:true});status();
-  }
-  document.querySelector('#display').addEventListener('click',()=>{if(session)action({action:'display',value:pixelMode?'dom':'pixels'});});
+  if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
+  renderDisplayStatus();
+  displayButton.addEventListener('click',()=>{void toggleDisplay();});
   if(localTransport){installInspectActions();setTransport('push');localTransport.start();}
   else rpc('ui/initialize',{appInfo:{name:'DOM Mirror',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'})
     .then(result=>{if(result?.hostCapabilities?.domBrowserStream)setTransport('push');outbound({method:'ui/notifications/initialized',params:{}});}).catch(fail);

@@ -34,9 +34,11 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(req.url==='/main.css')return res.writeHead(200,{'Content-Type':'text/css'}).end('@font-face{font-family:ResourceFixture;src:url("/font.ttf")}.card{background:#224466;color:white;font:24px ResourceFixture;padding:20px;width:210px}');
   if(req.url==='/font.ttf')return res.writeHead(200,{'Content-Type':'font/ttf','Access-Control-Allow-Origin':'*'}).end(font);
   if(req.url==='/pic.png')return res.writeHead(200,{'Content-Type':'image/png'}).end(image);
+  if(req.url==='/popup')return res.writeHead(200,{'Content-Type':'text/html'}).end('<body style="margin:0;background:#f3c342">Cross-origin popup</body>');
+
   return res.writeHead(404).end();
  });servers.push(cdn);
- const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div>'));servers.push(upstream);
+ const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div><iframe id="popup" src="'+cdn.url+'/popup" style="position:fixed;left:370px;top:24px;width:210px;height:118px;border:0;z-index:8"></iframe>'));servers.push(upstream);
  const probe=await listen((q,s)=>s.end());const base=probe.url;await probe.close();
  const port=new URL(base).port;
  const fixture=join(dir,'sites.json'),credential=join(dir,'mcp.token');
@@ -61,11 +63,15 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
  const ctx=await browser.newContext({viewport:{width:720,height:480}}),page=await ctx.newPage();
  const resourceResponses=new Map(),unexpectedRequests=[],browserErrors=[],rpcCalls=[];
- page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
+ let holdDisplay=false,releaseDisplay,rejectDisplay=false;
+ page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/p\/[A-Za-z0-9_-]{32}\/[A-Za-z0-9_-]+/g,'/p/<capability>').replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
  page.on('pageerror',e=>browserErrors.push(e.message.slice(0,250)));
- page.on('response',r=>{if(r.url().startsWith(base+prefix))resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
+ page.on('response',r=>{if(r.url().startsWith(base+prefix)){
+  const previous=resourceResponses.get(r.url());
+  if(r.status()===200||previous?.status!==200)resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''});
+ }});
  page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
- await page.exposeBinding('forwardTool',async(_,params)=>{const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,error:r.isError||false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
+ await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,error:r.isError||false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
  await page.exposeBinding('initialResult',()=>opened);
  // Real widget bundle, actual JSON-RPC messages, isolated host CSP.
  const host=await listen((req,res)=>{
@@ -85,6 +91,45 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   const state=await page.evaluate(()=>{const w=document.querySelector('iframe')?.contentDocument,d=w?.querySelector('#surface iframe')?.contentDocument,card=d?.querySelector('.card'),img=d?.querySelector('#pic');return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,card:!!card,bg:card&&d.defaultView.getComputedStyle(card).backgroundColor,image:img?.naturalWidth,font:d?.fonts.check('24px ResourceFixture'),sheets:d?.styleSheets.length}});
   console.log(JSON.stringify({state,rpcCalls:rpcCalls.slice(-10),resourceResponses:[...resourceResponses.values()],browserErrors:browserErrors.slice(-12),upstream:Object.fromEntries(requests)}));throw e;
  }
+
+ // A third-party iframe is rasterized only as a region tied to the rrweb node.
+ const widget=page.frameLocator('iframe[title="App"],body>iframe').first();
+ const replay=widget.frameLocator('#surface iframe');
+ await replay.locator('[data-dom-mirror-pixel]').first().waitFor({timeout:10000});
+ const anchored=await replay.locator('[data-dom-mirror-pixel]').first().getAttribute('data-node-id');
+ assert.ok(Number(anchored)>0,'hybrid overlay must identify its source DOM node');
+ // A local layout change must invalidate the old viewport crop immediately.
+ await page.evaluate(()=>{
+  const d=document.querySelector('iframe').contentDocument.querySelector('#surface iframe').contentDocument;
+  d.querySelector('#popup').style.display='none';
+  d.dispatchEvent(new Event('scroll',{bubbles:true}));
+ });
+ await replay.locator('[data-dom-mirror-pixel]').first().waitFor({state:'detached',timeout:3000});
+ // A delayed display RPC must show immediate pending feedback, not lie about mode.
+ holdDisplay=true;
+ await widget.locator('#display').click();
+ await widget.locator('#display[aria-busy="true"]').waitFor({timeout:2000});
+ assert.match(await widget.locator('#state').textContent(),/Переключаю/);
+ assert.equal(await widget.locator('#display').getAttribute('aria-pressed'),'false');
+ for(let i=0;i<50&&!releaseDisplay;i++)await delay(20);
+ assert.ok(releaseDisplay,'display request was not sent');
+ holdDisplay=false;releaseDisplay();
+ await widget.locator('#display[aria-pressed="true"][aria-busy="false"]').waitFor({timeout:20000});
+ await widget.locator('#surface > [data-dom-mirror-pixel]').waitFor({timeout:10000});
+ await widget.locator('#display').click();
+ await widget.locator('#display[aria-pressed="false"][aria-busy="false"]').waitFor({timeout:20000});
+ await replay.locator('.card').waitFor({timeout:10000});
+ await page.waitForFunction(()=>{
+  const d=document.querySelector('iframe')?.contentDocument?.querySelector('#surface iframe')?.contentDocument;
+  const card=d?.querySelector('.card'),img=d?.querySelector('#pic');
+  return !!card&&d.defaultView.getComputedStyle(card).backgroundColor==='rgb(34, 68, 102)'&&img?.naturalWidth===24&&d.fonts.status==='loaded'&&[...d.fonts].some(f=>f.family==='ResourceFixture'&&f.status==='loaded');
+ },{},{timeout:10000});
+ rejectDisplay=true;
+ await widget.locator('#display').click();
+ await widget.locator('#error').filter({hasText:'fixture display failure'}).waitFor({timeout:5000});
+ assert.equal(await widget.locator('#display').getAttribute('aria-busy'),'false');
+ assert.equal(await widget.locator('#display').getAttribute('aria-pressed'),'false');
+ rejectDisplay=false;
  const good=[...resourceResponses.entries()].filter(([,r])=>r.status===200);
  for(const mime of ['text/css','image/png','font/ttf'])assert.ok(good.some(([,r])=>r.mime.includes(mime)),mime+' missing');
  assert.equal(unexpectedRequests.length,0,'viewer contacted upstream directly');
