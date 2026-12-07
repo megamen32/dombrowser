@@ -82,7 +82,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(r.status()===200||previous?.status!==200)resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''});
  }});
  page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
- await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,value:params.arguments.action==='media'?params.arguments.value:undefined,target:params.arguments.target,error:r.isError?r.content?.[0]?.text||true:false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
+ await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,value:params.arguments.action==='media'?params.arguments.value:undefined,target:params.arguments.target,uiAck:params.arguments.ui_ack===true,hasAX:Array.isArray(r.structuredContent?.nodes),error:r.isError?r.content?.[0]?.text||true:false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
  await page.exposeBinding('initialResult',()=>opened);
  // Real widget bundle, actual JSON-RPC messages, isolated host CSP.
  const host=await listen((req,res)=>{
@@ -182,6 +182,8 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  assert.equal(await widget.locator('#display').getAttribute('aria-busy'),'false');
  assert.equal(await widget.locator('#display').getAttribute('aria-pressed'),'false');
  rejectDisplay=false;
+ assert.ok(rpcCalls.some(c=>c.action==='resize'&&c.uiAck),'widget must opt into lightweight action receipts');
+ assert.ok(rpcCalls.filter(c=>c.uiAck).every(c=>!c.hasAX),'widget must not receive unused AX summaries');
  const good=[...resourceResponses.entries()].filter(([,r])=>r.status===200);
  for(const mime of ['text/css','image/png','font/ttf'])assert.ok(good.some(([,r])=>r.mime.includes(mime)),mime+' missing');
  assert.equal(unexpectedRequests.length,0,'viewer contacted upstream directly');

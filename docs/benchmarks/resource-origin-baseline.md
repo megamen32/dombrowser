@@ -86,3 +86,18 @@ The deterministic fixture changes media properties programmatically to
 exercise the events used by native controls; it is not a test of every
 native control's pointer or keyboard hit area. Actual host CSP support
 must be verified separately. No MSE/WebRTC/canvas transport added.
+
+## UI action latency (2026-12-07)
+
+The canonical viewer opts into a lightweight UI acknowledgement instead of
+collecting AX after each action. Agent consumers retain the full summary.
+The lazy Resource Proxy v2 also removes the capture-idle wait from DOM
+snapshot delivery; v1 retains that wait. Existing input ordering is preserved.
+
+On the server-100 demo fixture (six clicks per mode), p50 was 82.7 ms
+with the full summary and 61.7 ms with the receipt; payloads were 2407
+and 226 bytes. A deterministic 350 ms delay injected into AX collection
+did not affect the receipt (32 ms, zero AX calls). These are local engine
+measurements, not the end-to-end ChatGPT transport. The 14-test resource
+suite initially passed 13/14 with a Playwright screenshot timeout; the
+visual test passed separately on retry with zero pixel difference.
