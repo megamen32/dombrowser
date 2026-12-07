@@ -94,6 +94,18 @@ try{
  do{await delay(400);report=await measure();if(report.pixel==='false'&&report.nodes>100&&report.styles>0&&report.loadedImages>0&&(!requireRoboto||report.loadedFonts.some(f=>f.includes('Roboto'))))break}while(Date.now()<until);
  const good=[...responses.entries()].filter(([,r])=>r.status===200),css=good.filter(([,r])=>r.mime.includes('text/css')),images=good.filter(([,r])=>r.mime.startsWith('image/')),fonts=good.filter(([,r])=>/font|woff/.test(r.mime));
  console.log(JSON.stringify({report,successful:{css:css.length,images:images.length,fonts:fonts.length},statuses:[...responses.values()].reduce((a,r)=>(a[r.status]=(a[r.status]||0)+1,a),{}),mirrorCalls:calls.length,domFrames:calls.filter(x=>!x.fallback).length,errors:errors.slice(-10).map(redact)}));
+ if(!css.length&&report.styleLinks){
+  const href=await page.evaluate(()=>document.querySelector('iframe')?.contentDocument?.querySelector('#surface iframe')?.contentDocument?.querySelector('link[rel="stylesheet"]')?.href);
+  if(href?.startsWith(expectedOrigin+resourcePath)){
+   const path=new URL(href).pathname;
+   const results=await Promise.allSettled([['public',href],['engine',new URL(endpoint).origin+path]].map(async([label,url])=>{
+    const r=await fetch(url,{signal:AbortSignal.timeout(20000),headers:{Accept:'text/css,*/*;q=0.1'}});
+    const body=await r.arrayBuffer();
+    return {label,status:r.status,mime:r.headers.get('content-type'),cors:r.headers.get('access-control-allow-origin'),server:r.headers.get('server'),bytes:body.byteLength};
+   }));
+   console.log('CSS diagnostics:',JSON.stringify(results.map(r=>r.status==='fulfilled'?r.value:{error:redact(r.reason?.message)})));
+  }
+ }
  assert.equal(report.pixel,'false','unexpected pixel fallback');
  assert.ok(report.nodes>100&&report.styles>0&&css.length>0,'external stylesheet not applied');
  assert.ok(report.loadedImages>0&&images.length>0,'no mirrored images loaded');
