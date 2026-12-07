@@ -14,3 +14,5 @@
 #no-dom-surface{display:none!important}
 
 body[data-readonly] #surface{pointer-events:none}body[data-readonly] #surface *{pointer-events:none!important}body[data-readonly] #nav,body[data-readonly] #tab-new,body[data-readonly] #tab-close{display:none}
+
+#nav #display[aria-busy=true]{color:#f5c451;background:#f5c45126;cursor:progress}body:has(#display[aria-busy=true]) .foot #state{color:#f5c451}

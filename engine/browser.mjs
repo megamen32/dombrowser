@@ -469,11 +469,13 @@ async function pixelRegions(session,full=false){
       if(width<2||height<2||style.visibility==='hidden'||Number(style.opacity)===0||style.display==='none')return null;
       // Ignore transparent/offscreen/covered embeds. The old count-only
       // fallback converted complex news sites to a full screenshot.
-      if(!resourceMode)return {x,y,width,height};
+      const nodeId=globalThis.rrweb?.record?.mirror?.getId(el);
+      if(!resourceMode)return {x,y,width,height,nodeId};
+      if(!Number.isInteger(nodeId)||nodeId<=0)return null;
       const visible=[[x+width/2,y+height/2],[x+1,y+1],[x+width-1,y+height-1]].some(([cx,cy])=>{
         const top=document.elementFromPoint(cx,cy);return top===el||el.contains(top);
       });
-      return visible?{x,y,width,height}:null;
+      return visible?{x,y,width,height,nodeId}:null;
     };
     let regions=whole?[{x:0,y:0,width:W,height:H}]:[...document.querySelectorAll('canvas,video,iframe,object,embed')].map(bounds).filter(Boolean);
     if(resourceMode)regions=regions.sort((a,b)=>b.width*b.height-a.width*a.height).slice(0,8);
@@ -541,7 +543,7 @@ async function readSnapshot(owner,args,siteName,session){
       if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;batch.fallback_reason=session.forcePixels?'manual':'auto';}
       else if(session.wasPixelFallback){Object.assign(batch,changes(session,undefined));}
       session.wasPixelFallback=Boolean(batch.fallback);
-      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels,...(resourceOrigin?{resourceOrigin,resourceRevision:session.activeTab?.resourceRevision||0}:{})}}};
+      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels,display_revision:session.displayRevision||0,...(resourceOrigin?{resourceOrigin,resourceRevision:session.activeTab?.resourceRevision||0}:{})}}};
     }
     if(args.view==='visual'){
       const pixels=await pixelRegions(session,true);
@@ -608,7 +610,9 @@ export async function act(owner,args,siteName) {
       return {session_id:session.id,closed:true};
     }
     if(args.action==='display'){
+      if(!['dom','pixels'].includes(args.value))throw Error('Invalid display mode');
       session.forcePixels=args.value==='pixels';
+      session.displayRevision=(session.displayRevision||0)+1;
       // Manual switch back to DOM: retry a full snapshot even after an
       // automatic (oversize) fallback.
       if(!session.forcePixels&&session.oversize){
@@ -616,7 +620,8 @@ export async function act(owner,args,siteName) {
         const ok=await session.page.evaluate(()=>{if(typeof globalThis.rrweb?.record?.takeFullSnapshot!=='function')return false;rrweb.record.takeFullSnapshot();return true;}).catch(()=>false);
         if(ok)await waitSnapshot(session,floor);
       }
-      wake(session);return summarize(session);
+      // Presentation changes do not need an accessibility-tree round trip.
+      wake(session);return {session_id:session.id,generation:session.generation,...tabInfo(session),display_mode:args.value,display_revision:session.displayRevision};
     }
     if(args.action==='resize'){
       const {width,height}=args;
