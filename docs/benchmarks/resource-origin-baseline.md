@@ -30,3 +30,28 @@ failed with "please take full snapshot after start recording". A fixture
 with a stalled image reproduced the defect. recordAfter: DOMContentLoaded
 passes that test. The next live Pikabu navigation timed out at the existing
 16-second timeout; the real-site visual gate is still open.
+
+## Public HTTPS canary acceptance (2026-12-07)
+
+- Dedicated TLS origin: assets.dombrowser.bezrabotnyi.com; valid Let's Encrypt
+  certificate, Nginx resource-only route, separate engine on port 37864.
+  Root, MCP, viewer and control paths return 404; POST to /r/ returns 405.
+- Real bundled MCP Apps UI in a loopback host with restricted CSP: fixture
+  CSS, image and font all load, each upstream request occurs exactly once,
+  and resource capability is revoked after close.
+- Real Pikabu smoke through the public HTTPS origin: 8,618 reconstructed
+  elements, external stylesheet applied, 15 raster responses and 3 WOFF2
+  responses succeeded (three loaded Roboto faces). Both visible image
+  elements loaded; 13 of 48 total image elements had loaded mirrored images
+  at the measurement point. The viewer remained in DOM mode.
+  13 requests returned 503 (pending/unavailable resources); SVG and media
+  remain unsupported in this slice. No claim of whole-page pixel equality.
+- Font response inspection showed Pikabu serves WOFF2 as
+  application/octet-stream. Added RED/GREEN capture regression with a
+  strict font-request and binary-header check. All 8 resource-origin
+  tests pass. Prior unrelated AX/profile failures are not resolved here.
+- Real-site smoke revoked the CSS capability after closing the session.
+  One preceding navigation attempt timed out at the existing 16s limit.
+- This is a real site with the real MCP Apps bundle, but the host used for
+  the test is a local CSP harness, not the actual ChatGPT client.
+  The production engine and its existing connector are unchanged.

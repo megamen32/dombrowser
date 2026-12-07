@@ -1,0 +1,22 @@
+[Unit]
+Description=DOMBrowser isolated Resource Origin canary
+After=network-online.target
+
+[Service]
+User=roomhacker
+WorkingDirectory=/home/roomhacker/dombrowser-resource-origin/engine
+ExecStart=/usr/local/bin/node server.mjs
+Environment=PORT=37864
+Environment=CHROME_BIN=/usr/bin/google-chrome
+Environment=DOM_MIRROR_RESOURCE_ORIGIN=https://assets.dombrowser.bezrabotnyi.com
+Environment=DOM_MIRROR_PROFILE_DIR=/var/lib/dombrowser-resource-canary/profiles
+LoadCredential=mcp.token:/etc/dombrowser-resource-canary/mcp.token
+StateDirectory=dombrowser-resource-canary
+StateDirectoryMode=0700
+Nice=5
+MemoryMax=3G
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

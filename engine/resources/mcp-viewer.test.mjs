@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';
+import {readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {chromium} from 'playwright-core';
+import {PNG} from 'pngjs';
+
+const png=new PNG({width:24,height:24});png.data.fill(255);
+const image=PNG.sync.write(png);
+const font=readFileSync(process.env.DOM_MIRROR_TEST_FONT_FILE||'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
+async function listen(handler){
+ const server=http.createServer(handler);
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ return {server,url:'http://127.0.0.1:'+server.address().port,close(){server.closeAllConnections();return new Promise(r=>server.close(r))}};
+}
+async function waitReady(url){
+ for(let i=0;i<80;i++){try{const r=await fetch(url);await r.arrayBuffer();return}catch{}await delay(100)}
+ throw Error('engine did not start');
+}
+test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies unrelated resources',{timeout:90000},async()=>{
+ const servers=[];const dir=await mkdtemp(join(tmpdir(),'dombrowser-resource-widget-'));
+ let child,browser;const requests=new Map();
+ try{
+ const cdn=await listen((req,res)=>{
+  requests.set(req.url,(requests.get(req.url)||0)+1);
+  if(req.url==='/main.css')return res.writeHead(200,{'Content-Type':'text/css'}).end('@font-face{font-family:ResourceFixture;src:url("/font.ttf")}.card{background:#224466;color:white;font:24px ResourceFixture;padding:20px;width:210px}');
+  if(req.url==='/font.ttf')return res.writeHead(200,{'Content-Type':'font/ttf','Access-Control-Allow-Origin':'*'}).end(font);
+  if(req.url==='/pic.png')return res.writeHead(200,{'Content-Type':'image/png'}).end(image);
+  return res.writeHead(404).end();
+ });servers.push(cdn);
+ const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div>'));servers.push(upstream);
+ const probe=await listen((q,s)=>s.end());const base=probe.url;await probe.close();
+ const port=new URL(base).port;
+ const fixture=join(dir,'sites.json'),credential=join(dir,'mcp.token');
+ const token=randomBytes(32).toString('hex');
+ await writeFile(credential,token,{mode:0o600});await mkdir(join(dir,'profiles'),{mode:0o700});
+ await writeFile(fixture,JSON.stringify({fixture:{start:upstream.url,origins:[upstream.url,cdn.url]}}));
+ child=spawn(process.execPath,['server.mjs'],{cwd:new URL('..',import.meta.url),env:{...process.env,PORT:port,DOM_MIRROR_SECRET_FILE:credential,DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_SITES:fixture,DOM_MIRROR_PUBLIC_URL:base,DOM_MIRROR_RESOURCE_ORIGIN:base},stdio:['ignore','pipe','pipe']});
+ child.stdout.resume();let stderr='';child.stderr.on('data',d=>{stderr=(stderr+d).slice(-2000)});
+ await waitReady(base+'/view');
+ let id=0;
+ const rpc=async(method,params)=>{
+  const response=await fetch(base+'/mcp',{method:'POST',headers:{Accept:'application/json, text/event-stream','Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params}),signal:AbortSignal.timeout(35000)});
+  assert.equal(response.status,200);const j=await response.json();assert.ok(!j.error,JSON.stringify(j.error));return j.result;
+ };
+ const call=(name,args)=>rpc('tools/call',{name,arguments:args});
+ const resource=(await rpc('resources/read',{uri:'ui://dom-mirror/browser-v1.html'})).contents[0];
+ assert.deepEqual(resource._meta.ui.csp.resourceDomains,[base]);
+ assert.deepEqual(resource._meta['openai/widgetCSP'].resource_domains,[base]);
+ const opened=await call('browser_open',{service:'fixture'});
+ assert.ok(!opened.isError,JSON.stringify(opened.content)+stderr);
+ const sid=opened.structuredContent.session_id;
+ browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
+ const ctx=await browser.newContext({viewport:{width:720,height:480}}),page=await ctx.newPage();
+ const resourceResponses=new Map(),unexpectedRequests=[],browserErrors=[],rpcCalls=[];
+ page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
+ page.on('pageerror',e=>browserErrors.push(e.message.slice(0,250)));
+ page.on('response',r=>{if(r.url().startsWith(base+'/r/'))resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
+ page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
+ await page.exposeBinding('forwardTool',async(_,params)=>{const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,error:r.isError||false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
+ await page.exposeBinding('initialResult',()=>opened);
+ // Real widget bundle, actual JSON-RPC messages, isolated host CSP.
+ const host=await listen((req,res)=>{
+  if(new URL(req.url,'http://127.0.0.1').pathname==='/widget'){
+   const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' "+base+"; img-src "+base+" data: blob:; font-src "+base+" data:; frame-src 'self' blob: data:; connect-src 'none'";
+   return res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':policy}).end(resource.text);
+  }
+  return res.writeHead(200,{'Content-Type':'text/html'}).end(`<style>html,body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}</style><iframe src="/widget"></iframe><script>
+    addEventListener('message',async e=>{const m=e.data;if(e.source!==frames[0]||!m||m.jsonrpc!=='2.0')return;const send=v=>e.source.postMessage({jsonrpc:'2.0',...v},e.origin);
+      if(m.method==='ui/initialize')send({id:m.id,result:{protocolVersion:m.params.protocolVersion,hostInfo:{name:'Resource test',version:'1'},hostCapabilities:{}}});
+      else if(m.method==='ui/notifications/initialized')send({method:'ui/notifications/tool-result',params:await initialResult()});
+      else if(m.method==='tools/call'){try{send({id:m.id,result:await forwardTool(m.params)})}catch(err){send({id:m.id,error:{code:-32000,message:err.message}})}}
+    });</script>`);
+ });servers.push(host);
+ await page.goto(host.url);
+ try{await page.waitForFunction(()=>{const d=document.querySelector('iframe')?.contentDocument?.querySelector('#surface iframe')?.contentDocument;const card=d?.querySelector('.card'),img=d?.querySelector('#pic');return !!card&&d.defaultView.getComputedStyle(card).backgroundColor==='rgb(34, 68, 102)'&&img?.naturalWidth===24&&d.fonts.check('24px ResourceFixture')},{},{timeout:20000});}catch(e){
+  const state=await page.evaluate(()=>{const w=document.querySelector('iframe')?.contentDocument,d=w?.querySelector('#surface iframe')?.contentDocument,card=d?.querySelector('.card'),img=d?.querySelector('#pic');return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,card:!!card,bg:card&&d.defaultView.getComputedStyle(card).backgroundColor,image:img?.naturalWidth,font:d?.fonts.check('24px ResourceFixture'),sheets:d?.styleSheets.length}});
+  console.log(JSON.stringify({state,rpcCalls:rpcCalls.slice(-10),resourceResponses:[...resourceResponses.values()],browserErrors:browserErrors.slice(-12),upstream:Object.fromEntries(requests)}));throw e;
+ }
+ const good=[...resourceResponses.entries()].filter(([,r])=>r.status===200);
+ for(const mime of ['text/css','image/png','font/ttf'])assert.ok(good.some(([,r])=>r.mime.includes(mime)),mime+' missing');
+ assert.equal(unexpectedRequests.length,0,'viewer contacted upstream directly');
+ assert.equal((await fetch(base+'/r/'+'a'.repeat(32))).status,404);
+ assert.equal((await fetch(base+'/r/https://example.com')).status,404);
+ assert.equal((await fetch(good[0][0],{method:'POST'})).status,405);
+ const cssURL=good.find(([,r])=>r.mime.includes('text/css'))[0];
+ const css=await fetch(cssURL);assert.equal(css.headers.get('x-content-type-options'),'nosniff');assert.equal(css.headers.get('access-control-allow-origin'),'*');assert.match(await css.text(),/ResourceFixture/);
+ // Closing the session revokes every resource capability immediately.
+ await call('browser_action',{session_id:sid,action:'close'});
+ assert.equal((await fetch(cssURL)).status,404);
+ console.log(JSON.stringify({fixture:'MCP Apps widget',resources:good.length,upstream:Object.fromEntries(requests),revoked:true}));
+ }finally{
+ await browser?.close();
+ if(child&&child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(5000)]);}
+ for(const s of servers.reverse())await s.close();
+ await rm(dir,{recursive:true,force:true});
+ }
+});

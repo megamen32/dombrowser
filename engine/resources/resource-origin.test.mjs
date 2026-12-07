@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {EventEmitter} from 'node:events';
+import {attachCapture} from './capture.mjs';
 import {ResourceCache} from './cache.mjs';
 import {rewriteCss,rewriteMirrorEvents} from './rewrite.mjs';
 import {resourceHandler} from './serve.mjs';
@@ -62,4 +64,34 @@ test('HTTP resource origin serves only captured capability; pending, ETag and re
  cache.releaseScope(scope);
  r=await fetch(root+path);assert.equal(r.status,404);
  }finally{await new Promise(r=>server.close(r))}
+});
+
+test('octet-stream font capture accepts only validated WOFF2 from a font request',async()=>{
+ const cache=new ResourceCache({origin});
+ const page=new EventEmitter();
+ const capture=attachCapture(page,cache,scope);
+ const font=Buffer.alloc(64);
+ font.write('wOF2');font.writeUInt32BE(0x00010000,4);
+ font.writeUInt32BE(font.length,8);font.writeUInt16BE(1,12);
+ font.writeUInt32BE(128,16);font.writeUInt32BE(8,20);
+ const send=(url,type,body)=>{
+  const request={resourceType:()=>type,sizes:async()=>({responseBodySize:body.length}),redirectedFrom:()=>null};
+  page.emit('response',{request:()=>request,headers:()=>({'content-type':'application/octet-stream','content-length':String(body.length)}),status:()=>200,finished:async()=>null,body:async()=>body,url:()=>url});
+ };
+ const good='https://cdn.test/valid.woff2',bad='https://cdn.test/bad.woff2',wrongType='https://cdn.test/not-a-font';
+ try{
+  send(good,'font',font);
+  send(bad,'font',Buffer.from('<script>alert(1)</script>'));
+  send(wrongType,'image',font);
+  const malformed=Buffer.from(font);malformed.writeUInt32BE(9999,8);
+  send('https://cdn.test/truncated.woff2','font',malformed);
+  await capture.waitIdle(1000);
+  const entry=url=>cache.get(new URL(cache.reference(scope,url)).pathname.split('/').pop());
+  assert.equal(entry(good).mime,'font/woff2');
+  assert.deepEqual(entry(good).body,font);
+  assert.equal(entry(bad).body,null);
+  assert.equal(entry(wrongType).body,null);
+  assert.equal(entry('https://cdn.test/truncated.woff2').body,null);
+  assert.equal(capture.stats.captured,1);
+ }finally{capture.close()}
 });

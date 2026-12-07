@@ -1,5 +1,24 @@
 import {allowedMime,normalizeURL} from './cache.mjs';
 const types=new Set(['stylesheet','image','font']);
+const normalizedMime=value=>String(value).split(';')[0].trim().toLowerCase();
+const genericFont=(type,mime)=>type==='font'&&normalizedMime(mime)==='application/octet-stream';
+// Some CDNs serve WOFF2 as octet-stream. Accept only a bounded, structurally
+// plausible WOFF/WOFF2 header on an actual font request; never serve generic bytes.
+function sniffFont(body){
+ if(!Buffer.isBuffer(body)||body.length<44)return null;
+ const signature=body.toString('ascii',0,4);
+ const header=signature==='wOF2'?48:signature==='wOFF'?44:0;
+ if(!header||body.length<header||body.readUInt32BE(8)!==body.length||
+    body.readUInt16BE(12)===0||body.readUInt16BE(14)!==0)return null;
+ const decoded=body.readUInt32BE(16);
+ if(decoded===0||decoded>32*1024*1024)return null;
+ if(signature==='wOF2'){
+  const compressed=body.readUInt32BE(20);
+  if(!compressed||compressed>body.length-header)return null;
+ }
+ return signature==='wOF2'?'font/woff2':'font/woff';
+}
+
 const timeout=ms=>new Promise(r=>{const t=setTimeout(r,ms);t.unref?.()});
 // Each page owns a bounded queue. No second upstream fetch, no access to credentials.
 export function attachCapture(page,cache,scope,{onReady=()=>{},isActive=()=>true,maxQueue=128,concurrency=2,gate={active:0,limit:4}}={}){
@@ -11,7 +30,8 @@ export function attachCapture(page,cache,scope,{onReady=()=>{},isActive=()=>true
     try{
      if(!isActive()||closed)return;
      const request=response.request(),mime=response.headers()['content-type']||'';
-     if(response.status()!==200||!allowedMime(mime)){stats.skipped++;return}
+     const maySniffFont=genericFont(request.resourceType(),mime);
+     if(response.status()!==200||(!allowedMime(mime)&&!maySniffFont)){stats.skipped++;return}
      const len=Number(response.headers()['content-length']);
      if(Number.isFinite(len)&&len>cache.maxResourceBytes){stats.skipped++;return}
      if(await response.finished()||closed||!isActive())return;
@@ -20,12 +40,14 @@ export function attachCapture(page,cache,scope,{onReady=()=>{},isActive=()=>true
      if(!sizes||sizes.responseBodySize>cache.maxResourceBytes){stats.skipped++;return}
      const body=await response.body();
      if(closed||!isActive())return;
+     const effectiveMime=maySniffFont?sniffFont(body):mime;
+     if(!effectiveMime){stats.skipped++;return}
      const finalUrl=normalizeURL(response.url());if(!finalUrl)return;
      const aliases=new Set([finalUrl]);
      let prev=request.redirectedFrom();
      for(let i=0;prev&&i<12;i++,prev=prev.redirectedFrom()){const u=normalizeURL(prev.url());if(u)aliases.add(u)}
      let ready=false;
-     for(const url of aliases)ready=cache.put(scope,url,mime,body,finalUrl)||ready;
+     for(const url of aliases)ready=cache.put(scope,url,effectiveMime,body,finalUrl)||ready;
      if(ready){stats.captured++;onReady()}else stats.skipped++;
     }catch{stats.failed++}
    })();
