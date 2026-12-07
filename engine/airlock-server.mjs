@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {once} from 'node:events';
 import {packMeta,packingSend} from './mirror-wire.mjs';
+import {resourceOrigin,serveResource} from './resources/runtime.mjs';
 import {open,snapshot,act,observeMirror,validateSession,shutdown} from './browser.mjs';
 const credentials=process.env.CREDENTIALS_DIRECTORY||process.env.DOM_BROWSER_CREDENTIALS;
 if(!credentials)throw Error('Missing private browser service credentials');
@@ -28,8 +29,9 @@ async function body(req){
 }
 let streams=0;
 const server=https.createServer({key:read('engine.key'),cert:read('engine.crt'),minVersion:'TLSv1.2'},async(req,res)=>{
- if(!timingSafeEqual(expected,hash(req.headers.authorization||''))){json(res,401,{error:'Unauthorized'});return;}
  const path=new URL(req.url,'https://worker.invalid').pathname;
+ if(resourceOrigin&&serveResource(req,res,path))return;
+ if(!timingSafeEqual(expected,hash(req.headers.authorization||''))){json(res,401,{error:'Unauthorized'});return;}
  if(path==='/health'&&req.method==='GET'){json(res,200,{ready:true,transport:'native-airlock'});return;}
  if(req.method!=='POST'||!['/rpc','/events'].includes(path)){json(res,404,{error:'Unknown route'});return;}
  const ctl=new AbortController();res.on('close',()=>ctl.abort());
