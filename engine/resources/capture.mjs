@@ -4,7 +4,7 @@ const normalizedMime=value=>String(value).split(';')[0].trim().toLowerCase();
 const genericFont=(type,mime)=>type==='font'&&normalizedMime(mime)==='application/octet-stream';
 // Some CDNs serve WOFF2 as octet-stream. Accept only a bounded, structurally
 // plausible WOFF/WOFF2 header on an actual font request; never serve generic bytes.
-function sniffFont(body){
+export function sniffFont(body){
  if(!Buffer.isBuffer(body)||body.length<44)return null;
  const signature=body.toString('ascii',0,4);
  const header=signature==='wOF2'?48:signature==='wOFF'?44:0;
@@ -32,6 +32,10 @@ export function attachCapture(page,cache,scope,{onReady=()=>{},isActive=()=>true
      const request=response.request(),mime=response.headers()['content-type']||'';
      const maySniffFont=genericFont(request.resourceType(),mime);
      if(response.status()!==200||(!allowedMime(mime)&&!maySniffFont)){stats.skipped++;return}
+     const control=String(response.headers()['cache-control']||''),vary=String(response.headers().vary||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+     const age=/(?:^|,)\s*max-age\s*=\s*(\d+)/i.exec(control);
+     const proxyReusable=!/\b(no-store|no-cache)\b/i.test(control)&&vary.every(x=>x==='accept-encoding');
+     const proxyUntil=age?Date.now()+Math.min(Number(age[1]),86400)*1000:undefined;
      const len=Number(response.headers()['content-length']);
      if(Number.isFinite(len)&&len>cache.maxResourceBytes){stats.skipped++;return}
      if(await response.finished()||closed||!isActive())return;
@@ -47,7 +51,7 @@ export function attachCapture(page,cache,scope,{onReady=()=>{},isActive=()=>true
      let prev=request.redirectedFrom();
      for(let i=0;prev&&i<12;i++,prev=prev.redirectedFrom()){const u=normalizeURL(prev.url());if(u)aliases.add(u)}
      let ready=false;
-     for(const url of aliases)ready=cache.put(scope,url,effectiveMime,body,finalUrl)||ready;
+     for(const url of aliases)ready=cache.put(scope,url,effectiveMime,body,finalUrl,{proxyReusable,proxyUntil})||ready;
      if(ready){stats.captured++;onReady()}else stats.skipped++;
     }catch{stats.failed++}
    })();

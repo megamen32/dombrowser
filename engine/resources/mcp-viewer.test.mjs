@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 import {PNG} from 'pngjs';
 
+const prefix=process.env.DOM_MIRROR_RESOURCE_PROXY_V2==='1'?'/p/':'/r/';
 const png=new PNG({width:24,height:24});png.data.fill(255);
 const image=PNG.sync.write(png);
 const font=readFileSync(process.env.DOM_MIRROR_TEST_FONT_FILE||'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
@@ -62,7 +63,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  const resourceResponses=new Map(),unexpectedRequests=[],browserErrors=[],rpcCalls=[];
  page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
  page.on('pageerror',e=>browserErrors.push(e.message.slice(0,250)));
- page.on('response',r=>{if(r.url().startsWith(base+'/r/'))resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
+ page.on('response',r=>{if(r.url().startsWith(base+prefix))resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
  page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
  await page.exposeBinding('forwardTool',async(_,params)=>{const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,error:r.isError||false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
  await page.exposeBinding('initialResult',()=>opened);
@@ -87,7 +88,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  const good=[...resourceResponses.entries()].filter(([,r])=>r.status===200);
  for(const mime of ['text/css','image/png','font/ttf'])assert.ok(good.some(([,r])=>r.mime.includes(mime)),mime+' missing');
  assert.equal(unexpectedRequests.length,0,'viewer contacted upstream directly');
- assert.equal((await fetch(base+'/r/'+'a'.repeat(32))).status,404);
+ assert.equal((await fetch(base+prefix+'a'.repeat(32))).status,404);
  assert.equal((await fetch(base+'/r/https://example.com')).status,404);
  assert.equal((await fetch(good[0][0],{method:'POST'})).status,405);
  const cssURL=good.find(([,r])=>r.mime.includes('text/css'))[0];

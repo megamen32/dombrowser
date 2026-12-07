@@ -22,7 +22,8 @@ if(!ephemeral){
  if(!credential)throw Error('Provide the isolated canary credential file or enable ephemeral mode');
  token=readFileSync(credential,'utf8').trim();
 }
-const redact=s=>String(s).replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,350);
+const resourcePath=process.env.DOM_MIRROR_RESOURCE_PROXY_V2==='1'?'/p/':'/r/';
+const redact=s=>String(s).replace(/\/p\/[A-Za-z0-9_-]{32}\/[A-Za-z0-9_-]+/g,'/p/<capability>').replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,350);
 let id=0,browser,host,sid;
 const responses=new Map(),errors=[],calls=[];
 const rpc=async(method,params)=>{
@@ -61,10 +62,10 @@ try{
  console.log('Opened real site:',opened.structuredContent.url);
  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
  const ctx=await browser.newContext({viewport:{width:920,height:690}}),page=await ctx.newPage();
- page.on('response',r=>{if(r.url().startsWith(expectedOrigin+'/r/'))responses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
+ page.on('response',r=>{if(r.url().startsWith(expectedOrigin+resourcePath))responses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''})});
  page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')errors.push(redact(m.text()))});
  page.on('pageerror',e=>errors.push(redact(e.message)));
- page.on('requestfailed',r=>{if(r.url().startsWith(expectedOrigin+'/r/'))errors.push(redact(r.failure()?.errorText))});
+ page.on('requestfailed',r=>{if(r.url().startsWith(expectedOrigin+resourcePath))errors.push(redact(r.failure()?.errorText))});
  await page.exposeBinding('forwardTool',(_,params)=>call(params.name,params.arguments));
  await page.exposeBinding('initialResult',()=>opened);
  host=http.createServer((req,res)=>{
@@ -82,13 +83,13 @@ try{
  await new Promise(r=>host.listen(0,'127.0.0.1',r));
  await page.goto('http://127.0.0.1:'+host.address().port);
  let report;
- const measure=()=>page.evaluate(origin=>{
+ const measure=()=>page.evaluate(({origin,resourcePath})=>{
   const w=document.querySelector('iframe')?.contentDocument,d=w?.querySelector('#surface iframe')?.contentDocument;
   const imgs=[...(d?.images||[])],links=[...(d?.querySelectorAll('link[rel="stylesheet"]')||[])];
   const body=d?.body,view=d?.defaultView;
   const visible=imgs.filter(i=>{const r=i.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<view.innerHeight});
-  return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,pixel:w?.querySelector('#display')?.getAttribute('aria-pressed'),nodes:d?.querySelectorAll('*').length||0,styles:links.filter(l=>l.href.startsWith(origin+'/r/')&&l.sheet).length,styleLinks:links.length,images:imgs.length,loadedImages:imgs.filter(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith(origin+'/r/')).length,visibleImages:visible.length,loadedVisibleImages:visible.filter(i=>i.complete&&i.naturalWidth>0).length,font:body&&view.getComputedStyle(body).fontFamily,loadedFonts:[...(d?.fonts||[])].filter(f=>f.status==='loaded').map(f=>f.family)};
- },expectedOrigin);
+  return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,pixel:w?.querySelector('#display')?.getAttribute('aria-pressed'),nodes:d?.querySelectorAll('*').length||0,styles:links.filter(l=>l.href.startsWith(origin+resourcePath)&&l.sheet).length,styleLinks:links.length,images:imgs.length,loadedImages:imgs.filter(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith(origin+resourcePath)).length,visibleImages:visible.length,loadedVisibleImages:visible.filter(i=>i.complete&&i.naturalWidth>0).length,font:body&&view.getComputedStyle(body).fontFamily,loadedFonts:[...(d?.fonts||[])].filter(f=>f.status==='loaded').map(f=>f.family)};
+ },{origin:expectedOrigin,resourcePath});
  const until=Date.now()+45000;
  do{await delay(400);report=await measure();if(report.pixel==='false'&&report.nodes>100&&report.styles>0&&report.loadedImages>0&&(!requireRoboto||report.loadedFonts.some(f=>f.includes('Roboto'))))break}while(Date.now()<until);
  const good=[...responses.entries()].filter(([,r])=>r.status===200),css=good.filter(([,r])=>r.mime.includes('text/css')),images=good.filter(([,r])=>r.mime.startsWith('image/')),fonts=good.filter(([,r])=>/font|woff/.test(r.mime));

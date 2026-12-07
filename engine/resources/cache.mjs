@@ -23,12 +23,12 @@ export class ResourceCache{
  }
  reference(scope,url){const e=this.entry(scope,url);return e?this.origin+'/r/'+e.id:'about:blank'}
  // All references are capabilities scoped to their owner's session/tab, not content hashes.
- put(scope,url,mime,body,finalUrl=url){
+ put(scope,url,mime,body,finalUrl=url,metadata={}){
   mime=String(mime).split(';')[0].trim().toLowerCase();
   if(!allowedMime(mime)||!Buffer.isBuffer(body)||body.length>this.maxResourceBytes||!body.length){this.rejected++;return false}
   const e=this.entry(scope,url);if(!e)return false;
   const hash=createHash('sha256').update(body).digest('hex'),g=this.group(scope);
-  if(e.hash===hash){e.mime=mime;e.finalUrl=normalizeURL(finalUrl)||e.url;return true}
+  if(e.hash===hash){e.mime=mime;e.finalUrl=normalizeURL(finalUrl)||e.url;e.proxyReusable=metadata.proxyReusable;e.proxyUntil=metadata.proxyUntil;return true}
   const old=e.hash&&this.blobs.get(e.hash),newBlob=this.blobs.get(hash);
   const oldGlobal=old&&old.refs===1?old.body.length:0;
   const oldGroup=old&&g.blobs.get(e.hash)===1?old.body.length:0;
@@ -38,7 +38,7 @@ export class ResourceCache{
   b.refs++;
   if(!g.blobs.has(hash))g.bytes+=body.length;
   g.blobs.set(hash,(g.blobs.get(hash)||0)+1);
-  e.hash=hash;e.mime=mime;e.finalUrl=normalizeURL(finalUrl)||e.url;return true;
+  e.hash=hash;e.mime=mime;e.finalUrl=normalizeURL(finalUrl)||e.url;e.proxyReusable=metadata.proxyReusable;e.proxyUntil=metadata.proxyUntil;return true;
  }
  detach(e){
   if(!e.hash)return;

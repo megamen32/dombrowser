@@ -8,9 +8,10 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test --test-concurrency=1 view-token.test.mjs live-view-test.mjs test.mjs public-proxy.test.mjs hybrid-test.mjs profile-test.mjs profile-restart-test.mjs frame-test.mjs mcp-auth-test.mjs agent-tools-test.mjs resources/resource-origin.test.mjs resources/visual.test.mjs resources/early-snapshot.test.mjs resources/mcp-viewer.test.mjs",
-    "test:resource-origin": "node --test --test-concurrency=1 resources/resource-origin.test.mjs resources/visual.test.mjs resources/early-snapshot.test.mjs resources/mcp-viewer.test.mjs",
-    "test:resource-live": "node resources/live-smoke.mjs"
+    "test": "node --test --test-concurrency=1 view-token.test.mjs live-view-test.mjs test.mjs public-proxy.test.mjs hybrid-test.mjs profile-test.mjs profile-restart-test.mjs frame-test.mjs mcp-auth-test.mjs agent-tools-test.mjs resources/resource-origin.test.mjs resources/visual.test.mjs resources/early-snapshot.test.mjs resources/mcp-viewer.test.mjs resources/proxy.test.mjs",
+    "test:resource-origin": "node --test --test-concurrency=1 resources/resource-origin.test.mjs resources/visual.test.mjs resources/early-snapshot.test.mjs resources/mcp-viewer.test.mjs resources/proxy.test.mjs",
+    "test:resource-live": "node resources/live-smoke.mjs",
+    "test:resource-proxy": "DOM_MIRROR_RESOURCE_PROXY_V2=1 node --test --test-concurrency=1 resources/proxy.test.mjs resources/mcp-viewer.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
@@ -18,7 +19,8 @@
     "ipaddr.js": "1.9.1",
     "parse-srcset": "1.0.2",
     "playwright-core": "1.65.1",
-    "rrweb": "2.2.2"
+    "rrweb": "2.2.2",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "pngjs": "7.0.0"
