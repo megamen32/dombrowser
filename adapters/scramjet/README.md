@@ -1,0 +1,37 @@
+# Client-first browser experiment
+
+A deliberately isolated, loopback-only proof of concept using upstream
+Scramjet 2.1.0 and its 0.1.0 controller. Not a new production service.
+
+The local Chrome runs the synthetic site's own JavaScript through Scramjet.
+The fixture transport supports only the test origin, GET/HEAD/POST and
+bounded synthetic bodies. It does not offer a public forwarding endpoint,
+WebSocket transport, or a second network policy for real browsing.
+
+The test verifies:
+
+1. A local button updates DOM and localStorage with zero transport calls.
+2. A real POST executes exactly once and sets an HttpOnly cookie.
+3. The current URL, cookie jar and active-origin localStorage are exported,
+   then the client iframe is removed and its transport stops accepting work.
+4. Existing DOMBrowser opens a fresh isolated profile with this storage
+   state through its ordinary profile API. The URL, cookie and localStorage
+   are restored. No mutation is replayed.
+
+Run from a checkout with Chrome installed:
+
+    (cd engine && npm ci)
+    (cd adapters/scramjet && npm ci && npm test)
+
+CHROME_BIN may point to the test Chromium executable.
+No production credentials, browser profile or external site are used.
+
+The experiment does not implement a public client-first viewer, generic
+site/egress integration, full browser storage transfer, simultaneous
+execution, or ChatGPT host integration. Arbitrary JS heap and pending
+requests are not transferable. Client-first mode must be tested on the
+intended host before rollout. Reuse the engine's existing network policy
+and session boundaries when designing that next integration.
+
+Scramjet and its controller are upstream AGPL-3.0-only dependencies.
+Keep the experiment isolated; do not bundle it into the core engine.
