@@ -6,7 +6,8 @@ import {nativeAction} from './native-actions.mjs';
 import {collectAX,disposeFrameTarget} from './ax-frames.mjs';
 import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} from './profile-store.mjs';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
-import {captureTab,rewriteEvent,resourceCache,resourceOrigin,registerResourceSession,releaseResourceSession,closeResourceProxy} from './resources/runtime.mjs';
+import {captureTab,rewriteEvent,resourceCache,resourceOrigin,registerResourceSession,releaseResourceSession,closeResourceProxy,rewriteFrameEvent} from './resources/runtime.mjs';
+import {FrameMirror,frameDomEnabled} from './frame-dom.mjs';
 
 const here = new URL('.', import.meta.url);
 const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
@@ -131,9 +132,16 @@ async function fetchRoute(route, site) {
 
 export const recorder = rrwebBundle + `
 ;(() => {
-  if (window.top !== window) return;
+  if (window.top !== window) {
+    if(!${frameDomEnabled})return;
+    // Same-origin descendants are already recorded by their nearest recorder.
+    try{if(window.parent.document)return;}catch{}
+  }
+  const documentId=globalThis.crypto?.randomUUID?.()||Math.random().toString(36)+Date.now().toString(36);
+  globalThis.__mirrorDocumentId=documentId;
+  globalThis.__mirrorEmit=e=>__mirrorRecord(e,documentId);
   rrweb.record({
-    emit: e => __mirrorRecord(e).catch(() => {}),
+    emit: e => __mirrorEmit(e).catch(() => {}),
     maskInputOptions:{password:true}, recordCanvas:false, recordCrossOriginIframes:false,
     inlineStylesheet:true, inlineImages:false, recordAfter:'DOMContentLoaded',
     sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}
@@ -232,15 +240,21 @@ function registerTab(session,page){
   const tab={id:randomBytes(12).toString('base64url'),page,title:'',cdp:null};
   session.tabs.set(tab.id,tab);
   captureTab(session,tab,wake);
+  if(frameDomEnabled)tab.frameMirror=new FrameMirror({page,
+    active:()=>session.activeTab===tab&&!session.closing&&!session.oversize,
+    emit:e=>{append(session,e);wake(session)},
+    rewrite:(e,state)=>rewriteFrameEvent(session,e,state.frame.url(),state.resourceIndex)
+  });
   page.setDefaultTimeout(5000);
   page.on('frameattached',()=>{if(session.activeTab===tab){session.axEpoch++;wake(session);}});
-  page.on('framedetached',frame=>{disposeFrameTarget(tab,frame);if(session.activeTab===tab){session.axEpoch++;wake(session);}});
+  page.on('framedetached',frame=>{tab.frameMirror?.remove(frame);disposeFrameTarget(tab,frame);if(session.activeTab===tab){session.axEpoch++;wake(session);}});
   page.on('framenavigated',frame=>{
     if(frame!==page.mainFrame()){
-      disposeFrameTarget(tab,frame);
+      tab.frameMirror?.remove(frame);disposeFrameTarget(tab,frame);
       if(session.activeTab===tab){session.axEpoch++;wake(session);}
       return;
     }
+    tab.frameMirror?.reset(null);
     if(session.activeTab===tab){
       session.axEpoch++;
       session.generation++;
@@ -360,8 +374,13 @@ async function openProfile(owner,args){
       await context.route('**/*',route=>fetchRoute(route,site));
       await context.routeWebSocket('**/*',route=>route.close());
     }
-    await context.exposeBinding('__mirrorRecord',(source,e)=>{
-      if(session.activeTab?.page===source.page&&source.frame===source.page.mainFrame())onEvent(session,e);
+    await context.exposeBinding('__mirrorRecord',(source,e,documentId)=>{
+      const tab=session.activeTab;
+      if(tab?.page!==source.page)return;
+      if(source.frame===source.page.mainFrame()){
+        onEvent(session,e);
+        if(e.type===2)tab.frameMirror?.reset(documentId);
+      }else if(tab.frameMirror)return tab.frameMirror.enqueue(source.frame,e,documentId);
     });
     await context.addInitScript({content:recorder});
     session.identity=identity;
@@ -459,7 +478,7 @@ async function summarize(session,args={}){
 // Coordinates are CSS pixels in the real Chromium viewport, never client pixels.
 async function pixelRegions(session,full=false){
   const page=session.page;
-  const geometry=await page.evaluate(({whole,resourceMode})=>{
+  const geometry=await page.evaluate(({whole,resourceMode,frameMode,semanticIds})=>{
     const W=innerWidth,H=innerHeight;
     const bounds=el=>{
       const r=el.getBoundingClientRect();
@@ -470,6 +489,10 @@ async function pixelRegions(session,full=false){
       // Ignore transparent/offscreen/covered embeds. The old count-only
       // fallback converted complex news sites to a full screenshot.
       const nodeId=globalThis.rrweb?.record?.mirror?.getId(el);
+      if(frameMode&&el.tagName==='IFRAME'){
+        if(semanticIds.includes(nodeId))return null;
+        try{if(el.contentDocument&&rrweb.record.mirror.getId(el.contentDocument)>0)return null}catch{}
+      }
       if(!resourceMode)return {x,y,width,height,nodeId};
       if(!Number.isInteger(nodeId)||nodeId<=0)return null;
       const visible=[[x+width/2,y+height/2],[x+1,y+1],[x+width-1,y+height-1]].some(([cx,cy])=>{
@@ -481,7 +504,7 @@ async function pixelRegions(session,full=false){
     if(resourceMode)regions=regions.sort((a,b)=>b.width*b.height-a.width*a.height).slice(0,8);
     else if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
     return {regions,W,H,scrollX,scrollY};
-  },{whole:full,resourceMode:Boolean(resourceOrigin)});
+  },{whole:full,resourceMode:Boolean(resourceOrigin),frameMode:frameDomEnabled,semanticIds:session.activeTab?.frameMirror?.readyIds()||[]});
   session.hasPixels=geometry.regions.length>0;
   let remaining=full?520000:300000;
   const result=[];
@@ -636,7 +659,8 @@ export async function act(owner,args,siteName) {
       const x=Number(args.x),y=Number(args.y);
       if(!Number.isFinite(x)||!Number.isFinite(y)||Math.abs(x)>10000000||Math.abs(y)>10000000)throw Error('Invalid scroll position');
       const id=Number(match[2]),edit_id=String(args.edit_id||'').slice(0,96);
-      const result=await session.page.evaluate(async ({id,x,y,edit_id})=>{
+      const nodeRef=session.activeTab?.frameMirror?.resolve(id)||{frame:session.page.mainFrame(),localId:id};
+      const result=await nodeRef.frame.evaluate(async ({id,x,y,edit_id})=>{
         const node=rrweb.record.mirror.getNode(id);
         if(!node)throw Error('Scroll target no longer exists');
         const target=node.nodeType===9?node.defaultView:node;
@@ -644,10 +668,10 @@ export async function act(owner,args,siteName) {
         target.scrollTo({left:x,top:y,behavior:'instant'});
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         const actual={id,x:node.nodeType===9?target.scrollX:target.scrollLeft,y:node.nodeType===9?target.scrollY:target.scrollTop,edit_id};
-        if(edit_id)await globalThis.__mirrorRecord({type:5,timestamp:Date.now(),data:{tag:'dom-mirror-scroll-ack',payload:actual}});
+        if(edit_id)await globalThis.__mirrorEmit({type:5,timestamp:Date.now(),data:{tag:'dom-mirror-scroll-ack',payload:actual}});
         return actual;
-      },{id,x,y,edit_id});
-      return {session_id:session.id,generation:session.generation,scroll:result};
+      },{id:nodeRef.localId,x,y,edit_id});
+      return {session_id:session.id,generation:session.generation,scroll:{...result,id}};
     }
 
     if(['click_at','move','down','up','wheel'].includes(args.action)){
@@ -688,7 +712,8 @@ export async function act(owner,args,siteName) {
         await nativeAction(session,rrid,args);
         return summarize(session);
       }
-      const handle=await session.page.evaluateHandle(id=>rrweb.record.mirror.getNode(id),rrid);
+      const nodeRef=session.activeTab?.frameMirror?.resolve(rrid)||{frame:session.page.mainFrame(),localId:rrid};
+      const handle=await nodeRef.frame.evaluateHandle(id=>rrweb.record.mirror.getNode(id),nodeRef.localId);
       try{
         const el=handle.asElement();
         if(!el)throw Error('Element no longer exists');
@@ -699,14 +724,16 @@ export async function act(owner,args,siteName) {
             if(args.edit_id){
               // The recorder observes setters on a zero-delay timer. Place
               // the receipt after them, in the same ordered event stream.
-              await el.evaluate(async (node,{id,edit_id})=>{
+              await nodeRef.frame.evaluate(async ({id,edit_id})=>{
                 await new Promise(resolve=>setTimeout(resolve,0));
+                const node=rrweb.record.mirror.getNode(id);
+                if(!node)return;
                 const password=node.tagName==='INPUT'&&node.type==='password';
                 const value=String(node.value??node.textContent??'');
-                await globalThis.__mirrorRecord({type:5,timestamp:Date.now(),data:{
+                await globalThis.__mirrorEmit({type:5,timestamp:Date.now(),data:{
                   tag:'dom-mirror-input-ack',payload:{id,edit_id,...(password?{masked:true}:{value})}
                 }});
-              },{id:rrid,edit_id:args.edit_id});
+              },{id:nodeRef.localId,edit_id:args.edit_id});
               return {session_id:session.id,generation:session.generation,edit_id:args.edit_id};
             }
             break;

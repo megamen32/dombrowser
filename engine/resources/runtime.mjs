@@ -32,9 +32,14 @@ export function captureTab(session,tab,wake){
  });
  tab.page.once('close',()=>tab.resourceCapture?.close());
 }
+export function rewriteFrameEvent(session,event,base,index){
+ const tab=session.activeTab;
+ if(!resourceOrigin||!tab?.resourceScope)return event;
+ return rewriteMirrorEvents([event],{base,resolve:url=>proxy?resourceURL(resourceOrigin,session.resourceToken,url):resourceCache.reference(tab.resourceScope,url),index})[0];
+}
 export function rewriteEvent(session,event){
  const tab=session.activeTab;
  if(!resourceOrigin||!tab?.resourceScope)return event;
  tab.resourceIndex??=new Map();
- return rewriteMirrorEvents([event],{base:session.meta?.data?.href||tab.page.url(),resolve:url=>proxy?resourceURL(resourceOrigin,session.resourceToken,url):resourceCache.reference(tab.resourceScope,url),index:tab.resourceIndex})[0];
+ return rewriteFrameEvent(session,event,session.meta?.data?.href||tab.page.url(),tab.resourceIndex);
 }

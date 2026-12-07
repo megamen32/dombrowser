@@ -13,6 +13,7 @@ import {chromium} from 'playwright-core';
 import {PNG} from 'pngjs';
 
 const prefix=process.env.DOM_MIRROR_RESOURCE_PROXY_V2==='1'?'/p/':'/r/';
+const semanticFrames=process.env.DOM_MIRROR_FRAME_DOM==='1';
 const png=new PNG({width:24,height:24});png.data.fill(255);
 const image=PNG.sync.write(png);
 const font=readFileSync(process.env.DOM_MIRROR_TEST_FONT_FILE||'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
@@ -34,11 +35,11 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(req.url==='/main.css')return res.writeHead(200,{'Content-Type':'text/css'}).end('@font-face{font-family:ResourceFixture;src:url("/font.ttf")}.card{background:#224466;color:white;font:24px ResourceFixture;padding:20px;width:210px}');
   if(req.url==='/font.ttf')return res.writeHead(200,{'Content-Type':'font/ttf','Access-Control-Allow-Origin':'*'}).end(font);
   if(req.url==='/pic.png')return res.writeHead(200,{'Content-Type':'image/png'}).end(image);
-  if(req.url==='/popup')return res.writeHead(200,{'Content-Type':'text/html'}).end('<body style="margin:0;background:#f3c342">Cross-origin popup</body>');
+  if(req.url==='/popup')return res.writeHead(200,{'Content-Type':'text/html'}).end('<body style="margin:0;background:#f3c342"><button id=popup-action onclick="this.textContent=&quot;Popup after&quot;">Popup before</button></body>');
 
   return res.writeHead(404).end();
  });servers.push(cdn);
- const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div><iframe id="popup" src="'+cdn.url+'/popup" style="position:fixed;left:370px;top:24px;width:210px;height:118px;border:0;z-index:8"></iframe>'));servers.push(upstream);
+ const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div><iframe id="popup" src="'+cdn.url+'/popup" style="position:fixed;left:370px;top:80px;width:210px;height:118px;border:0;z-index:8"></iframe>'));servers.push(upstream);
  const probe=await listen((q,s)=>s.end());const base=probe.url;await probe.close();
  const port=new URL(base).port;
  const fixture=join(dir,'sites.json'),credential=join(dir,'mcp.token');
@@ -71,7 +72,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(r.status()===200||previous?.status!==200)resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''});
  }});
  page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
- await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,error:r.isError||false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
+ await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,target:params.arguments.target,error:r.isError?r.content?.[0]?.text||true:false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
  await page.exposeBinding('initialResult',()=>opened);
  // Real widget bundle, actual JSON-RPC messages, isolated host CSP.
  const host=await listen((req,res)=>{
@@ -95,6 +96,19 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  // A third-party iframe is rasterized only as a region tied to the rrweb node.
  const widget=page.frameLocator('iframe[title="App"],body>iframe').first();
  const replay=widget.frameLocator('#surface iframe');
+ if(semanticFrames){
+  const popup=replay.frameLocator('#popup');
+  await popup.locator('#popup-action').filter({hasText:'Popup before'}).waitFor({timeout:15000});
+  assert.equal(await replay.locator('[data-dom-mirror-pixel]').count(),0,'semantic iframe must not be rasterized');
+  await popup.locator('#popup-action').click();
+  try{await popup.locator('#popup-action').filter({hasText:'Popup after'}).waitFor({timeout:10000});}catch(e){
+   const raw=await call('browser_snapshot',{session_id:sid,query:'Popup',limit:15});
+   const info=await page.evaluate(()=>{const w=document.querySelector('iframe')?.contentDocument,d=w?.querySelector('#surface iframe')?.contentDocument,c=d?.querySelector('#popup')?.contentDocument;return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,child:c?.querySelector('#popup-action')?.textContent,ready:c?.readyState}});
+   console.log(JSON.stringify({semanticClick:info,rpcCalls:rpcCalls.filter(c=>c.action).slice(-15),original:raw.content?.[0]?.text,browserErrors:browserErrors.slice(-8)}));
+   throw e;
+  }
+  assert.ok(rpcCalls.some(c=>c.action==='click'&&!c.error),'nested viewer click must reach engine');
+ }else{
  await replay.locator('[data-dom-mirror-pixel]').first().waitFor({timeout:10000});
  const anchored=await replay.locator('[data-dom-mirror-pixel]').first().getAttribute('data-node-id');
  assert.ok(Number(anchored)>0,'hybrid overlay must identify its source DOM node');
@@ -105,6 +119,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   d.dispatchEvent(new Event('scroll',{bubbles:true}));
  });
  await replay.locator('[data-dom-mirror-pixel]').first().waitFor({state:'detached',timeout:3000});
+ }
  // A delayed display RPC must show immediate pending feedback, not lie about mode.
  holdDisplay=true;
  await widget.locator('#display').click();

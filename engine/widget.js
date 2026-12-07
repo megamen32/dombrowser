@@ -239,19 +239,36 @@
   }
   function schedulePixelRefresh(){
     if(pixelRefresh)return;
-    pixelRefresh=requestAnimationFrame(()=>{pixelRefresh=0;refreshPixels()});
+    pixelRefresh=requestAnimationFrame(()=>{pixelRefresh=0;bind();refreshPixels()});
+  }
+  function rootPoint(frame,x,y){
+    const outer=root.querySelector('iframe');
+    let f=frame;
+    while(f&&f!==outer){
+      const b=f.getBoundingClientRect(),sx=b.width/(f.offsetWidth||1),sy=b.height/(f.offsetHeight||1);
+      x=b.left+(x+f.clientLeft)*sx;y=b.top+(y+f.clientTop)*sy;
+      f=f.ownerDocument.defaultView?.frameElement;
+    }
+    return {x:Math.max(0,Math.min((outer?.clientWidth||1)-1,x)),y:Math.max(0,Math.min((outer?.clientHeight||1)-1,y))};
   }
   function bind(rebuild=false){
-    const f=root.querySelector('iframe');if(!f||!f.contentDocument)return;
+    const f=root.querySelector('iframe');if(!f||!f.contentDocument||!player)return;
     markSurface(f);
     f.title='Удалённая страница';f.style.pointerEvents='auto';f.removeAttribute('tabindex');
-    const d=f.contentDocument;
-    trackAssets(d);
-    if(bound.has(d)){
-      if(!rebuild)return;
-      bound.get(d).abort();
+    trackAssets(f.contentDocument);
+    bindFrame(f,rebuild);
+  }
+  function bindFrame(f,rebuild){
+    let d;try{d=f.contentDocument}catch{return}
+    if(!d?.documentElement)return;
+    const previous=bound.get(d);
+    if(previous){
+      // rrweb can replace the document contents via document.open() while
+      // retaining Document identity. That operation clears its listeners.
+      if(!rebuild&&previous.element===d.documentElement){for(const nested of d.querySelectorAll('iframe'))bindFrame(nested,false);return}
+      previous.controller.abort();
     }
-    const controller=new AbortController();bound.set(d,controller);
+    const controller=new AbortController();bound.set(d,{controller,element:d.documentElement});
     const listener={capture:true,signal:controller.signal};
     d.addEventListener('scroll',refreshPixels,listener);
     d.addEventListener('load',schedulePixelRefresh,listener);
@@ -272,7 +289,7 @@
       if(!e.isTrusted||e.target.closest?.('[data-dom-mirror-pixel]'))return;
       if(nativeScrollable(e.target,e))return;
       e.preventDefault();
-      wheelFallback(e,{x:Math.max(0,Math.min(f.clientWidth-1,e.clientX)),y:Math.max(0,Math.min(f.clientHeight-1,e.clientY))});
+      wheelFallback(e,rootPoint(f,e.clientX,e.clientY));
     },{...listener,passive:false});
     d.addEventListener('submit',e=>e.preventDefault(),listener);
     d.addEventListener('keydown',e=>{
@@ -283,6 +300,7 @@
       if(!e.isTrusted||e.target.closest?.('[data-dom-mirror-pixel]'))return;
       const target=ref(e.target);if(target)action({action:'focus',target});
     },listener);
+    for(const nested of d.querySelectorAll('iframe'))bindFrame(nested,rebuild);
   }
   // Large batches arrive gzip+base64 (events_gz); inflate in order.
   async function unpack(batch){

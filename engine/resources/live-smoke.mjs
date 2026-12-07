@@ -87,8 +87,10 @@ try{
   const w=document.querySelector('iframe')?.contentDocument,d=w?.querySelector('#surface iframe')?.contentDocument;
   const imgs=[...(d?.images||[])],links=[...(d?.querySelectorAll('link[rel="stylesheet"]')||[])];
   const body=d?.body,view=d?.defaultView;
+  const frames=[...(d?.querySelectorAll('iframe')||[])];
+  let populatedFrames=0;for(const f of frames)try{if(f.contentDocument?.body?.childElementCount)populatedFrames++}catch{}
   const visible=imgs.filter(i=>{const r=i.getBoundingClientRect();return r.width>4&&r.height>4&&r.bottom>0&&r.top<view.innerHeight});
-  return {state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,pixel:w?.querySelector('#display')?.getAttribute('aria-pressed'),nodes:d?.querySelectorAll('*').length||0,styles:links.filter(l=>l.href.startsWith(origin+resourcePath)&&l.sheet).length,styleLinks:links.length,images:imgs.length,loadedImages:imgs.filter(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith(origin+resourcePath)).length,visibleImages:visible.length,loadedVisibleImages:visible.filter(i=>i.complete&&i.naturalWidth>0).length,font:body&&view.getComputedStyle(body).fontFamily,loadedFonts:[...(d?.fonts||[])].filter(f=>f.status==='loaded').map(f=>f.family)};
+  return {frames:frames.length,populatedFrames,overlays:d?.querySelectorAll('[data-dom-mirror-pixel]').length||0,state:w?.querySelector('#state')?.textContent,error:w?.querySelector('#error')?.textContent,pixel:w?.querySelector('#display')?.getAttribute('aria-pressed'),nodes:d?.querySelectorAll('*').length||0,styles:links.filter(l=>l.href.startsWith(origin+resourcePath)&&l.sheet).length,styleLinks:links.length,images:imgs.length,loadedImages:imgs.filter(i=>i.complete&&i.naturalWidth>0&&i.src.startsWith(origin+resourcePath)).length,visibleImages:visible.length,loadedVisibleImages:visible.filter(i=>i.complete&&i.naturalWidth>0).length,font:body&&view.getComputedStyle(body).fontFamily,loadedFonts:[...(d?.fonts||[])].filter(f=>f.status==='loaded').map(f=>f.family)};
  },{origin:expectedOrigin,resourcePath});
  const until=Date.now()+45000;
  do{await delay(400);report=await measure();if(report.pixel==='false'&&report.nodes>100&&report.styles>0&&report.loadedImages>0&&(!requireRoboto||report.loadedFonts.some(f=>f.includes('Roboto'))))break}while(Date.now()<until);
@@ -114,7 +116,7 @@ try{
  assert.equal((await fetch(sample)).status,200);
  await call('browser_action',{session_id:sid,action:'close'});sid=undefined;
  assert.equal((await fetch(sample)).status,404,'resource capability must be revoked');
- console.log('PASS real widget, public TLS asset delivery and resource revocation');
+ console.log('PASS real widget, resource delivery and session revocation');
 }finally{
  if(sid)await call('browser_action',{session_id:sid,action:'close'}).catch(()=>{});
  await browser?.close();
