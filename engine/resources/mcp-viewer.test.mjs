@@ -14,6 +14,8 @@ import {PNG} from 'pngjs';
 
 const prefix=process.env.DOM_MIRROR_RESOURCE_PROXY_V2==='1'?'/p/':'/r/';
 const semanticFrames=process.env.DOM_MIRROR_FRAME_DOM==='1';
+const nativeMedia=process.env.DOM_MIRROR_NATIVE_MEDIA==='1';
+const movie=nativeMedia?readFileSync(new URL('fixtures/native-media.mp4',import.meta.url)):null;
 const png=new PNG({width:24,height:24});png.data.fill(255);
 const image=PNG.sync.write(png);
 const font=readFileSync(process.env.DOM_MIRROR_TEST_FONT_FILE||'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
@@ -35,11 +37,19 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(req.url==='/main.css')return res.writeHead(200,{'Content-Type':'text/css'}).end('@font-face{font-family:ResourceFixture;src:url("/font.ttf")}.card{background:#224466;color:white;font:24px ResourceFixture;padding:20px;width:210px}');
   if(req.url==='/font.ttf')return res.writeHead(200,{'Content-Type':'font/ttf','Access-Control-Allow-Origin':'*'}).end(font);
   if(req.url==='/pic.png')return res.writeHead(200,{'Content-Type':'image/png'}).end(image);
+  if(req.url==='/icon.svg')return res.writeHead(200,{'Content-Type':'image/svg+xml'}).end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#35b36d"/></svg>');
+  if(req.url==='/movie.mp4'&&movie){
+   const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||'');
+   const start=range?Number(range[1]):0,end=range&&range[2]?Math.min(Number(range[2]),movie.length-1):movie.length-1;
+   if(start>end||start>=movie.length)return res.writeHead(416,{'Content-Range':'bytes */'+movie.length}).end();
+   res.writeHead(range?206:200,{'Content-Type':'video/mp4','Content-Length':end-start+1,'Accept-Ranges':'bytes',...(range?{'Content-Range':'bytes '+start+'-'+end+'/'+movie.length}:{})});
+   return res.end(req.method==='HEAD'?undefined:movie.subarray(start,end+1));
+  }
   if(req.url==='/popup')return res.writeHead(200,{'Content-Type':'text/html'}).end('<body style="margin:0;background:#f3c342"><button id=popup-action onclick="this.textContent=&quot;Popup after&quot;">Popup before</button></body>');
 
   return res.writeHead(404).end();
  });servers.push(cdn);
- const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div><iframe id="popup" src="'+cdn.url+'/popup" style="position:fixed;left:370px;top:80px;width:210px;height:118px;border:0;z-index:8"></iframe>'));servers.push(upstream);
+ const upstream=await listen((req,res)=>res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><link rel="stylesheet" href="'+cdn.url+'/main.css"><div class="card">Resource Fixture<img id="pic" src="'+cdn.url+'/pic.png" width="24" height="24"></div><iframe id="popup" src="'+cdn.url+'/popup" style="position:fixed;left:370px;top:80px;width:210px;height:118px;border:0;z-index:8"></iframe>'+(nativeMedia?'<img id="svgicon" src="'+cdn.url+'/icon.svg" width="20" height="20"><video id="movie" controls preload="auto" muted src="'+cdn.url+'/movie.mp4" style="position:fixed;left:14px;top:158px;width:260px;height:146px"></video><button id="remotePlay" style="position:fixed;left:14px;top:310px">Original play</button><output id="mediaStatus" style="position:fixed;left:14px;top:336px"></output><script>const v=document.querySelector("#movie"),out=document.querySelector("#mediaStatus");function state(){out.textContent=(v.paused?"paused":"playing")+" "+v.currentTime.toFixed(1)+" "+v.playbackRate.toFixed(1)+" "+v.volume.toFixed(1)};for(const e of ["play","pause","seeked","ratechange","volumechange","loadeddata"])v.addEventListener(e,state);document.querySelector("#remotePlay").onclick=()=>v.play();state();</script>':'')));servers.push(upstream);
  const probe=await listen((q,s)=>s.end());const base=probe.url;await probe.close();
  const port=new URL(base).port;
  const fixture=join(dir,'sites.json'),credential=join(dir,'mcp.token');
@@ -72,12 +82,12 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
   if(r.status()===200||previous?.status!==200)resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''});
  }});
  page.on('request',r=>{if(r.url().startsWith(cdn.url)||r.url().startsWith(upstream.url))unexpectedRequests.push(r.url())});
- await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,target:params.arguments.target,error:r.isError?r.content?.[0]?.text||true:false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
+ await page.exposeBinding('forwardTool',async(_,params)=>{if(params.name==='browser_action'&&params.arguments.action==='display'){if(rejectDisplay)return {isError:true,content:[{type:'text',text:'fixture display failure'}]};if(holdDisplay)await new Promise(r=>{releaseDisplay=r});}const r=await call(params.name,params.arguments);rpcCalls.push({name:params.name,action:params.arguments.action,value:params.arguments.action==='media'?params.arguments.value:undefined,target:params.arguments.target,error:r.isError?r.content?.[0]?.text||true:false,mirror:!!r._meta?.mirror,fallback:r._meta?.mirror?.fallback});return r});
  await page.exposeBinding('initialResult',()=>opened);
  // Real widget bundle, actual JSON-RPC messages, isolated host CSP.
  const host=await listen((req,res)=>{
   if(new URL(req.url,'http://127.0.0.1').pathname==='/widget'){
-   const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' "+base+"; img-src "+base+" data: blob:; font-src "+base+" data:; frame-src 'self' blob: data:; connect-src 'none'";
+   const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' "+base+"; img-src "+base+" data: blob:; font-src "+base+" data:; media-src "+base+"; frame-src 'self' blob: data:; connect-src 'none'";
    return res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':policy}).end(resource.text);
   }
   return res.writeHead(200,{'Content-Type':'text/html'}).end(`<style>html,body{margin:0}iframe{width:100vw;height:100vh;border:0;display:block}</style><iframe src="/widget"></iframe><script>
@@ -96,6 +106,33 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  // A third-party iframe is rasterized only as a region tied to the rrweb node.
  const widget=page.frameLocator('iframe[title="App"],body>iframe').first();
  const replay=widget.frameLocator('#surface iframe');
+ if(nativeMedia){
+  const video=replay.locator('#movie'),status=replay.locator('#mediaStatus');
+  await video.waitFor({timeout:15000});
+  const deadline=Date.now()+10000;
+  while(Date.now()<deadline&&!rpcCalls.some(c=>c.action==='media'&&c.value==='ready'&&!c.error))await delay(100);
+  assert.ok(rpcCalls.some(c=>c.action==='media'&&c.value==='ready'&&!c.error),'native media must acknowledge decoded data');
+  await replay.locator('[data-dom-mirror-pixel]').first().waitFor({state:'detached',timeout:10000});
+  assert.equal(await video.evaluate(v=>v.readyState>=2&&v.currentSrc.includes('/p/')),true);
+  assert.equal(await replay.locator('#svgicon').evaluate(i=>i.complete&&i.naturalWidth===20),true);
+  await replay.locator('#remotePlay').click();
+  await status.filter({hasText:'playing'}).waitFor({timeout:10000});
+  const start=Date.now();
+  while(Date.now()-start<8000&&await video.evaluate(v=>v.paused))await delay(100);
+  assert.equal(await video.evaluate(v=>v.paused),false,'original play must reach native viewer');
+  await video.evaluate(v=>v.pause());
+  await status.filter({hasText:'paused'}).waitFor({timeout:10000});
+  await video.evaluate(v=>{v.currentTime=8});
+  await status.filter({hasText:/paused 8\./}).waitFor({timeout:10000});
+  await video.evaluate(v=>{v.playbackRate=1.5;v.volume=0.4});
+  await status.filter({hasText:/paused 8\.\d 1\.5 0\.4/}).waitFor({timeout:10000});
+  await delay(350);
+  assert.ok(rpcCalls.some(c=>c.action==='media'&&c.value==='pause'&&!c.error));
+  assert.ok(rpcCalls.some(c=>c.action==='media'&&c.value==='seek'&&!c.error));
+  assert.ok(rpcCalls.filter(c=>c.action==='media'&&['play','pause','seek','rate','volume'].includes(c.value)).length<=8,'media replay feedback loop');
+  console.log('PASS native MP4, SVG, bidirectional playback and no pixel overlay');
+ }
+
  if(semanticFrames){
   const popup=replay.frameLocator('#popup');
   await popup.locator('#popup-action').filter({hasText:'Popup before'}).waitFor({timeout:15000});

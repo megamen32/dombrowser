@@ -4,6 +4,8 @@
   const pending=new Map(),bound=new WeakMap();
   const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
+  let nativeMedia=false,mediaOrigin='';
+  const mediaStates=new WeakMap();
 
   let next=0,origin,session,cursor,generation,player,timer,activeTab,disposed=false,lastPixels=[],pixelMode=false;
   const inputSync=createDOMInputSync({getPlayer:()=>player,getGeneration:()=>generation,getSession:()=>session,
@@ -241,6 +243,102 @@
     if(pixelRefresh)return;
     pixelRefresh=requestAnimationFrame(()=>{pixelRefresh=0;bind();refreshPixels()});
   }
+  const mediaEventNames=['loadeddata','canplay','emptied','error','play','pause','seeked','ratechange','volumechange'];
+  const mediaProperties=v=>({paused:v.paused,currentTime:v.currentTime,playbackRate:v.playbackRate,volume:v.volume,muted:v.muted});
+  function proxiedMedia(v){
+    try{const u=new URL(v.currentSrc);return nativeMedia&&u.origin===mediaOrigin&&u.pathname.startsWith('/p/')}catch{return false}
+  }
+  function mediaTarget(v){
+    if(!player||!v?.isConnected)return null;
+    const id=player.getMirror().getId(v);
+    return id>0?generation+'.d'+id:null;
+  }
+  function mediaRPC(v,st,value,fields={}){
+    const target=mediaTarget(v);
+    if(!session||!target||disposed||pixelMode)return Promise.resolve(null);
+    const fence={session,generation,tab:activeTab};
+    return call('browser_action',{session_id:session,...(activeTab?{expected_tab:activeTab}:{}),action:'media',target,value,...fields}).then(result=>{
+      if(session!==fence.session||generation!==fence.generation||activeTab!==fence.tab||mediaStates.get(v)!==st)return null;
+      if(result.isError)throw Error(result.content?.[0]?.text||'Media action failed');
+      return result.structuredContent||null;
+    });
+  }
+  function mediaState(v){
+    let st=mediaStates.get(v);
+    const target=mediaTarget(v),src=v.currentSrc;
+    if(!st||st.target!==target||st.src!==src){
+      const a=player?.getMirror().getMeta(v)?.attributes||{};
+      const m=mediaProperties(v);
+      st={target,src,ready:false,pending:false,expected:{
+        paused:a.rr_mediaState?a.rr_mediaState==='paused':m.paused,
+        currentTime:typeof a.rr_mediaCurrentTime==='number'?a.rr_mediaCurrentTime:m.currentTime,
+        playbackRate:typeof a.rr_mediaPlaybackRate==='number'?a.rr_mediaPlaybackRate:m.playbackRate,
+        muted:typeof a.rr_mediaMuted==='boolean'?a.rr_mediaMuted:m.muted,
+        volume:typeof a.rr_mediaVolume==='number'?a.rr_mediaVolume:m.volume
+      },at:performance.now(),remoteAt:0};
+      mediaStates.set(v,st);
+    }
+    return st;
+  }
+  function mediaReport(v){
+    if(!nativeMedia||!mediaTarget(v))return;
+    const previous=mediaStates.get(v),st=mediaState(v);
+    if(previous&&previous!==st&&previous.ready)void mediaRPC(v,st,'fallback').catch(()=>{});
+    if(!proxiedMedia(v)||v.error||v.readyState<2){
+      if(st.ready){st.ready=false;void mediaRPC(v,st,'fallback').catch(()=>{});}
+      return;
+    }
+    if(st.ready||st.pending)return;
+    st.pending=true;
+    void mediaRPC(v,st,'ready',{url:v.currentSrc}).then(result=>{
+      if(result?.native){
+        st.ready=true;
+        if(st.remoteAt===0){st.expected={paused:result.paused,currentTime:result.currentTime,playbackRate:result.playbackRate,volume:result.volume,muted:result.muted};st.at=performance.now();}
+        schedulePixelRefresh();
+      }
+    }).catch(()=>{}).finally(()=>{st.pending=false;});
+  }
+  function remoteMediaEvent(e){
+    if(!nativeMedia||e.type!==3||e.data?.source!==7)return;
+    const v=player?.getMirror().getNode(e.data.id);
+    if(!v||!['VIDEO','AUDIO'].includes(v.tagName))return;
+    const st=mediaState(v),d=e.data;
+    const next={...st.expected};
+    if(d.type===0)next.paused=false;else if(d.type===1)next.paused=true;
+    for(const k of ['currentTime','playbackRate','volume','muted'])if(d[k]!==undefined)next[k]=d[k];
+    st.expected=next;st.at=st.remoteAt=performance.now();
+  }
+  function onNativeMedia(e){
+    const v=e.target;
+    if(!nativeMedia||!['VIDEO','AUDIO'].includes(v?.tagName))return;
+    mediaReport(v);
+    const st=mediaStates.get(v);
+    if(!st?.ready||!proxiedMedia(v)||document.body.hasAttribute('data-readonly'))return;
+    const m=mediaProperties(v),expected=st.expected;
+    let value,fields={};
+    if(e.type==='play'||e.type==='pause'){
+      if(m.paused===expected.paused)return;
+      value=m.paused?'pause':'play';
+    }else if(e.type==='seeked'){
+      const predicted=expected.currentTime+(expected.paused?0:(performance.now()-st.at)/1000*expected.playbackRate);
+      if(Math.abs(m.currentTime-predicted)<1)return;
+      value='seek';fields.media_time=m.currentTime;
+    }else if(e.type==='ratechange'){
+      if(Math.abs(m.playbackRate-expected.playbackRate)<.01)return;
+      value='rate';fields.media_rate=m.playbackRate;
+    }else if(e.type==='volumechange'){
+      if(Math.abs(m.volume-expected.volume)<.01&&m.muted===expected.muted)return;
+      value='volume';fields.media_volume=m.volume;fields.media_muted=m.muted;
+    }else return;
+    // rrweb's playback/seek callbacks may cause additional asynchronous
+    // native events as it applies an authoritative mutation.
+    if(performance.now()-st.remoteAt<100)return;
+    if(value==='play'||value==='pause'){expected.paused=m.paused;expected.currentTime=m.currentTime;st.at=performance.now();}
+    else if(value==='seek'){expected.currentTime=m.currentTime;st.at=performance.now();}
+    else if(value==='rate'){expected.playbackRate=m.playbackRate;expected.currentTime=m.currentTime;st.at=performance.now();}
+    else{expected.volume=m.volume;expected.muted=m.muted;}
+    void mediaRPC(v,st,value,fields).catch(fail);
+  }
   function rootPoint(frame,x,y){
     const outer=root.querySelector('iframe');
     let f=frame;
@@ -261,6 +359,7 @@
   function bindFrame(f,rebuild){
     let d;try{d=f.contentDocument}catch{return}
     if(!d?.documentElement)return;
+    if(nativeMedia)for(const v of [...d.querySelectorAll('video,audio')].slice(0,32))mediaReport(v);
     const previous=bound.get(d);
     if(previous){
       // rrweb can replace the document contents via document.open() while
@@ -270,6 +369,7 @@
     }
     const controller=new AbortController();bound.set(d,{controller,element:d.documentElement});
     const listener={capture:true,signal:controller.signal};
+    for(const name of mediaEventNames)d.addEventListener(name,onNativeMedia,listener);
     d.addEventListener('scroll',refreshPixels,listener);
     d.addEventListener('load',schedulePixelRefresh,listener);
     d.defaultView?.addEventListener('resize',refreshPixels,{signal:controller.signal});
@@ -277,6 +377,7 @@
     d.addEventListener('click',e=>{
       if(!e.isTrusted||!e.target.closest||e.target.closest('[data-dom-mirror-pixel]'))return;
       const el=e.target.closest('a,button,input,textarea,select,label,summary,[role=button],[role=link]')||e.target;
+      if(el.matches('video[controls],audio[controls]')&&mediaStates.get(el)?.ready)return;
       if(el.matches('textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=reset])'))return;
       e.preventDefault();const target=ref(el);if(target)action({action:'click',target});
     },listener);
@@ -403,6 +504,7 @@
   }
   function show(batch){
     if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
+    nativeMedia=Boolean(batch.native_media);mediaOrigin=batch.resourceOrigin||'';
     updateSurface(batch);
     updateTabs(batch);
     lastPixels=batch.pixels?.regions||[];
@@ -432,7 +534,7 @@
       });
       // Public rrweb replay hook: restore newer drafts before a paint,
       // and release only when the corresponding fence arrives.
-      player.on('event-cast',event=>{inputSync.onReplay(event);schedulePixelRefresh();});
+      player.on('event-cast',event=>{inputSync.onReplay(event);remoteMediaEvent(event);schedulePixelRefresh();});
       player.startLive(Date.now());
       player.enableInteract();
     }

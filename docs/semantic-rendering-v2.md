@@ -1,6 +1,6 @@
 # DOMBrowser v2: семантический рендеринг и единый Resource Proxy
 
-Статус: согласованное направление для реализации; код v2 ещё не написан.
+Статус: P0 реализован; P1 включает прямой HTTP(S) native media и SVG-изображения. MSE/WebRTC/canvas остаются последующими этапами.
 Базовая ревизия: `b455543a77037e1b9cfc70f71224673fdd1fe981`.
 Репозиторий: megamen32/dombrowser. Целевой production: server-100.
 Принципы: KISS, YAGNI, TDD, TRIZ. Один браузер, один прокси, один renderer.
