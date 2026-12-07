@@ -9,7 +9,7 @@
 
   let next=0,origin,session,cursor,generation,player,timer,activeTab,disposed=false,lastPixels=[],pixelMode=false;
   const inputSync=createDOMInputSync({getPlayer:()=>player,getGeneration:()=>generation,getSession:()=>session,
-    send:(id,params)=>call('browser_action',{session_id:id,...(activeTab?{expected_tab:activeTab}:{}),...params}),fail,isDisposed:()=>disposed,scrollEnabled:true});
+    send:(id,params)=>call('browser_action',{session_id:id,ui_ack:true,...(activeTab?{expected_tab:activeTab}:{}),...params}),fail,isDisposed:()=>disposed,scrollEnabled:true});
   // One real viewport per remote tab. A visible panel sends its size on attach,
   // focus or actual ResizeObserver changes; incoming frames cannot cause a loop.
   let resizeTimer,resizeBusy=false,lastSize='',resizeEpoch=0;

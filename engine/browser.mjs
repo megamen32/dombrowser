@@ -6,7 +6,7 @@ import {nativeAction} from './native-actions.mjs';
 import {collectAX,disposeFrameTarget} from './ax-frames.mjs';
 import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} from './profile-store.mjs';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
-import {captureTab,rewriteEvent,resourceCache,resourceOrigin,registerResourceSession,releaseResourceSession,closeResourceProxy,rewriteFrameEvent} from './resources/runtime.mjs';
+import {captureTab,rewriteEvent,resourceCache,resourceOrigin,resourceProxyV2,registerResourceSession,releaseResourceSession,closeResourceProxy,rewriteFrameEvent} from './resources/runtime.mjs';
 import {FrameMirror,frameDomEnabled} from './frame-dom.mjs';
 import {nativeMediaEnabled,readyMedia,resetNativeMedia,applyMediaAction} from './native-media.mjs';
 
@@ -564,7 +564,8 @@ async function readSnapshot(owner,args,siteName,session){
   }
   return serial(session,async()=>{
     if(args.view==='dom'){
-      if(resourceOrigin&&(args.after===undefined||args.after!==session.sequence))await session.activeTab?.resourceCapture?.waitIdle(800);
+      // V2 serves missing assets lazily; capture is only an optimization.
+      if(resourceOrigin&&!resourceProxyV2&&(args.after===undefined||args.after!==session.sequence))await session.activeTab?.resourceCapture?.waitIdle(800);
       const batch=changes(session,args.after);
       const pixels=await pixelRegions(session,Boolean(batch.fallback||session.forcePixels));
       if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;batch.fallback_reason=session.forcePixels?'manual':'auto';}
@@ -610,16 +611,20 @@ export async function observeMirror(owner,id,after,signal,send){
 }
 export async function act(owner,args,siteName) {
   const session=owned(owner,args.session_id,siteName);
+  // The viewer already receives the authoritative DOM stream. Its input
+  // receipt must not rebuild the accessibility tree on every pointer event.
+  // Preserve full summaries for existing consumers unless they opt in.
+  const reply=()=>args.ui_ack===true?{ok:true,session_id:session.id,generation:session.generation,...tabInfo(session)}:summarize(session);
   return serial(session,async()=>{
     if(args.expected_tab&&args.expected_tab!==session.activeTab?.id)throw Error('Active browser tab changed; read browser_snapshot again');
     if(args.action==='tab_new'){
       await addTab(session,args.url||(session.site.publicWeb?'about:blank':session.site.start),true);
-      return summarize(session);
+      return reply();
     }
     if(args.action==='tab_select'){
       const tab=session.tabs.get(args.tab_id);
       if(!tab)throw Error('Unknown browser tab');
-      await activateTab(session,tab);return summarize(session);
+      await activateTab(session,tab);return reply();
     }
     if(args.action==='tab_close'){
       const tab=session.tabs.get(args.tab_id||session.activeTab?.id);
@@ -630,7 +635,7 @@ export async function act(owner,args,siteName) {
         if(tab===session.activeTab)await activateTab(session,[...session.tabs.values()].find(t=>t!==tab));
         await tab.page.close();
       }
-      scheduleCheckpoint(session);return summarize(session);
+      scheduleCheckpoint(session);return reply();
     }
     if(args.action==='close'){
       await closeSession(session);
@@ -690,13 +695,13 @@ export async function act(owner,args,siteName) {
       else if(args.action==='up'){await session.page.mouse.move(x,y);await session.page.mouse.up();}
       else {await session.page.mouse.move(x,y);await session.page.mouse.wheel(Math.max(-2000,Math.min(2000,Number(args.dx)||0)),Math.max(-2000,Math.min(2000,Number(args.dy)||0)));}
       if(args.action==='wheel'&&args.edit_id)return {session_id:session.id,generation:session.generation};
-      return summarize(session);
+      return reply();
     }
     if(args.action==='key'){
       if(!['Enter','Escape','Tab','Shift+Tab','Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','Backspace','Delete'].includes(args.key))throw Error('Unsupported key');
-      await session.page.keyboard.press(args.key);return summarize(session);
+      await session.page.keyboard.press(args.key);return reply();
     }
-    if(args.action==='type'){await session.page.keyboard.insertText(String(args.value||'').slice(0,4096));return summarize(session);}
+    if(args.action==='type'){await session.page.keyboard.insertText(String(args.value||'').slice(0,4096));return reply();}
     if(['back','forward','reload'].includes(args.action)){
       const opt={waitUntil:'domcontentloaded',timeout:16000};
       if(args.action==='back')await session.page.goBack(opt);
@@ -709,14 +714,14 @@ export async function act(owner,args,siteName) {
         const frameTarget=session.axTargets?.get(args.target);
         if(!frameTarget||session.axTargetsEpoch!==session.axEpoch)throw Error('Stale frame element. Read browser_snapshot again.');
         await nativeAction(session,frameTarget.backendNodeId,args,frameTarget);
-        return summarize(session);
+        return reply();
       }
       const match=/^(\d+)\.([ad])(\d+)$/.exec(args.target||'');
       if(!match||Number(match[1])!==(match[2]==='a'?session.axEpoch:session.generation))throw Error('Stale element. Read browser_snapshot again.');
       const rrid=Number(match[3]);
       if(match[2]==='a'){
         await nativeAction(session,rrid,args);
-        return summarize(session);
+        return reply();
       }
       const nodeRef=session.activeTab?.frameMirror?.resolve(rrid)||{frame:session.page.mainFrame(),localId:rrid};
       const handle=await nodeRef.frame.evaluateHandle(id=>rrweb.record.mirror.getNode(id),nodeRef.localId);
@@ -751,7 +756,7 @@ export async function act(owner,args,siteName) {
         }
       }finally{await handle.dispose();}
     }
-    return summarize(session);
+    return reply();
   }).finally(()=>{scheduleCheckpoint(session);wake(session);});
 }
 
