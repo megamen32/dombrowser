@@ -55,3 +55,20 @@ passes that test. The next live Pikabu navigation timed out at the existing
 - This is a real site with the real MCP Apps bundle, but the host used for
   the test is a local CSP harness, not the actual ChatGPT client.
   The production engine and its existing connector are unchanged.
+
+## Resource Proxy v2 canary (2026-12-07)
+
+- Session-token /p route: unit fixtures cover lazy CSS/redirect, query and
+  fragment rewriting, same-session cookies, captured cache reuse, separate
+  tokens, large media (20 MiB), HEAD/206/416, cancellation, revocation,
+  and reuse of public browser network restrictions.
+- Real MCP Apps bundle, restricted local host: resource and display-overlay
+  regression tests pass with v2 enabled.
+- Public HTTPS live Pikabu smoke: a first run did not load the CSS
+  (network/browser resource errors). A retry with additional diagnostic
+  probes passed: 8,718 reconstructed elements, external CSS, 28 image
+  responses, one Roboto face, two of three visible images loaded at the
+  sampling instant, 30 successful resource responses, DOM mode, token
+  revocation on close. This is not a whole-page visual equality assertion.
+- Real ChatGPT host and native media state synchronization remain
+  separate acceptance checks.

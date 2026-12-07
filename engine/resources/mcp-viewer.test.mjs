@@ -12,6 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 import {PNG} from 'pngjs';
 
+const prefix=process.env.DOM_MIRROR_RESOURCE_PROXY_V2==='1'?'/p/':'/r/';
 const png=new PNG({width:24,height:24});png.data.fill(255);
 const image=PNG.sync.write(png);
 const font=readFileSync(process.env.DOM_MIRROR_TEST_FONT_FILE||'/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
@@ -63,9 +64,9 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  const ctx=await browser.newContext({viewport:{width:720,height:480}}),page=await ctx.newPage();
  const resourceResponses=new Map(),unexpectedRequests=[],browserErrors=[],rpcCalls=[];
  let holdDisplay=false,releaseDisplay,rejectDisplay=false;
- page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
+ page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')browserErrors.push(m.text().replace(/\/p\/[A-Za-z0-9_-]{32}\/[A-Za-z0-9_-]+/g,'/p/<capability>').replace(/\/r\/[A-Za-z0-9_-]{32}/g,'/r/<capability>').slice(0,250))});
  page.on('pageerror',e=>browserErrors.push(e.message.slice(0,250)));
- page.on('response',r=>{if(r.url().startsWith(base+'/r/')){
+ page.on('response',r=>{if(r.url().startsWith(base+prefix)){
   const previous=resourceResponses.get(r.url());
   if(r.status()===200||previous?.status!==200)resourceResponses.set(r.url(),{status:r.status(),mime:r.headers()['content-type']||''});
  }});
@@ -132,7 +133,7 @@ test('real MCP Apps widget loads isolated cross-origin CSS/image/font and denies
  const good=[...resourceResponses.entries()].filter(([,r])=>r.status===200);
  for(const mime of ['text/css','image/png','font/ttf'])assert.ok(good.some(([,r])=>r.mime.includes(mime)),mime+' missing');
  assert.equal(unexpectedRequests.length,0,'viewer contacted upstream directly');
- assert.equal((await fetch(base+'/r/'+'a'.repeat(32))).status,404);
+ assert.equal((await fetch(base+prefix+'a'.repeat(32))).status,404);
  assert.equal((await fetch(base+'/r/https://example.com')).status,404);
  assert.equal((await fetch(good[0][0],{method:'POST'})).status,405);
  const cssURL=good.find(([,r])=>r.mime.includes('text/css'))[0];

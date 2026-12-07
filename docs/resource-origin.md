@@ -103,3 +103,34 @@ and Roboto loading, and verifies that the asset URL is revoked on close.
 This exercises public HTTPS delivery but is not a substitute for checking
 the actual ChatGPT host. Do not enable the production flag solely on this
 fixture. The SVG and broader AX/profile work remain separate.
+
+## Resource Proxy v2 (session-token mode)
+
+Set `DOM_MIRROR_RESOURCE_PROXY_V2=1` together with the existing
+`DOM_MIRROR_RESOURCE_ORIGIN`. The viewer receives
+`/p/<session-token>/<base64url-original-url>` links. The token is created once
+per browser session and revoked when that session closes. The old /r/ endpoint
+remains available for the legacy mode.
+
+The proxy reuses captured responses where possible. Cache misses are retrieved
+on demand; public browsing goes through the existing public browser proxy
+using Undici ProxyAgent, and registered sites retain their configured
+origin allowlist. Cookie selection is made using the original browser context
+for each target/redirect. This slice does not reproduce arbitrary application
+Authorization headers or the full Chromium network stack.
+
+CSS is rewritten using the final upstream URL. Raster images, fonts, SVG
+images and audio/video HTTP resources can stream. Ordinary cacheable small
+responses use the existing bounded byte cache. HTTP Range, HEAD, 206, 304
+and 416 are preserved; media is not accumulated in that cache. Closing the
+viewer request or browser session aborts the corresponding upstream stream.
+Native video state synchronization, MSE, and recursive cross-origin frame
+DOM are separate stages.
+
+Canary: route /p/ to the isolated engine on 37864, leaving /r/ on 37863.
+Disable proxy buffering on /p/ and keep the existing resource-only TLS origin.
+Rollback: unset the v2 flag and return the /p/ route to the canary or remove it.
+
+Tests: `cd engine && npm run test:resource-proxy`.
+Live canary: the existing ephemeral smoke with
+`DOM_MIRROR_RESOURCE_PROXY_V2=1`.

@@ -6,7 +6,7 @@ import {nativeAction} from './native-actions.mjs';
 import {collectAX,disposeFrameTarget} from './ax-frames.mjs';
 import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} from './profile-store.mjs';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
-import {captureTab,rewriteEvent,resourceCache,resourceOrigin} from './resources/runtime.mjs';
+import {captureTab,rewriteEvent,resourceCache,resourceOrigin,registerResourceSession,releaseResourceSession,closeResourceProxy} from './resources/runtime.mjs';
 
 const here = new URL('.', import.meta.url);
 const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
@@ -82,7 +82,7 @@ function getBrowser() {
     }).then(browser => {
       browser.on('disconnected', () => {
         browserPromise = undefined;
-        for(const session of sessions.values())resourceCache.releaseSession(session.id);
+        for(const session of sessions.values()){releaseResourceSession(session);resourceCache.releaseSession(session.id);}
         sessions.clear();
       });
       return browser;
@@ -200,7 +200,7 @@ function scheduleCheckpoint(session){
 function closeSession(session){
   if(session.closePromise)return session.closePromise;
   if(sessions.get(session.id)!==session)return Promise.resolve();
-  session.closing=true;clearTimeout(session.checkpointTimer);wake(session);
+  session.closing=true;releaseResourceSession(session);clearTimeout(session.checkpointTimer);wake(session);
   session.closePromise=(async()=>{
     try{
       if(session.profile){
@@ -355,7 +355,7 @@ async function openProfile(owner,args){
     const proxy=site.publicWeb?{server:(await publicProxy()).url,bypass:'<-loopback>'}:undefined;
     const identity=desktopIdentity(browser.version());
     const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(saved?{storageState:saved.storageState}:{})});
-    session.context=context;
+    session.context=context;registerResourceSession(session);
     if(!site.publicWeb){
       await context.route('**/*',route=>fetchRoute(route,site));
       await context.routeWebSocket('**/*',route=>route.close());
@@ -726,6 +726,7 @@ export async function shutdown() {
   clearInterval(reap);
   await Promise.all([...sessions.values()].map(closeSession));
   if(browserPromise)await (await browserPromise).close();
+  await closeResourceProxy();
   await closePublicProxy();
 }
 
