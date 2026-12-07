@@ -33,7 +33,7 @@ function attrsFor(a,tag,base,resolve,meta){
  const rel=String(out.rel??meta?.rel??'').toLowerCase();
  const hrefResource=(tag==='link'&&rel.split(/\s+/).includes('stylesheet'))||tag==='image'||tag==='use';
  for(const key of ['src','poster','background']){
-  if(typeof out[key]==='string'&&['img','image','source','video','input','body','table','td','th','tr'].includes(tag))out[key]=rewriteURL(out[key],base,resolve);
+  if(typeof out[key]==='string'&&['img','image','source','video','audio','track','input','body','table','td','th','tr'].includes(tag))out[key]=rewriteURL(out[key],base,resolve);
  }
  if(hrefResource){for(const key of ['href','xlink:href'])if(typeof out[key]==='string')out[key]=rewriteURL(out[key],base,resolve);if(tag==='link'){delete out.integrity;delete out.crossorigin}}
  if(typeof out.srcset==='string'&&['img','source'].includes(tag))out.srcset=rewriteSrcset(out.srcset,base,resolve);

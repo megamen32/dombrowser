@@ -134,3 +134,22 @@ Rollback: unset the v2 flag and return the /p/ route to the canary or remove it.
 Tests: `cd engine && npm run test:resource-proxy`.
 Live canary: the existing ephemeral smoke with
 `DOM_MIRROR_RESOURCE_PROXY_V2=1`.
+
+## Native media (direct HTTP(S) sources)
+
+Set `DOM_MIRROR_NATIVE_MEDIA=1` with the existing Resource Proxy v2 flag.
+The viewer decodes direct HTTP(S) video and audio from the same /p/ route;
+it uses rrweb's existing media state and mutations instead of a new stream
+protocol. It acknowledges decoded data and sends playback/seek/rate/volume
+changes through the existing browser_action channel. Original media remains
+authoritative. A generation-bound acknowledgement removes the JPEG crop only
+for the matching current source; a new source, reset, or failed local load
+falls back to pixels. MSE/blob, srcObject, protected media and arbitrary
+embedded player protocols are outside this initial direct-media slice.
+
+SVG images and WebVTT tracks use the same passive-resource proxy.
+Test: `cd engine && npm run test:native-media`. The small MP4 fixture is
+synthetically generated with FFmpeg testsrc2 and a sine tone; there is no
+FFmpeg runtime dependency. The integrated test checks decode, zero video
+overlays after readiness, the original play control, viewer pause/seek/rate/
+volume operations, absence of replay feedback loops, and an external SVG.

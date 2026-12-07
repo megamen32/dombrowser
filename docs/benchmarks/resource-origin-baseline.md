@@ -72,3 +72,17 @@ passes that test. The next live Pikabu navigation timed out at the existing
   revocation on close. This is not a whole-page visual equality assertion.
 - Real ChatGPT host and native media state synchronization remain
   separate acceptance checks.
+
+## Native direct media (2026-12-07)
+
+The real MCP Apps bundle in a local CSP host with media-src enabled decoded
+a generated H.264/AAC MP4 through the session Resource Proxy. The viewer
+acknowledged decoded data and the video pixel overlay disappeared. The
+original DOM play button started native playback; viewer media element
+pause, seek, speed and volume changes reached the original document.
+The existing 20 MiB Range/206/416 and cancellation tests remained green.
+External SVG loaded as an image (not executable site content).
+The deterministic fixture changes media properties programmatically to
+exercise the events used by native controls; it is not a test of every
+native control's pointer or keyboard hit area. Actual host CSP support
+must be verified separately. No MSE/WebRTC/canvas transport added.

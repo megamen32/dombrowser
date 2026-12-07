@@ -8,6 +8,7 @@ import {validateProfile,profileKey,loadProfile,saveProfile,loadLast,saveLast} fr
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-proxy.mjs';
 import {captureTab,rewriteEvent,resourceCache,resourceOrigin,registerResourceSession,releaseResourceSession,closeResourceProxy,rewriteFrameEvent} from './resources/runtime.mjs';
 import {FrameMirror,frameDomEnabled} from './frame-dom.mjs';
+import {nativeMediaEnabled,readyMedia,resetNativeMedia,applyMediaAction} from './native-media.mjs';
 
 const here = new URL('.', import.meta.url);
 const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
@@ -154,6 +155,7 @@ function onEvent(session,e) {
     return;
   }
   if (e.type === 2) {
+    resetNativeMedia(session.activeTab);
     session.generation++;
     session.snapshotPending = false;
     session.events = [];
@@ -254,7 +256,7 @@ function registerTab(session,page){
       if(session.activeTab===tab){session.axEpoch++;wake(session);}
       return;
     }
-    tab.frameMirror?.reset(null);
+    tab.frameMirror?.reset(null);resetNativeMedia(tab);
     if(session.activeTab===tab){
       session.axEpoch++;
       session.generation++;
@@ -478,7 +480,8 @@ async function summarize(session,args={}){
 // Coordinates are CSS pixels in the real Chromium viewport, never client pixels.
 async function pixelRegions(session,full=false){
   const page=session.page;
-  const geometry=await page.evaluate(({whole,resourceMode,frameMode,semanticIds})=>{
+  const geometry=await page.evaluate(({whole,resourceMode,frameMode,semanticIds,nativeMedia})=>{
+    const nativeSources=new Map(nativeMedia);
     const W=innerWidth,H=innerHeight;
     const bounds=el=>{
       const r=el.getBoundingClientRect();
@@ -489,6 +492,7 @@ async function pixelRegions(session,full=false){
       // Ignore transparent/offscreen/covered embeds. The old count-only
       // fallback converted complex news sites to a full screenshot.
       const nodeId=globalThis.rrweb?.record?.mirror?.getId(el);
+      if(el.tagName==='VIDEO'&&nativeSources.has(nodeId)&&nativeSources.get(nodeId)===el.currentSrc&&!el.srcObject)return null;
       if(frameMode&&el.tagName==='IFRAME'){
         if(semanticIds.includes(nodeId))return null;
         try{if(el.contentDocument&&rrweb.record.mirror.getId(el.contentDocument)>0)return null}catch{}
@@ -504,7 +508,7 @@ async function pixelRegions(session,full=false){
     if(resourceMode)regions=regions.sort((a,b)=>b.width*b.height-a.width*a.height).slice(0,8);
     else if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
     return {regions,W,H,scrollX,scrollY};
-  },{whole:full,resourceMode:Boolean(resourceOrigin),frameMode:frameDomEnabled,semanticIds:session.activeTab?.frameMirror?.readyIds()||[]});
+  },{whole:full,resourceMode:Boolean(resourceOrigin),frameMode:frameDomEnabled,semanticIds:session.activeTab?.frameMirror?.readyIds()||[],nativeMedia:readyMedia(session.activeTab,session.generation)});
   session.hasPixels=geometry.regions.length>0;
   let remaining=full?520000:300000;
   const result=[];
@@ -566,7 +570,7 @@ async function readSnapshot(owner,args,siteName,session){
       if(pixels.full){batch.fallback=true;batch.events=[];batch.reset=true;batch.fallback_reason=session.forcePixels?'manual':'auto';}
       else if(session.wasPixelFallback){Object.assign(batch,changes(session,undefined));}
       session.wasPixelFallback=Boolean(batch.fallback);
-      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels,display_revision:session.displayRevision||0,...(resourceOrigin?{resourceOrigin,resourceRevision:session.activeTab?.resourceRevision||0}:{})}}};
+      return {structured:{session_id:session.id,generation:session.generation,...tabInfo(session)},meta:{mirror:{...batch,...tabInfo(session),viewport:session.page.viewportSize(),pixels,display_revision:session.displayRevision||0,...(nativeMediaEnabled?{native_media:true}:{}),...(resourceOrigin?{resourceOrigin,resourceRevision:session.activeTab?.resourceRevision||0}:{})}}};
     }
     if(args.view==='visual'){
       const pixels=await pixelRegions(session,true);
@@ -632,7 +636,9 @@ export async function act(owner,args,siteName) {
       await closeSession(session);
       return {session_id:session.id,closed:true};
     }
+    if(args.action==='media')return applyMediaAction(session,args);
     if(args.action==='display'){
+      resetNativeMedia(session.activeTab);
       if(!['dom','pixels'].includes(args.value))throw Error('Invalid display mode');
       session.forcePixels=args.value==='pixels';
       session.displayRevision=(session.displayRevision||0)+1;

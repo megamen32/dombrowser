@@ -53,7 +53,7 @@ const responseHeaders=h=>{
  if(/\bno-store\b/i.test(header(h,'cache-control')))out['Cache-Control']='no-store';
  return out;
 };
-const passive=mime=>allowedMime(mime)||mime==='image/svg+xml'||/^(video|audio)\/[a-z0-9.+-]+$/.test(mime)||mime==='application/octet-stream';
+const passive=mime=>allowedMime(mime)||mime==='image/svg+xml'||mime==='text/vtt'||/^(video|audio)\/[a-z0-9.+-]+$/.test(mime)||mime==='application/octet-stream';
 
 // One token and one HTTP streaming path per browser session. No per-URL grants.
 export function createResourceProxy({origin,cache}){
