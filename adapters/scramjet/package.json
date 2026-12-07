@@ -1,0 +1,17 @@
+{
+  "name": "dombrowser-scramjet-experiment",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "dependencies": {
+    "@mercuryworkshop/proxy-transports": "1.0.2",
+    "@mercuryworkshop/scramjet": "2.1.0",
+    "@mercuryworkshop/scramjet-controller": "0.1.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  },
+  "scripts": {
+    "test": "node --test experiment.test.mjs"
+  }
+}

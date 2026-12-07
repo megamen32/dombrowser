@@ -90,3 +90,20 @@ CDP остаётся основным режимом. Scramjet — «окно д
   + новые `exportState(session) → storageState`, `importState(session, storageState)`.
 - Новое действие агента: `browser_handoff {session_id, reason}` → возвращает `viewer_url` в режиме Scramjet;
   завершение — событие `handoff-complete` в SSE viewer-а и `browser_action {action:'handoff_done'}`.
+
+## Client-first experiment (2026-12-07)
+
+The reverse direction is now demonstrated in `adapters/scramjet/`:
+Scramjet owns the client fixture, and the server DOMBrowser is opened only
+after the client executor stops. The integration test uses the actual
+Scramjet 2.1.0/controller 0.1.0 packages and the existing private profile
+API. A local DOM update makes zero network calls, one POST stays one POST,
+and the active URL, HttpOnly cookie and localStorage are restored in the
+server Chromium. No JS heap migration or duplicate execution.
+
+This is a loopback-only fixture experiment, not a production client-first
+driver. Its bounded JSON HTTP transport is a test adapter, not the proposed
+production transport. The production integration still needs shared
+network/session policy, real-site compatibility and a host service-worker
+capability check. Do not run Scramjet and server Chromium as two
+independent active copies of a site.
