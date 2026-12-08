@@ -4,7 +4,7 @@
 (() => {
  const token=decodeURIComponent(location.hash.slice(1));
  history.replaceState(null,'',location.pathname);
- let listener,session='',mode='poll',stream=null,retry;
+ let listener,session='',mode='push',stream=null,retry,started=false;
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
  const error=e=>{const el=document.querySelector('#error');if(el)el.textContent=' '+(e?.message||String(e));};
  const headers={'Content-Type':'application/json','Authorization':'View '+token};
@@ -44,9 +44,9 @@
  window.DOMBrowserTransport=Object.freeze({
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
-  start(){},
+  start(){if(!started){started=true;void boot()}},
  });
- (async()=>{
+ async function boot(){
   try{
    const hello=await (await request('/view-api/hello',{})).json();
    if(hello.isError)throw Error(hello.content?.[0]?.text||'Сессия браузера недоступна');
@@ -55,7 +55,7 @@
    emit('ui/notifications/tool-result',hello);
    void startStream();
   }catch(e){error(e);}
- })();
+ }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else void startStream();});
  window.addEventListener('pagehide',stop);
 })();

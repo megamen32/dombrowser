@@ -1,21 +1,20 @@
 // The local browser executes the site. No server Chromium until handoff.
 (()=>{
 const status=document.querySelector('#state'),error=document.querySelector('#error'),foot=document.querySelector('.foot'),root=document.querySelector('#surface'),address=document.querySelector('#address'),display=document.querySelector('#display'),tabbar=document.querySelector('#tabbar'),select=document.querySelector('#tabs');
-const menu=document.createElement('div');menu.id='mode-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','Режим браузера');
-for(const [mode,label] of [['scramjet','Scramjet'],['dom','DOM'],['pixels','Экран']]){
- const b=document.createElement('button');b.type='button';b.dataset.mode=mode;b.setAttribute('role','menuitemradio');b.setAttribute('aria-checked',String(mode==='scramjet'));b.textContent=label;b.disabled=mode!=='scramjet';menu.append(b);
-}
-const hint=document.createElement('small');hint.textContent='Передача на сервер пока недоступна';menu.append(hint);document.body.append(menu);
-display.title='Scramjet / DOM / Экран';display.setAttribute('aria-label','Режим браузера: Scramjet');display.setAttribute('aria-haspopup','menu');display.setAttribute('aria-expanded','false');display.setAttribute('aria-pressed','true');
+const localButton=document.querySelector('#mode-scramjet'),domButton=document.querySelector('#mode-dom');
+let transferMode=null;
+localButton.setAttribute('aria-pressed','true');
+localButton.title='Scramjet: локальный браузер';
+domButton.disabled=display.disabled=true;
 const token=decodeURIComponent(location.hash.slice(1));history.replaceState(null,'',location.pathname);
 let controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false,instance=crypto.randomUUID(),nextTab=0;
 const tabs=[];
 const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':message;error.textContent=failed?message:'';foot.hidden=hide&&!failed;document.body.dataset.phase=phase};
-const setPhase=(next,message)=>{phase=next;display.disabled=next!=='client';display.setAttribute('aria-busy',String(next==='transferring'));say(message)};
-function toggleMenu(show=menu.hidden){menu.hidden=!show;display.setAttribute('aria-expanded',String(show));}
-display.onclick=()=>toggleMenu();
-document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!menu.contains(e.target)&&!display.contains(e.target))toggleMenu(false)});
-document.addEventListener('keydown',e=>{if(e.key==='Escape')toggleMenu(false)});
+const setPhase=(next,message)=>{
+ phase=next;localButton.disabled=next!=='client';select.disabled=next!=='client';
+ for(const b of [domButton,display]){b.disabled=next!=='client'||!canHandoff;b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
+ say(message)
+};
 function updateTabs(){
  select.replaceChildren(...tabs.map(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=t.title||t.url||'Новая вкладка';return o}));
  if(active)select.value=active.id;
@@ -58,7 +57,7 @@ function closeTab(){
  tabs.splice(index,1);
  if(!tabs.length)newTab();else selectTab(tabs[Math.max(0,index-1)]);
 }
-select.onchange=()=>selectTab(tabs.find(t=>t.id===select.value));
+select.onchange=()=>{if(phase==='client')selectTab(tabs.find(t=>t.id===select.value));else if(active)select.value=active.id};
 document.querySelector('#tab-new').onclick=()=>{if(phase==='client')newTab()};
 document.querySelector('#tab-close').onclick=()=>{if(phase==='client')closeTab()};
 
@@ -104,26 +103,41 @@ for(const name of ['back','forward','reload'])document.querySelector('#'+name).o
 async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
- if(writes>0){say('Дождись завершения отправки данных и повтори передачу.',true);return}
+ transferMode=mode;setPhase('draining','Завершаю запросы перед передачей…');
+ root.style.pointerEvents='none';
+ const until=Date.now()+15000;
+ while(writes>0&&Date.now()<until)await new Promise(r=>setTimeout(r,100));
+ if(writes>0){root.style.pointerEvents='';setPhase('client','Scramjet');say('Сайт ещё завершает отправку данных. Повтори переключение.',true);return}
  let state;
  try{
   const url=currentURL(),cookies=JSON.parse(controller.cookieJar.dump()),storage=Object.entries(active.element.contentWindow.localStorage);
   state={url:url.href,cookies,storage,mode};
- }catch(e){say(e.message,true);return}
- toggleMenu(false);setPhase('transferring','Передаю управление серверу…');
+ }catch(e){root.style.pointerEvents='';setPhase('client','Scramjet');say(e.message,true);return}
+ transferMode=mode;setPhase('transferring',mode==='pixels'?'Переключаю в экран…':'Передаю в DOM…');
  // Remove the local executor before starting the server-side one.
  for(const tab of tabs)tab.element.remove();
+ async function recover(){
+  const data=await (await api('/hello')).json();
+  if(data.viewer_url){location.replace(data.viewer_url);return}
+  if(data.phase!=='client')throw Error('Не удалось определить владельца сессии');
+  controller.frames.splice(0);tabs.splice(0);active=null;transferMode=null;root.style.pointerEvents='';
+  setPhase('client','Scramjet восстановлен');newTab(state.url);
+ }
  try{
   const r=await api('/handoff',state);
   const data=await r.json();location.replace(data.viewer_url);
- }catch(e){setPhase('failed','Передача не завершена');say(e.message+'. Открой исходную ссылку заново.',true)}
+ }catch(e){
+  try{await recover();if(phase==='client')say('Передача не удалась. Страница снова открыта в Scramjet.',true)}
+  catch{setPhase('failed','Передача не завершена');say(e.message+'. Открой исходную ссылку заново.',true)}
+ }
 }
-menu.addEventListener('click',e=>{const mode=e.target.closest('button')?.dataset.mode;if(mode==='scramjet')toggleMenu(false);else if(mode)void transfer(mode)});
+localButton.onclick=()=>{};
+domButton.onclick=()=>void transfer('dom');
+display.onclick=()=>void transfer('pixels');
 async function start(){
  if(!token)throw Error('Открой персональную ссылку запуска, а не только адрес домена.');
- const {url,handoff:available}=await (await api('/hello')).json();canHandoff=available===true;home=url;
- for(const b of menu.querySelectorAll('button[data-mode]'))b.disabled=b.dataset.mode!=='scramjet'&&!canHandoff;
- hint.hidden=canHandoff;
+ const {url,handoff:available,viewer_url}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;
+ for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  await navigator.serviceWorker.register('/sw.js',{scope:'/'});
  await navigator.serviceWorker.ready;

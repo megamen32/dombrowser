@@ -10,9 +10,9 @@ import {packMeta,packingSend} from './mirror-wire.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
 
 const MAX_STREAMS=16;
-export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000)}){
+export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000),threeModes=false}){
   const key=createHash('sha256').update('dombrowser:view-key:v1\n'+secret).digest();
-  const page=buildLiveViewer();
+  const page=buildLiveViewer(threeModes);
   let streams=0;
   const link=(session_id,mode='control')=>{
     validateSession(owner,session_id);

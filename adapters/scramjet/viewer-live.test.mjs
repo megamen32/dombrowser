@@ -19,7 +19,7 @@ function mint(socketPath,url){
   });q.on('error',reject);q.end(data);
  });
 }
-test('real public client-first viewer and handoff',{timeout:110000},async()=>{
+test('real public client-first viewer and handoff',{timeout:180000},async()=>{
  let browser,child,dir;
  const errors=[];
  try{
@@ -38,8 +38,16 @@ test('real public client-first viewer and handoff',{timeout:110000},async()=>{
   const page=await browser.newPage({viewport:{width:1050,height:760}});
   const failures=[];const network=[];
   page.on('pageerror',e=>failures.push(e.message.slice(0,180)));
-  page.on('console',m=>{if(m.type()==='error')failures.push(m.text().replace(/#[-\w]{43}/g,'#<link>').slice(0,200))});
-  page.on('response',r=>{if(r.url()===origin+'/transport')network.push(r.status())});
+  page.on('console',m=>{if(['debug','error'].includes(m.type()))failures.push(m.text().replace(/#[-\w]{43}/g,'#<link>').slice(0,200))});
+  const mirrorTraffic=[];
+  page.on('response',r=>{
+   if(r.url()===origin+'/transport')network.push(r.status());
+   if(r.url().startsWith(mirror+'/view-api/')){
+    mirrorTraffic.push({path:new URL(r.url()).pathname,status:r.status()});
+    if(r.url().endsWith('/hello'))void r.json().then(v=>mirrorTraffic.push({hello:!!v.structuredContent?.session_id,error:v.isError===true})).catch(()=>{});
+   }
+  });
+  page.on('requestfailed',r=>{if(r.url().startsWith(mirror+'/view-api/'))mirrorTraffic.push({path:new URL(r.url()).pathname,failed:r.failure()?.errorText})});
   await page.goto(link);
   try{
    await page.locator('body[data-phase=client]').waitFor({timeout:15000});
@@ -53,11 +61,9 @@ test('real public client-first viewer and handoff',{timeout:110000},async()=>{
    return {floating:innerHeight-n.bottom<=12&&Math.abs(n.left+n.width/2-innerWidth/2)<2,top:t.top<16,full:f.width===innerWidth&&f.height===innerHeight,rounded:getComputedStyle(document.querySelector('#nav')).borderRadius==='999px'};
   });
   assert.deepEqual(layout,{floating:true,top:true,full:true,rounded:true});
-  await page.locator('#display').click();
-  assert.equal(await page.locator('#mode-menu [data-mode=scramjet]').getAttribute('aria-checked'),'true');
-  assert.equal(await page.locator('#mode-menu [data-mode=dom]').isDisabled(),process.env.CLIENT_FIRST_SKIP_HANDOFF==='1');
-  await page.keyboard.press('Escape');
-  assert.equal(await page.locator('#mode-menu').isVisible(),false);
+  for(const id of ['mode-scramjet','mode-dom','display'])assert.equal(await page.locator('#'+id).isVisible(),true);
+  assert.equal(await page.locator('#mode-scramjet').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#mode-dom').isDisabled(),process.env.CLIENT_FIRST_SKIP_HANDOFF==='1');
   const old=await page.locator('#tabs').inputValue();
   await page.locator('#tab-new').click();
   assert.equal(await page.locator('#tabs option').count(),2);
@@ -70,16 +76,28 @@ test('real public client-first viewer and handoff',{timeout:110000},async()=>{
   await page.locator('#tab-close').click();
   assert.equal(await page.locator('#tabs option').count(),1);
   assert.equal(await page.locator('#tabs').inputValue(),old);
-  console.log('PASS canonical floating chrome, mode menu, local tabs and retained page');
+  console.log('PASS canonical floating chrome, three mode buttons, local tabs and retained page');
   if(process.env.CLIENT_FIRST_SKIP_HANDOFF==='1')return;
   const before=Date.now();
+  const firstMode=process.env.CLIENT_FIRST_TEST_MODE==='pixels'?'pixels':'dom';
+  const firstButton=firstMode==='pixels'?'#display':'#mode-dom';
   while(Date.now()-before<12000){
-   await page.locator('#display').click();
-   await page.locator('#mode-menu [data-mode=dom]').click();
-   await delay(500);
-   if(page.url().startsWith(mirror)||['transferring','failed'].includes(await page.locator('body').getAttribute('data-phase')))break;
+   await page.locator(firstButton).click();await delay(400);
+   if(page.url().startsWith(mirror)||['draining','transferring','failed'].includes(await page.locator('body').getAttribute('data-phase')))break;
   }
-  try{await page.waitForURL(u=>u.origin===mirror,{timeout:35000});}catch(e){console.log(JSON.stringify({handoffStatus:await page.locator('#state').textContent().catch(()=>null),phase:await page.locator('body').getAttribute('data-phase').catch(()=>null),failures:failures.slice(-10),childErrors:errors.slice(-4)}));throw e}
+  try{
+   await page.waitForURL(u=>u.origin===mirror,{timeout:55000});
+   await page.locator(firstButton+'[aria-pressed=true][aria-busy=false]').waitFor({timeout:25000});
+   if(firstMode==='pixels')await page.locator('#surface > [data-dom-mirror-pixel]').waitFor({timeout:10000});
+   else await page.frameLocator('#surface iframe').getByText(expected,{exact:false}).first().waitFor({timeout:25000});
+  }catch(e){console.log(JSON.stringify({mirrorTraffic,transportPresent:await page.evaluate(()=>!!window.DOMBrowserTransport).catch(()=>null),hidden:await page.evaluate(()=>document.hidden).catch(()=>null),surface:await page.locator('#surface').evaluate(e=>e.innerHTML.slice(0,200)).catch(()=>null),handoffStatus:await page.locator('#state').textContent().catch(()=>null),phase:await page.locator('body').getAttribute('data-phase').catch(()=>null),error:await page.locator('#error').textContent().catch(()=>null),failures:failures.slice(-10),childErrors:errors.slice(-4)}));throw e}
+  await page.locator(firstMode==='pixels'?'#mode-dom':'#display').click();
+  await page.locator((firstMode==='pixels'?'#mode-dom':'#display')+'[aria-pressed=true][aria-busy=false]').waitFor({timeout:25000});
+  if(firstMode==='dom'){
+   await page.locator('#surface > [data-dom-mirror-pixel]').waitFor({timeout:10000});
+   await page.locator('#mode-dom').click();
+   await page.locator('#mode-dom[aria-pressed=true][aria-busy=false]').waitFor({timeout:25000});
+  }
   await page.frameLocator('#surface iframe').getByText(expected,{exact:false}).first().waitFor({timeout:25000});
   console.log('PASS actual public site and server Chromium handoff');
  }finally{

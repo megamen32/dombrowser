@@ -33,20 +33,19 @@ test('Scramjet executes local site JavaScript before any server Chromium handoff
   assert.ok(Object.values(state.cookies).some(c=>c.name==='fixture_commit'&&c.value==='committed'));
   assert.deepEqual(Object.fromEntries(state.storage),{menu:'open',saved:'yes'});
   // No remote DOMBrowser instance existed during the local interaction.
-  // Transfer to the existing engine through its normal private profile API.
+  // Transfer to the existing engine through the ephemeral handoff API.
   dir=await mkdtemp(join(tmpdir(),'dombrowser-client-first-'));
   process.env.DOM_MIRROR_PROFILE_DIR=join(dir,'profiles');
   process.env.DOM_MIRROR_SITES=join(dir,'sites.json');
   await writeFile(process.env.DOM_MIRROR_SITES,JSON.stringify({fixture:{start:fixture.upstream.url+'/',origins:[fixture.upstream.url]}}));
-  const {saveProfile}=await import('../../engine/profile-store.mjs');
-  const owner='client-first-test',profile='handoff';
+  const owner='client-first-test';
   const storageState=toStorageState(state,fixture.upstream.url);
-  saveProfile(owner,profile,'fixture',{storageState,tabs:[state.url],active:0});
   engine=await import('../../engine/browser.mjs');
-  const opened=await engine.open(owner,{service:'fixture',profile,resume:true});
+  const opened=await engine.openHandoff(owner,{service:'fixture',url:state.url},storageState,'dom');
   assert.equal(opened.url,state.url);
   assert.equal(fixture.stats.commits,1,'handoff must never replay a mutation request');
   const remote=await engine.withSession(owner,opened.session_id,undefined,async s=>{
+   await s.page.locator('#cookie').waitFor({timeout:8000});
    const actual=await s.page.evaluate(()=>({cookie:document.querySelector('#cookie').textContent,menu:document.querySelector('#menu').textContent,saved:localStorage.getItem('saved')}));
    const cookies=await s.context.cookies([state.url]);
    return {actual,cookie: cookies.some(c=>c.name==='fixture_commit'&&c.httpOnly&&c.value==='committed')};
@@ -54,6 +53,6 @@ test('Scramjet executes local site JavaScript before any server Chromium handoff
   assert.deepEqual(remote.actual,{cookie:'committed',menu:'open',saved:'yes'});
   assert.equal(remote.cookie,true);
   assert.equal(await page.locator('#page').count(),0);
-  console.log(JSON.stringify({handoff:'existing DOMBrowser profile driver',urlRestored:true,httpOnlyCookieRestored:true,localStorageRestored:true,clientStopped:true,commitRequests:fixture.stats.commits}));
+  console.log(JSON.stringify({handoff:'existing DOMBrowser ephemeral driver',urlRestored:true,httpOnlyCookieRestored:true,localStorageRestored:true,clientStopped:true,commitRequests:fixture.stats.commits}));
  }finally{await engine?.shutdown();await b?.close();await fixture?.close();if(dir)await rm(dir,{recursive:true,force:true})}
 });

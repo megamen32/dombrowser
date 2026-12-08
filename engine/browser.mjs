@@ -141,12 +141,18 @@ export const recorder = rrwebBundle + `
   const documentId=globalThis.crypto?.randomUUID?.()||Math.random().toString(36)+Date.now().toString(36);
   globalThis.__mirrorDocumentId=documentId;
   globalThis.__mirrorEmit=e=>__mirrorRecord(e,documentId);
-  rrweb.record({
-    emit: e => __mirrorEmit(e).catch(() => {}),
-    maskInputOptions:{password:true}, recordCanvas:false, recordCrossOriginIframes:false,
-    inlineStylesheet:true, inlineImages:false, recordAfter:'DOMContentLoaded',
-    sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}
-  });
+  const start=()=>{
+    if(document.readyState==='loading')return;
+    document.removeEventListener('readystatechange',start);
+    rrweb.record({
+      emit: e => __mirrorEmit(e).catch(() => {}),
+      maskInputOptions:{password:true}, recordCanvas:false, recordCrossOriginIframes:false,
+      inlineStylesheet:true, inlineImages:false, recordAfter:'DOMContentLoaded',
+      sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}
+    });
+  };
+  document.addEventListener('readystatechange',start);
+  start();
 })();`;
 
 function onEvent(session,e) {
@@ -309,12 +315,18 @@ async function activateTab(session,tab){
   if(hasRecorder)await waitSnapshot(session,floor);
   wake(session);scheduleCheckpoint(session);
 }
-async function navigateTab(session,tab,url){
+async function navigateTab(session,tab,url,commitOnly=false){
   if(url!=='about:blank'){
     if(!allow(session.site,url))throw Error('Address is outside the registered site origins');
     if(session.site.publicWeb)await resolvePublic(new URL(url).hostname);
   }
-  await tab.page.goto(url,{waitUntil:'domcontentloaded',timeout:16000});
+  const response=await tab.page.goto(url,{waitUntil:commitOnly?'commit':'domcontentloaded',timeout:commitOnly?20000:16000});
+  if(commitOnly){
+    if(response&&response.status()>=400)throw Error('Upstream navigation HTTP '+response.status());
+    // The viewer receives the recorder as it becomes ready. Do not wait
+    // for third-party deferred scripts or build an AX tree before handoff.
+    wake(session);return;
+  }
   tab.title=await tab.page.title().catch(()=>tab.title);
   if(session.activeTab===tab&&session.oversize){
     const floor=session.generation;
@@ -323,18 +335,18 @@ async function navigateTab(session,tab,url){
   }
   wake(session);scheduleCheckpoint(session);
 }
-async function addTab(session,url,activate=true){
+async function addTab(session,url,activate=true,commitOnly=false){
   if(session.tabs.size>=MAX_TABS)throw Error('Browser tab limit reached');
   const page=await session.context.newPage();
   const tab=registerTab(session,page);
   if(!tab)throw Error('Browser tab limit reached');
   try{
     if(activate)await activateTab(session,tab);
-    await navigateTab(session,tab,url);
+    await navigateTab(session,tab,url,commitOnly);
     return tab;
   }catch(e){await page.close().catch(()=>{});throw e;}
 }
-async function openProfile(owner,args){
+async function openProfile(owner,args,handoff=null){
   const profile=validateProfile(args.profile);
   if(profile){
     const previous=loadLast(owner,profile);
@@ -370,7 +382,7 @@ async function openProfile(owner,args){
     const browser=await getBrowser();
     const proxy=site.publicWeb?{server:(await publicProxy()).url,bypass:'<-loopback>'}:undefined;
     const identity=desktopIdentity(browser.version());
-    const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(saved?{storageState:saved.storageState}:{})});
+    const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(handoff?{storageState:handoff.storageState}:saved?{storageState:saved.storageState}:{})});
     session.context=context;registerResourceSession(session);
     if(!site.publicWeb){
       await context.route('**/*',route=>fetchRoute(route,site));
@@ -390,7 +402,7 @@ async function openProfile(owner,args){
     const urls=saved?saved.tabs.filter(u=>typeof u==='string'&&(u==='about:blank'||allow(site,u))).slice(0,MAX_TABS):[];
     const index=Math.max(0,Math.min(urls.length-1,Number.isInteger(saved?.active)?saved.active:0));
     const start=args.resume===true&&urls.length?urls[index]:target;
-    const first=await addTab(session,start,true);
+    const first=await addTab(session,start,true,Boolean(handoff));
     if(urls.length>1){
       for(let i=0;i<urls.length&&session.tabs.size<MAX_TABS;i++){
         if(i===index)continue;
@@ -398,8 +410,18 @@ async function openProfile(owner,args){
       }
     }
     if(profile){session.profileReady=true;await checkpoint(session);saveLast(owner,profile,name,first.page.url()==='about:blank'?site.start:first.page.url());}
+    if(handoff){
+      session.forcePixels=handoff.mode==='pixels';session.displayRevision=1;
+      wake(session);
+      return {session_id:session.id,url:first.page.url(),generation:session.generation,...tabInfo(session)};
+    }
     return summarize(session);
   }catch(error){session.profile=undefined;await closeSession(session);throw error;}
+}
+// Internal adapter entrypoint: fresh ephemeral context, no profile on disk.
+export async function openHandoff(owner,args,storageState,mode='dom'){
+ if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
+ return openProfile(owner,{url:args.url,...(args.service?{service:args.service}:{})},{storageState,mode});
 }
 export async function open(owner,args){
   const profile=validateProfile(args.profile);

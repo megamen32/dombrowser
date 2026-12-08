@@ -8,13 +8,19 @@ test('client-first uses the canonical DOMBrowser floating shell, not a second UI
  const style=readFileSync(new URL('../../engine/viewer-style.css',import.meta.url),'utf8');
  assert.equal(typeof bundle.buildClientViewer,'function','the client adapter must consume the shared shell');
  const html=bundle.buildClientViewer();
- for(const id of ['surface','tabbar','tabs','tab-new','tab-close','nav','address','back','forward','reload','display','state','error']){
+ for(const id of ['mode-scramjet','mode-dom','surface','tabbar','tabs','tab-new','tab-close','nav','address','back','forward','reload','display','state','error']){
   const element=new RegExp('id="'+id+'"');
   assert.match(template,element);
   assert.match(html,element);
  }
  assert.ok(html.includes(style),'use exact canonical stylesheet');
- assert.match(html,/data-client-first/);
+ assert.match(html,/data-client-first data-three-modes/);
+ for(const id of ['mode-scramjet','mode-dom','display']){
+  assert.match(html,new RegExp('<button[^>]+id="'+id+'"[^>]*>'));
+  const button=html.match(new RegExp('<button[^>]+id="'+id+'"[^>]*>'))[0];
+  assert.ok(!button.includes(' hidden'),'visible mode icon '+id);
+ }
+ assert.match(bundle.buildLiveViewer(true),/data-server-viewer data-three-modes/);
  assert.match(html,/src="\/viewer\.js"/);
  assert.doesNotMatch(html,/\/\* (?:RRWEB_BUNDLE|DOM_INPUT_SYNC|DOM_MIRROR_VIEW|DOM_LIVE_HOST) \*\//);
  assert.doesNotMatch(html,/<header>/);

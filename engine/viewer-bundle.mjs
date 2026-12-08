@@ -5,8 +5,13 @@ import {fileURLToPath} from 'node:url';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const escapeScript=s=>s.replace(/<\/script/gi,'<\\/script');
 // All hosts consume this same generated viewer.
-function assemble(host){
- return read('widget.html')
+function modeShell(html,bodyAttrs){
+ return html.replace('<body>','<body '+bodyAttrs+' data-three-modes>')
+  .replace(/(<button[^>]+id="mode-(?:scramjet|dom)"[^>]+) hidden>/g,'$1>')
+  .replace('title="DOM / экран" aria-label="Переключить DOM и изображение"','title="Экран" aria-label="Экран"');
+}
+function assemble(host,threeModes=false){
+ return (threeModes?modeShell(read('widget.html'),'data-server-viewer'):read('widget.html'))
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
@@ -17,8 +22,7 @@ export function buildViewer(){return assemble('');}
 // The client-side executor uses the identical navigation shell. It replaces
 // only the runtime scripts, never the canonical chrome or stylesheet.
 export function buildClientViewer(){
- return read('widget.html')
-  .replace('<body>','<body data-client-first>')
+ return modeShell(read('widget.html'),'data-client-first')
   .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
   .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/scramjet/scramjet.js"></script><script src="/controller/controller.api.js"></script>')
   .replace('<script>/* DOM_INPUT_SYNC */</script>','')
@@ -28,8 +32,8 @@ export function buildClientViewer(){
 
 // The standalone /view page: same viewer, plus the live HTTP/SSE transport
 // installed before the view script subscribes to it.
-export function buildLiveViewer(){
- return assemble(read('live-host.js'));
+export function buildLiveViewer(threeModes=false){
+ return assemble(read('live-host.js'),threeModes);
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
