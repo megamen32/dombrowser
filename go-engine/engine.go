@@ -1,0 +1,285 @@
+// Package engine implements the first, fixture-only Chromedp migration slice.
+// It is not a public HTTP/MCP service or a replacement for the production proxy.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/chromedp/cdproto/accessibility"
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/target"
+	"github.com/chromedp/chromedp"
+)
+
+const FixtureURL = "https://demo.invalid/fixture"
+const proxy = "http://127.0.0.1:9"
+const timeout = 15 * time.Second
+
+var ErrClosed = errors.New("browser engine or session is closed")
+
+type Engine struct {
+	mu          sync.Mutex
+	root        context.Context
+	stop        func()
+	closed      bool
+	sessions    map[*Session]struct{}
+	maxSessions int
+	maxTabs     int
+	fixture     []byte
+}
+
+type Session struct {
+	mu     sync.Mutex
+	engine *Engine
+	id     cdp.BrowserContextID
+	tabs   map[*Tab]struct{}
+	closed bool
+}
+
+type Tab struct {
+	session *Session
+	ctx     context.Context
+	cancel  func()
+}
+
+type Snapshot struct {
+	URL   string
+	Title string
+	AX    []*accessibility.Node
+	JPEG  []byte
+}
+
+// New owns exactly one sandboxed Chrome process tree. Each session gets an
+// independent incognito BrowserContext. Arbitrary network access is NOT supported.
+func New(parent context.Context, chrome string, fixture []byte, maxSessions, maxTabs int) (*Engine, error) {
+	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
+		return nil, errors.New("invalid engine configuration")
+	}
+	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	opts = append(opts, chromedp.ExecPath(chrome),
+		chromedp.Flag("no-sandbox", false),
+		chromedp.Flag("proxy-server", proxy),
+		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+		chromedp.Flag("disable-quic", true),
+		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
+	alloc, stopAlloc := chromedp.NewExecAllocator(parent, opts...)
+	root, stopRoot := chromedp.NewContext(alloc)
+	stop := func() { stopRoot(); stopAlloc() }
+	// The initial Run must use the long-lived context, not an action timeout.
+	if err := chromedp.Do(root); err != nil {
+		stop()
+		return nil, fmt.Errorf("start Chrome: %w", err)
+	}
+	return &Engine{root: root, stop: stop, sessions: make(map[*Session]struct{}),
+		maxSessions: maxSessions, maxTabs: maxTabs, fixture: append([]byte(nil), fixture...)}, nil
+}
+
+func (e *Engine) Open() (*Session, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.root.Err() != nil {
+		return nil, ErrClosed
+	}
+	if len(e.sessions) >= e.maxSessions {
+		return nil, errors.New("session limit reached")
+	}
+	ctx, cancel := context.WithTimeout(e.root, timeout)
+	defer cancel()
+	browser := chromedp.FromContext(e.root).Browser
+	dispose := true
+	r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
+		DisposeOnDetach: &dispose, ProxyServer: proxy, ProxyBypassList: "<-loopback>",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create browser context: %w", err)
+	}
+	s := &Session{engine: e, id: r.BrowserContextID, tabs: make(map[*Tab]struct{})}
+	e.sessions[s] = struct{}{}
+	return s, nil
+}
+
+func (s *Session) NewTab() (*Tab, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.engine.root.Err() != nil {
+		return nil, ErrClosed
+	}
+	if len(s.tabs) >= s.engine.maxTabs {
+		return nil, errors.New("tab limit reached")
+	}
+	ctx, cancel := chromedp.NewContext(s.engine.root, chromedp.WithExistingBrowserContext(s.id))
+	t := &Tab{session: s, ctx: ctx, cancel: cancel}
+	// A paused request must be answered outside the synchronous listener.
+	// Only the registered in-memory fixture is served. Never continue a request.
+	if err := chromedp.Do(ctx); err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := chromedp.Listen(ctx, func(event any) {
+		p, ok := event.(*fetch.EventRequestPaused)
+		if !ok {
+			return
+		}
+		go t.answer(p)
+	}); err != nil {
+		cancel()
+		return nil, err
+	}
+	err := t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+		_, err := cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
+		return err
+	}))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s.tabs[t] = struct{}{}
+	return t, nil
+}
+
+func (t *Tab) answer(p *fetch.EventRequestPaused) {
+	ctx, cancel := context.WithTimeout(t.ctx, timeout)
+	defer cancel()
+	client := chromedp.FromContext(t.ctx).Target
+	if p.Request.URL == FixtureURL && p.Request.Method == "GET" {
+		_, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
+			RequestID: p.RequestID, ResponseCode: 200,
+			ResponseHeaders: []*fetch.HeaderEntry{
+				{Name: "Content-Type", Value: "text/html; charset=utf-8"},
+				{Name: "Content-Security-Policy", Value: "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; worker-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"},
+			}, Body: t.session.engine.fixture,
+		})
+		if err == nil {
+			return
+		}
+	}
+	_, _ = cdp.Call(ctx, client, fetch.FailRequest, fetch.FailRequestParams{
+		RequestID: p.RequestID, ErrorReason: network.ErrorReasonBlockedByClient,
+	})
+}
+
+func (t *Tab) run(actions ...chromedp.Action[chromedp.Void]) error {
+	ctx, cancel := context.WithTimeout(t.ctx, timeout)
+	defer cancel()
+	return chromedp.Do(ctx, actions...)
+}
+
+func (t *Tab) withTab(fn func() error) error {
+	s := t.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || t.ctx.Err() != nil {
+		return ErrClosed
+	}
+	if _, ok := s.tabs[t]; !ok {
+		return ErrClosed
+	}
+	return fn()
+}
+
+func (t *Tab) Navigate(url string) error {
+	if url != FixtureURL && url != "about:blank" {
+		return errors.New("fixture-only engine: address not allowed")
+	}
+	return t.withTab(func() error { return t.run(chromedp.Navigate(url)) })
+}
+
+func (t *Tab) Click(selector string) error {
+	return t.withTab(func() error { return t.run(chromedp.Click(chromedp.CSS(selector))) })
+}
+
+func (t *Tab) Type(selector, text string) error {
+	return t.withTab(func() error { return t.run(chromedp.SendKeys(chromedp.CSS(selector), text)) })
+}
+
+func (t *Tab) Snapshot() (Snapshot, error) {
+	var out Snapshot
+	err := t.withTab(func() error {
+		return t.run(chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+			ax, err := cdp.Call(ctx, client, accessibility.GetFullAXTree, accessibility.GetFullAXTreeParams{})
+			if err != nil {
+				return err
+			}
+			out.AX = ax.Nodes
+			img, err := cdp.Call(ctx, client, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatJpeg})
+			if err != nil {
+				return err
+			}
+			out.JPEG = img.Data
+			out.URL, err = chromedp.Location()(ctx, client)
+			if err != nil {
+				return err
+			}
+			out.Title, err = chromedp.Title()(ctx, client)
+			return err
+		}))
+	})
+	return out, err
+}
+
+func (t *Tab) Close() {
+	s := t.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.tabs[t]; ok {
+		t.cancel()
+		delete(s.tabs, t)
+	}
+}
+
+// Close disposes the complete browser context, including unexpected popups.
+// A failed disposal stays accounted for until retry or engine shutdown.
+func (s *Session) Close() error {
+	e := s.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return s.closeLocked()
+}
+
+func (s *Session) closeLocked() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.engine.sessions[s]; !ok {
+		return nil
+	}
+	s.closed = true
+	for t := range s.tabs {
+		t.cancel()
+		delete(s.tabs, t)
+	}
+	ctx, cancel := context.WithTimeout(s.engine.root, timeout)
+	defer cancel()
+	browser := chromedp.FromContext(s.engine.root).Browser
+	_, err := cdp.Call(ctx, browser, target.DisposeBrowserContext, target.DisposeBrowserContextParams{BrowserContextID: s.id})
+	if err == nil {
+		delete(s.engine.sessions, s)
+	}
+	return err
+}
+
+func (e *Engine) Close() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	for s := range e.sessions {
+		s.mu.Lock()
+		s.closed = true
+		for t := range s.tabs {
+			t.cancel()
+			delete(s.tabs, t)
+		}
+		s.mu.Unlock()
+	}
+	e.stop()
+	clear(e.sessions)
+}
