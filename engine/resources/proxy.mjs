@@ -1,4 +1,5 @@
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash} from 'node:crypto';
+import {capability,capabilityPattern} from '../pool-worker.mjs';
 import {pipeline} from 'node:stream/promises';
 import {Transform} from 'node:stream';
 import {createGunzip,createInflate,createBrotliDecompress} from 'node:zlib';
@@ -60,7 +61,7 @@ export function createResourceProxy({origin,cache}){
  const sessions=new Map();let publicDispatcher;
  const register=session=>{
   if(session.resourceToken&&sessions.get(session.resourceToken)?.session===session)return session.resourceToken;
-  const token=randomBytes(24).toString('base64url');
+  const token=capability(24);
   session.resourceToken=token;sessions.set(token,{session,requests:new Set()});return token;
  };
  const release=session=>{
@@ -97,7 +98,7 @@ export function createResourceProxy({origin,cache}){
  async function serve(req,res,path){
   const reject=status=>{if(!res.headersSent)res.writeHead(status,{...baseHeaders,'Cache-Control':'no-store'});res.end()};
   if(!['GET','HEAD'].includes(req.method)){res.writeHead(405,{...baseHeaders,Allow:'GET, HEAD'}).end();return}
-  const match=/^\/p\/([A-Za-z0-9_-]{32})\/([A-Za-z0-9_-]{1,32768})$/.exec(path);
+  const match=new RegExp('^/p/('+capabilityPattern(32)+')/([A-Za-z0-9_-]{1,32768})$').exec(path);
   const entry=match&&sessions.get(match[1]);
   if(!entry||entry.session.closing)return reject(404);
   let url;try{url=webURL(Buffer.from(match[2],'base64url').toString('utf8'));url.hash=''}catch{return reject(400)}

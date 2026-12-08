@@ -1,4 +1,5 @@
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash} from 'node:crypto';
+import {capability} from '../pool-worker.mjs';
 
 const safeMimes=new Set(['text/css','image/png','image/jpeg','image/webp','image/avif','image/gif','image/x-icon','image/vnd.microsoft.icon','font/woff','font/woff2','font/ttf','font/otf','application/font-woff','application/x-font-woff','application/x-font-ttf','application/vnd.ms-fontobject']);
 export function allowedMime(mime){return safeMimes.has(String(mime).split(';')[0].trim().toLowerCase())}
@@ -18,7 +19,7 @@ export class ResourceCache{
   const s=this.scopes.get(scope);let e=s?.get(url);if(e||!create)return e;
   const g=this.group(scope);
   if(this.entries.size>=this.maxEntries||g.entries>=this.maxScopeEntries){this.rejected++;return}
-  const id=randomBytes(24).toString('base64url');
+  const id=capability(24);
   e={id,scope,url,finalUrl:url,mime:null,hash:null};this.scope(scope).set(url,e);this.entries.set(id,e);g.entries++;return e;
  }
  reference(scope,url){const e=this.entry(scope,url);return e?this.origin+'/r/'+e.id:'about:blank'}

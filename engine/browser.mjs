@@ -1,4 +1,7 @@
 import {pixelGeometry} from './pixel-geometry.mjs';
+import {capability} from './pool-worker.mjs';
+import {browserCapacity} from './admission.mjs';
+import {createIdleBrowser,duration,idleReturnEligible,storageCanReturn,pageCanReturn,withDeadline,rememberOrigin} from './session-lifecycle.mjs';
 import {appendHistory,readEvent,resetHistory,HISTORY_LIMIT} from './mirror-history.mjs';
 import {mirrorIdentity,sameMirror} from './mirror-dedup.mjs';
 import {randomBytes} from 'node:crypto';
@@ -30,7 +33,7 @@ const idleTimeout = 30 * 60 * 1000;
 const lifetime = 3 * 60 * 60 * 1000;
 const sessions = new Map(), profileLocks=new Map();
 const MAX_TABS=8;
-let browserPromise;
+const browserIdleMs=duration(process.env.DOM_MIRROR_CHROME_IDLE_MS,30_000);
 
 function siteRegistry() {
   const filename = process.env.DOM_MIRROR_SITES || new URL('sites.json', here);
@@ -73,9 +76,8 @@ export function desktopIdentity(version,platform=process.platform){
   return {userAgent,metadata:{brands,fullVersionList:brands.map(b=>({...b,version:b.brand==='Not_A Brand'?'24.0.0.0':String(version)})),platform:platformName,platformVersion:'',architecture:'x86',model:'',mobile:false}};
 }
 
-function getBrowser() {
-  if (!browserPromise) {
-    browserPromise = chromium.launch({
+const browserLifecycle=createIdleBrowser({
+  launch:()=>chromium.launch({
       executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
       chromiumSandbox: true,
       headless: true,
@@ -84,17 +86,12 @@ function getBrowser() {
       proxy: {server: 'http://127.0.0.1:9', bypass: '<-loopback>'},
       // AutomationControlled sets navigator.webdriver=true, an instant bot signal.
       args: ['--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-blink-features=AutomationControlled'],
-    }).then(browser => {
-      browser.on('disconnected', () => {
-        browserPromise = undefined;
-        for(const session of sessions.values()){releaseResourceSession(session);resourceCache.releaseSession(session.id);}
-        sessions.clear();
-      });
-      return browser;
-    }).catch(error => {browserPromise = undefined; throw error;});
-  }
-  return browserPromise;
-}
+    }),
+  hasSessions:()=>sessions.size>0,idleMs:browserIdleMs,
+  onDisconnect:()=>{for(const session of sessions.values()){releaseResourceSession(session);resourceCache.releaseSession(session.id);}sessions.clear();},
+  onError:()=>console.warn('Idle Chromium shutdown failed')
+});
+function getBrowser(){return browserLifecycle.get();}
 
 async function fetchRoute(route, site) {
   const req = route.request();
@@ -234,15 +231,15 @@ function closeSession(session){
         catch{console.warn('Browser profile final checkpoint failed');}
       }
       await session.context?.close().catch(()=>{});
-    }finally{for(const tab of session.tabs.values())tab.resourceCapture?.close();resourceCache.releaseSession(session.id);if(sessions.get(session.id)===session)sessions.delete(session.id);}
+    }finally{for(const tab of session.tabs.values())tab.resourceCapture?.close();resourceCache.releaseSession(session.id);if(sessions.get(session.id)===session)sessions.delete(session.id);browserLifecycle.schedule();}
   })();
   return session.closePromise;
 }
 const reap=setInterval(()=>{
   const now=Date.now();
   for(const session of sessions.values()){
-    if(session.closing)continue;
-    if(now-session.used>idleTimeout||(!session.profile&&now-session.created>lifetime))void serial(session,()=>closeSession(session));
+    if(session.closing||session.returning||session.busy)continue;
+    if(!session.clientHandoff&&((!session.viewerCount&&now-session.used>idleTimeout)||(!session.profile&&now-session.created>lifetime)))void serial(session,()=>closeSession(session));
     else if(session.profile&&!session.closing)checkpoint(session).catch(()=>console.warn('Browser profile checkpoint failed'));
   }
 },15000);
@@ -257,6 +254,7 @@ function registerTab(session,page){
   if(session.closing||session.tabs.size>=MAX_TABS){void page.close().catch(()=>{});return null;}
   const tab={id:randomBytes(12).toString('base64url'),page,title:'',cdp:null};
   session.tabs.set(tab.id,tab);
+  if(session.openSockets)page.on('websocket',ws=>{session.openSockets.add(ws);ws.once('close',()=>session.openSockets.delete(ws));});
   captureTab(session,tab,wake);
   if(frameDomEnabled)tab.frameMirror=new FrameMirror({page,
     active:()=>session.activeTab===tab&&!session.closing&&!session.oversize,
@@ -267,6 +265,7 @@ function registerTab(session,page){
   page.on('frameattached',()=>{if(session.activeTab===tab){session.axEpoch++;wake(session);}});
   page.on('framedetached',frame=>{tab.frameMirror?.remove(frame);disposeFrameTarget(tab,frame);if(session.activeTab===tab){session.axEpoch++;wake(session);}});
   page.on('framenavigated',frame=>{
+    if(session.clientHandoff)rememberOrigin(session,frame.url());
     if(frame!==page.mainFrame()){
       tab.frameMirror?.remove(frame);disposeFrameTarget(tab,frame);
       if(session.activeTab===tab){session.axEpoch++;wake(session);}
@@ -381,10 +380,10 @@ async function openProfile(owner,args,handoff=null){
       return summarize(existing);
     });
   }
-  if(sessions.size>=16||[...sessions.values()].filter(s=>s.owner===owner).length>=5)throw Error('Browser session limit reached. Close an unused session.');
+  if(!browserCapacity(sessions,owner).availableSlots)throw Error('Browser session capacity reached. Close an unused session or remain in local mode.');
   const saved=profile?loadProfile(owner,profile,name):null;
   const session={
-    id:randomBytes(24).toString('base64url'),owner,name,site,profile,profileKey:key,
+    id:capability(24),owner,name,site,profile,profileKey:key,opening:true,
     created:Date.now(),used:Date.now(),generation:0,axEpoch:0,sequence:0,events:[],bytes:0,
     queue:Promise.resolve(),waiters:new Set(),tabs:new Map(),activeTab:null,oversize:true
   };
@@ -400,7 +399,7 @@ async function openProfile(owner,args,handoff=null){
     session.context=context;registerResourceSession(session);
     if(handoff){
       session.clientHandoff=true;
-      session.pendingWrites=new Set();
+      session.pendingWrites=new Set();session.openSockets=new Set();
       context.on('request',request=>{if(!['GET','HEAD','OPTIONS'].includes(request.method()))session.pendingWrites.add(request)});
       for(const event of ['requestfinished','requestfailed'])context.on(event,request=>session.pendingWrites.delete(request));
     }
@@ -437,7 +436,7 @@ async function openProfile(owner,args,handoff=null){
       return {session_id:session.id,url:first.page.url(),generation:session.generation,...tabInfo(session)};
     }
     return summarize(session);
-  }catch(error){session.profile=undefined;await closeSession(session);throw error;}
+  }catch(error){session.profile=undefined;await closeSession(session);throw error;}finally{session.opening=false;}
 }
 // Internal adapter entrypoint: fresh ephemeral context, no profile on disk.
 export async function openHandoff(owner,args,storageState,mode='dom',environment){
@@ -446,8 +445,10 @@ export async function openHandoff(owner,args,storageState,mode='dom',environment
 }
 // Serialize the inverse handoff behind already submitted browser actions.
 // Never issue the client capability until the server context has closed.
-export async function returnHandoff(owner,id,prepare){
-  const session=owned(owner,id);
+export async function returnHandoff(owner,id,prepare,{idleMs=0}={}){
+  const session=owned(owner,id,undefined,!idleMs);
+  if(idleMs&&!idleReturnEligible(session,idleMs))throw Error('Browser session is not idle');
+  const activity=session.activityVersion||0;
   if(!session.clientHandoff||session.profile)throw Error('Not a client-first session');
   if(session.returning)throw Error('Browser transfer is already in progress');
   session.returning=true;
@@ -459,7 +460,9 @@ export async function returnHandoff(owner,id,prepare){
       while(session.pendingWrites.size&&Date.now()<until)await new Promise(r=>setTimeout(r,100));
       if(session.pendingWrites.size)throw Error('Сайт ещё завершает отправку данных. Повтори переключение.');
       const url=session.page.url();
-      const state=await session.context.storageState();
+      if(idleMs&&!await pageCanReturn(session.page,session.context))throw Error('Page state is not safe to reload');
+      const state=await (idleMs?withDeadline(session.context.storageState(),5000):session.context.storageState());
+      if(idleMs&&(!storageCanReturn(url,state)||session.viewerCount||session.busy>1||session.multipleOrigins||session.openSockets?.size||(session.activityVersion||0)!==activity))throw Error('Browser state changed or cannot be preserved');
       if(session.page.url()!==url||session.tabs.size!==1||session.pendingWrites.size)throw Error('Страница изменилась при передаче. Повтори переключение.');
       // Validate the bounded state before relinquishing ownership.
       const payload=prepare(url,state);
@@ -484,15 +487,16 @@ export async function open(owner,args){
   try{return await work;}finally{if(profileLocks.get(key)===work)profileLocks.delete(key);}
 }
 
-function owned(owner,id,siteName) {
+function owned(owner,id,siteName,touch=true) {
   const session=sessions.get(id);
   if (!session || session.closing || session.owner!==owner || (siteName && session.name!==siteName) || !session.context) throw Error('Unknown or expired browser session');
-  session.used=Date.now();
+  if(touch){session.used=Date.now();session.activityVersion=(session.activityVersion||0)+1;}
   return session;
 }
 
 function serial(session,fn) {
-  const task=session.queue.then(fn);
+  session.busy=(session.busy||0)+1;
+  const task=session.queue.then(fn).finally(()=>{session.busy--;});
   session.queue=task.catch(()=>{});
   return task;
 }
@@ -639,11 +643,15 @@ function waitForMirror(session,revision,signal,ms){
     if(signal.aborted||session.revision!==revision||session.closing)finish();
   });
 }
+export function capacity(owner){return browserCapacity(sessions,owner);}
 export function validateSession(owner,id){owned(owner,id);}
+export function idleHandoff(owner,id,idleMs){const s=sessions.get(id);return Boolean(s&&s.owner===owner&&idleReturnEligible(s,idleMs));}
+export async function expireHandoff(owner,id){const s=sessions.get(id);if(s&&s.owner===owner&&s.clientHandoff&&!s.returning)await serial(s,()=>closeSession(s));}
 export async function observeMirror(owner,id,after,signal,send){
   const session=owned(owner,id);
+  session.viewerCount=(session.viewerCount||0)+1;
   let cursor=after,previous=null,lastWrite=Date.now();
-  while(!signal.aborted){
+  try{while(!signal.aborted){
     owned(owner,id);
     const revision=session.revision;
     const result=await snapshot(owner,{session_id:id,view:'dom',after:cursor,immediate:true});
@@ -654,7 +662,7 @@ export async function observeMirror(owner,id,after,signal,send){
     else if(Date.now()-lastWrite>=10000){await send('heartbeat','',{});lastWrite=Date.now();}
     if(frame.more)continue;
     await waitForMirror(session,revision,signal,session.hasPixels||session.forcePixels||session.oversize?180:10000);
-  }
+  }}finally{session.viewerCount--;session.used=Date.now();session.activityVersion=(session.activityVersion||0)+1;}
 }
 export async function act(owner,args,siteName) {
   const session=owned(owner,args.session_id,siteName);
@@ -813,7 +821,7 @@ export async function act(owner,args,siteName) {
 export async function shutdown() {
   clearInterval(reap);
   await Promise.all([...sessions.values()].map(closeSession));
-  if(browserPromise)await (await browserPromise).close();
+  await browserLifecycle.shutdown();
   await closeResourceProxy();
   await closePublicProxy();
 }

@@ -1,0 +1,322 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dombrowser
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dombrowser-origins
+  namespace: dombrowser
+data:
+  DOM_MIRROR_PUBLIC_URL: https://mcp-browser.example.com
+  DOM_MIRROR_RESOURCE_ORIGIN: https://assets-browser.example.com
+  CLIENT_FIRST_ORIGIN: https://browser.example.com
+  CLIENT_FIRST_MIRROR_ORIGIN: https://mirror-browser.example.com
+  DOM_POOL_MCP_ORIGIN: https://mcp-browser.example.com
+  DOM_POOL_RESOURCE_ORIGIN: https://assets-browser.example.com
+  DOM_POOL_CLIENT_ORIGIN: https://browser.example.com
+  DOM_POOL_MIRROR_ORIGIN: https://mirror-browser.example.com
+  DOM_MIRROR_RESOURCE_PROXY_V2: "1"
+  DOM_MIRROR_FRAME_DOM: "1"
+  DOM_MIRROR_NATIVE_MEDIA: "1"
+  CLIENT_FIRST_HANDOFF: "1"
+  DOM_MIRROR_MAX_SESSIONS: "16"
+  DOM_MIRROR_MAX_SESSIONS_PER_OWNER: "16"
+  DOM_MIRROR_MAX_STREAMS: "16"
+  CLIENT_FIRST_MAX_SESSIONS: "16"
+  DOM_MIRROR_CONTEXT_MIB: "256"
+  DOM_MIRROR_HOST_RESERVE_MIB: "2048"
+  DOM_MIRROR_CGROUP_RESERVE_MIB: "512"
+  DOM_MIRROR_PROFILE_DIR: /home/node/profiles
+  DOM_POOL_SECRET_FILE: /run/dombrowser-secrets/pool
+  DOM_MIRROR_SECRET_FILE: /run/dombrowser-secrets/mcp
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dombrowser-mcp
+  namespace: dombrowser
+spec:
+  selector:
+    matchLabels:
+      app: dombrowser-mcp
+  template:
+    metadata:
+      labels:
+        app: dombrowser-mcp
+        dombrowser-role: worker
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        dombrowser-worker: "true"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: dombrowser:pool
+          imagePullPolicy: IfNotPresent
+          args: ["node", "engine/server.mjs"]
+          envFrom:
+            - configMapRef:
+                name: dombrowser-origins
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: DOM_MIRROR_ROUTE_ID
+              value: "$(POD_UID)-m"
+            - name: DOM_MIRROR_BIND
+              value: "0.0.0.0"
+            - name: PORT
+              value: "37863"
+          ports:
+            - name: http
+              containerPort: 37863
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/dombrowser-secrets
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: credentials
+          secret:
+            secretName: dombrowser-credentials
+            defaultMode: 0440
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dombrowser-mcp
+  namespace: dombrowser
+spec:
+  clusterIP: None
+  selector:
+    app: dombrowser-mcp
+  ports:
+    - name: http
+      port: 37863
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dombrowser-client
+  namespace: dombrowser
+spec:
+  selector:
+    matchLabels:
+      app: dombrowser-client
+  template:
+    metadata:
+      labels:
+        app: dombrowser-client
+        dombrowser-role: worker
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        dombrowser-worker: "true"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: dombrowser:pool
+          imagePullPolicy: IfNotPresent
+          args: ["node", "adapters/scramjet/viewer-server.mjs"]
+          envFrom:
+            - configMapRef:
+                name: dombrowser-origins
+          env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: DOM_MIRROR_ROUTE_ID
+              value: "$(POD_UID)-c"
+            - name: DOM_MIRROR_BIND
+              value: "0.0.0.0"
+            - name: PORT
+              value: "37865"
+            - name: CLIENT_FIRST_SOCKET
+              value: /tmp/dombrowser-client/control.sock
+          ports:
+            - name: http
+              containerPort: 37865
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/dombrowser-secrets
+              readOnly: true
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: credentials
+          secret:
+            secretName: dombrowser-credentials
+            defaultMode: 0440
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dombrowser-client
+  namespace: dombrowser
+spec:
+  clusterIP: None
+  selector:
+    app: dombrowser-client
+  ports:
+    - name: http
+      port: 37865
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dombrowser-gateway
+  namespace: dombrowser
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dombrowser-gateway
+  template:
+    metadata:
+      labels:
+        app: dombrowser-gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: dombrowser:pool
+          imagePullPolicy: IfNotPresent
+          args: ["node", "pool/gateway.mjs"]
+          envFrom:
+            - configMapRef:
+                name: dombrowser-origins
+          env:
+            - name: DOM_POOL_BIND
+              value: "0.0.0.0"
+            - name: PORT
+              value: "37866"
+            - name: DOM_POOL_MCP_DNS
+              value: dombrowser-mcp.dombrowser.svc.cluster.local
+            - name: DOM_POOL_CLIENT_DNS
+              value: dombrowser-client.dombrowser.svc.cluster.local
+            - name: DOM_POOL_SOCKET
+              value: /tmp/dombrowser-pool/control.sock
+          ports:
+            - name: http
+              containerPort: 37866
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 4
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/dombrowser-secrets
+              readOnly: true
+      volumes:
+        - name: credentials
+          secret:
+            secretName: dombrowser-credentials
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dombrowser-gateway
+  namespace: dombrowser
+spec:
+  selector:
+    app: dombrowser-gateway
+  ports:
+    - name: http
+      port: 37866
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workers-only-from-gateway
+  namespace: dombrowser
+spec:
+  podSelector:
+    matchLabels:
+      dombrowser-role: worker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: dombrowser-gateway
+      ports:
+        - protocol: TCP
+          port: 37863
+        - protocol: TCP
+          port: 37865
