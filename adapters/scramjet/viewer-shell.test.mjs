@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import * as bundle from '../../engine/viewer-bundle.mjs';
+
+test('client-first uses the canonical DOMBrowser floating shell, not a second UI',()=>{
+ const template=readFileSync(new URL('../../engine/widget.html',import.meta.url),'utf8');
+ const style=readFileSync(new URL('../../engine/viewer-style.css',import.meta.url),'utf8');
+ assert.equal(typeof bundle.buildClientViewer,'function','the client adapter must consume the shared shell');
+ const html=bundle.buildClientViewer();
+ for(const id of ['surface','tabbar','tabs','tab-new','tab-close','nav','address','back','forward','reload','display','state','error']){
+  const element=new RegExp('id="'+id+'"');
+  assert.match(template,element);
+  assert.match(html,element);
+ }
+ assert.ok(html.includes(style),'use exact canonical stylesheet');
+ assert.match(html,/data-client-first/);
+ assert.match(html,/src="\/viewer\.js"/);
+ assert.doesNotMatch(html,/\/\* (?:RRWEB_BUNDLE|DOM_INPUT_SYNC|DOM_MIRROR_VIEW|DOM_LIVE_HOST) \*\//);
+ assert.doesNotMatch(html,/<header>/);
+ assert.doesNotMatch(html,/src="\/viewer\.css"/);
+ // No change in the DOM/Screen or Airlock bundle path.
+ assert.doesNotMatch(bundle.buildViewer(),/src="\/viewer\.js"/);
+});

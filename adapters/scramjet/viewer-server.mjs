@@ -8,8 +8,9 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engine/public-proxy.mjs';
 import {createLiveView} from '../../engine/live-view.mjs';
+import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {serveResource} from '../../engine/resources/runtime.mjs';
-import {open,shutdown} from '../../engine/browser.mjs';
+import {open,act,shutdown} from '../../engine/browser.mjs';
 import {saveProfile} from '../../engine/profile-store.mjs';
 import {toStorageState} from './handoff.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
@@ -25,9 +26,7 @@ const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBa
 const sessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
- ['/',['viewer.html','text/html; charset=utf-8']],
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
- ['/viewer.css',['viewer.css','text/css; charset=utf-8']],
  ['/sw.js',['sw.js','text/javascript; charset=utf-8']],
  ['/scramjet/scramjet.js',['node_modules/@mercuryworkshop/scramjet/dist/scramjet.js','text/javascript']],
  ['/scramjet/scramjet.wasm',['node_modules/@mercuryworkshop/scramjet/dist/scramjet.wasm','application/wasm']],
@@ -99,6 +98,7 @@ async function handoff(req,res,s){
  try{
   const state=await body(req);
   const url=webURL(state.url);await resolvePublic(url.hostname);
+  const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
   const profile='client-'+randomBytes(12).toString('hex');
   const storageState=toStorageState(state,url.origin);
   saveProfile(owner,profile,'public',{storageState,tabs:[url.href],active:0});
@@ -107,6 +107,7 @@ async function handoff(req,res,s){
    try{opened=await open(owner,{url:url.href,profile});break}
    catch(e){if(attempt||!/Timeout.*exceeded/i.test(e.message))throw e}
   }
+  if(mode==='pixels')await act(owner,{session_id:opened.session_id,action:'display',value:'pixels'});
   s.phase='transferred';s.viewerURL=live.link(opened.session_id);
   return json(res,200,{viewer_url:s.viewerURL});
  }catch(e){s.phase='failed';if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff failed:',String(e.message).slice(0,200));return json(res,502,{error:'Server browser handoff failed'})}
@@ -121,6 +122,10 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    return json(res,404,{error:'Unknown mirror route'});
   }
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
+  if(req.method==='GET'&&path==='/'){
+   res.writeHead(200,{...staticHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN'});
+   return res.end(buildClientViewer());
+  }
   if(req.method==='GET'&&assets.has(path)){
    const [file,mime]=assets.get(path);
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
