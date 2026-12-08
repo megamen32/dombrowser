@@ -12,6 +12,7 @@
     "playwright-core": "1.65.1"
   },
   "scripts": {
-    "test": "node --test experiment.test.mjs"
+    "test": "node --test experiment.test.mjs",
+    "start": "node viewer-server.mjs"
   }
 }

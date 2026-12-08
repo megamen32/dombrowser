@@ -35,3 +35,23 @@ and session boundaries when designing that next integration.
 
 Scramjet and its controller are upstream AGPL-3.0-only dependencies.
 Keep the experiment isolated; do not bundle it into the core engine.
+
+## Experimental deployed viewer
+
+The separate client-first service uses Scramjet in the user's browser,
+the existing engine public network policy, and a private Unix socket for
+minting session links. It accepts actual HTTP(S) URLs, with bounded
+ArrayBuffer transfers in Scramjet 2.1; WebSocket is not implemented.
+No production MCP credentials are exposed and the existing DOMBrowser
+service is unchanged. The link lives for 12 hours or until service restart.
+The client and passive mirror use distinct origins. Handoff remains
+disabled until the mirror certificate and live handoff acceptance pass.
+
+To issue a link on the server:
+    curl --unix-socket /run/dombrowser-client-first/control.sock \
+      -H 'Content-Type: application/json' -d '{"url":"https://example.com/"}' \
+      http://localhost/new
+
+Live public test: run `node --test viewer-live.test.mjs` with the engine
+network environment. Set CLIENT_FIRST_SKIP_HANDOFF=1 to test client mode
+alone. The original loopback fixture remains the deterministic handoff test.
