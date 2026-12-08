@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {chromium} from 'playwright-core';
+
+async function listen(handler){
+ const s=http.createServer(handler);s.listen(0,'127.0.0.1');await once(s,'listening');
+ return {server:s,url:'http://127.0.0.1:'+s.address().port,close:async()=>{s.closeAllConnections();await new Promise(r=>s.close(r))}};
+}
+function mint(socketPath,url){return new Promise((resolve,reject)=>{
+ const data=JSON.stringify({url});
+ const q=http.request({socketPath,path:'/new',method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(data)}},res=>{
+  let text='';res.on('data',d=>text+=d);res.on('end',()=>{if(res.statusCode!==200)return reject(Error('Mint HTTP '+res.statusCode));resolve(JSON.parse(text).url)});
+ });q.on('error',reject);q.end(data);
+})}
+const names=['browser_click','browser_key','browser_navigate','browser_scroll','browser_snapshot','browser_tabs','browser_type'];
+async function tools(page){
+ await page.waitForFunction(async()=>document.modelContext&&((await document.modelContext.getTools()).length>=7),{},{timeout:15000});
+ return page.evaluate(async()=> (await document.modelContext.getTools()).map(t=>t.name).sort());
+}
+async function invoke(page,name,args={}){
+ return page.evaluate(async({name,args})=>{
+  const c=document.modelContext;
+  const t=(await c.getTools()).find(t=>t.name===name);
+  if(!t)throw Error('Missing registered native WebMCP tool '+name);
+  // Chrome 152 accepts the JSON-string form; later builds accept objects.
+  const result=await c.executeTool(t,JSON.stringify(args));
+  return typeof result==='string'?JSON.parse(result):result;
+ },{name,args});
+}
+test('native Chrome WebMCP tools drive Scramjet and the same session after handoff',{timeout:110000},async()=>{
+ let upstream,browser,child,dir;
+ const diagnostics=[];
+ try{
+  upstream=await listen((q,s)=>{
+   s.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
+   s.end('<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector(\'#state\').textContent=\'Clicked\'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><script>document.querySelector("#input").addEventListener("input",e=>document.querySelector("#typed").textContent=e.target.value)</script>');
+  });
+  dir=await mkdtemp(join(tmpdir(),'dombrowser-webmcp-'));
+  const portProbe=await listen((q,s)=>s.end());const port=Number(new URL(portProbe.url).port);await portProbe.close();
+  const origin='http://127.0.0.1:'+port,mirror='http://localhost:'+port,socket=join(dir,'control.sock');
+  child=spawn(process.execPath,['viewer-server.mjs'],{env:{...process.env,PORT:String(port),CLIENT_FIRST_ORIGIN:origin,CLIENT_FIRST_MIRROR_ORIGIN:mirror,CLIENT_FIRST_SOCKET:socket,CLIENT_FIRST_HANDOFF:'1',DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_ALLOW_ADDRESSES:'127.0.0.1/32',DOM_MIRROR_RESOURCE_ORIGIN:mirror,DOM_MIRROR_RESOURCE_PROXY_V2:'1',DOM_MIRROR_FRAME_DOM:'1'},stdio:['ignore','pipe','pipe']});
+  child.stdout.on('data',d=>diagnostics.push(String(d).slice(0,200)));child.stderr.on('data',d=>diagnostics.push(String(d).slice(0,200)));
+  for(let i=0;i<100;i++){try{if((await fetch(origin)).ok)break}catch{}await delay(100)}
+  const url=await mint(socket,upstream.url+'/');
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
+  const page=await browser.newPage({viewport:{width:1100,height:760}});
+  page.on('pageerror',e=>diagnostics.push(e.message.slice(0,200)));
+  page.on('console',m=>{if(['warning','error'].includes(m.type()))diagnostics.push(m.text().slice(0,200))});
+  await page.goto(url);
+  await page.frameLocator('#page').locator('#toggle').waitFor({timeout:20000});
+  assert.deepEqual(await tools(page),names);
+  // The upstream document is not a tool consumer of our browser chrome.
+  assert.equal(await page.locator('#page').getAttribute('allow'),"tools 'none'");
+  const tabs=await invoke(page,'browser_tabs');
+  assert.equal(tabs.length,1);
+  const tabId=tabs[0].tabId;
+  const snapshot=await invoke(page,'browser_snapshot',{tabId});
+  assert.ok(snapshot.nodes.some(n=>n.selector==='#toggle'));
+  const click=await invoke(page,'browser_click',{tabId,selector:'#toggle'});assert.equal(click.ok,true,JSON.stringify(click));
+  await page.frameLocator('#page').locator('#state').filter({hasText:'Clicked'}).waitFor({timeout:8000});
+  const typed=await invoke(page,'browser_type',{tabId,selector:'#input',text:'local text',clear:true});assert.equal(typed.ok,true,JSON.stringify(typed));
+  await page.frameLocator('#page').locator('#typed').filter({hasText:'local text'}).waitFor({timeout:8000});
+  console.log('PASS native WebMCP: seven tools, Scramjet snapshot, click, type');
+  await page.locator('#mode-dom').click();
+  await page.waitForURL(u=>u.origin===mirror,{timeout:35000});
+  await page.locator('#mode-dom[aria-pressed=true][aria-busy=false]').waitFor({timeout:20000});
+  assert.deepEqual(await tools(page),names);
+  const remote=await invoke(page,'browser_tabs'),id=remote.find(t=>t.active).tabId;
+  const snap=await invoke(page,'browser_snapshot',{tabId:id});
+  assert.ok(snap.nodes.some(n=>n.selector==='#toggle'),JSON.stringify(snap).slice(0,600));
+  const r=await invoke(page,'browser_click',{tabId:id,selector:'#toggle'});assert.equal(r.ok,true,JSON.stringify(r));
+  await page.frameLocator('#surface iframe').locator('#state').filter({hasText:'Clicked'}).waitFor({timeout:10000});
+  const t=await invoke(page,'browser_type',{tabId:id,selector:'#input',text:'server text',clear:true});assert.equal(t.ok,true,JSON.stringify(t));
+  await page.frameLocator('#surface iframe').locator('#typed').filter({hasText:'server text'}).waitFor({timeout:10000});
+  console.log('PASS native WebMCP: server DOM click and type through original browser');
+ }catch(e){console.log(JSON.stringify({diagnostics:diagnostics.slice(-10)}));throw e}
+ finally{
+  await browser?.close();
+  if(child&&child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(5000)])}
+  await upstream?.close();if(dir)await rm(dir,{recursive:true,force:true});
+ }
+});
