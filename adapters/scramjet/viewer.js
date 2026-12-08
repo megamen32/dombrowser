@@ -196,7 +196,8 @@ async function transfer(mode){
  let state;
  try{
   const url=currentURL(),cookies=JSON.parse(controller.cookieJar.dump()),storage=Object.entries(active.element.contentWindow.localStorage);
-  state={url:url.href,cookies,storage,mode,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
+  const environment={userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+  state={url:url.href,cookies,storage,mode,environment,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
  }catch(e){root.style.pointerEvents='';setPhase('client','Scramjet');say(e.message,true);return}
  transferMode=mode;setPhase('transferring',mode==='pixels'?'Переключаю в экран…':'Передаю в DOM…');
  // Remove the local executor before starting the server-side one.

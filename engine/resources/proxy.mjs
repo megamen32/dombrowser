@@ -83,6 +83,7 @@ export function createResourceProxy({origin,cache}){
    if(cookies.length)headers.cookie=cookies.map(c=>c.name+'='+c.value).join('; ');
    try{const ref=webURL(session.activeTab?.page.url());ref.hash='';headers.referer=ref.origin===url.origin?ref.href:ref.origin+'/';}catch{}
    for(const key of ['range','if-range','if-none-match','if-modified-since','accept-language'])if(req.headers[key]!==undefined)headers[key]=req.headers[key];
+   if(session.identity?.acceptLanguageHeader)headers['accept-language']=session.identity.acceptLanguageHeader;
    const response=await request(url,{method:req.method,headers,dispatcher,signal,headersTimeout:15000,bodyTimeout:15000});
    response.body.on('error',()=>{}); // Cancellation/redirect may destroy an unread stream.
    const location=header(response.headers,'location');

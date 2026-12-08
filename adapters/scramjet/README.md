@@ -111,3 +111,7 @@ invocation on a loopback fixture in both executors.
 ### Browser chrome preferences
 
 The shared floating controls fade to 8% opacity after ten seconds of UI inactivity. Hover, movement, focus and input wake them; open settings and mode transfers remain visible. The hide control collapses the chrome into a draggable bottom-right button. Tab visibility and automatic fading can be toggled independently in settings. Preferences and normalized button position are stored locally and carried during authenticated handoffs. Server navigation uses CDP history availability. Scramjet uses the Navigation API where available, otherwise a bounded journal of observed URLs; arbitrary site-managed history is not fully represented by that fallback.
+
+### Client environment
+
+A Scramjet-to-server handoff carries the actual client user-agent, language list and time zone. The server validates these preferences and applies them to the newly created browser context before navigation; the resource proxy uses the same session-specific language and UA. Existing MCP sessions without a client environment retain their defaults. This does not replicate the complete client browser fingerprint or migrate the client browser binary.
