@@ -39,6 +39,7 @@ type Engine struct {
 	webProxy       *publicProxy
 	rewriter       *resourceRewriter
 	rewriteSource  []byte
+	pixelGeometry  string
 	resourceOrigin string
 	assets         *resourceCache
 }

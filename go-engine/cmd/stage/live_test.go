@@ -36,12 +36,22 @@ func liveStage(t *testing.T) *httptest.Server {
 	bundle := read(bundlePath)
 	html := read(filepath.Join("..", "..", "..", "engine", "fixture.html"))
 	next := read(filepath.Join("..", "..", "..", "engine", "next.html"))
-	e, err := engine.New(context.Background(), chrome, html, 3, 3, engine.WithRecorder(bundle), engine.WithNextFixture(next))
+	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(next)}
+	canonicalAssets := os.Getenv("CANONICAL_ASSETS")
+	if canonicalAssets != "" {
+		opts = append(opts, engine.WithPixelGeometry(read(filepath.Join(canonicalAssets, "pixel-geometry.js"))))
+	}
+	e, err := engine.New(context.Background(), chrome, html, 3, 3, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close)
 	st := &stage{engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, 8)}
+	if canonicalAssets != "" {
+		st.appPage = read(filepath.Join(canonicalAssets, "widget.html"))
+		st.viewPage = read(filepath.Join(canonicalAssets, "viewer.html"))
+	}
+
 	st.mcpHandler, err = st.newMCP("fixture-test-only-credential-00000000")
 	if err != nil {
 		t.Fatal(err)

@@ -111,12 +111,16 @@ type viewPort struct {
 	Height int64 `json:"height"`
 }
 type canonicalRegion struct {
-	X        int64  `json:"x"`
-	Y        int64  `json:"y"`
-	Width    int64  `json:"width"`
-	Height   int64  `json:"height"`
-	JPEG     string `json:"jpeg,omitempty"`
-	JPEGSize int    `json:"jpeg_size,omitempty"`
+	X            int64   `json:"x"`
+	Y            int64   `json:"y"`
+	Width        int64   `json:"width"`
+	Height       int64   `json:"height"`
+	JPEG         string  `json:"jpeg,omitempty"`
+	JPEGSize     int     `json:"jpeg_size,omitempty"`
+	NodeID       int64   `json:"nodeId,omitempty"`
+	LayoutWidth  float64 `json:"layoutWidth,omitempty"`
+	LayoutHeight float64 `json:"layoutHeight,omitempty"`
+	jpeg         []byte
 }
 type canonicalPixels struct {
 	Regions  []canonicalRegion `json:"regions"`
@@ -140,7 +144,6 @@ type canonicalFrame struct {
 	ResourceOrigin  string            `json:"resourceOrigin,omitempty"`
 	Fallback        bool              `json:"fallback,omitempty"`
 	FallbackReason  string            `json:"fallback_reason,omitempty"`
-	jpeg            []byte
 }
 
 func (st *session) tabInfo() ([]viewTab, engine.TabInfo, error) {
@@ -235,6 +238,13 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 			f.Cursor = v.base + start + n
 			f.More = true
 		}
+		// Draw only the real graphical regions on top of the DOM mirror.
+		regions, err := t.PixelRegions()
+		if err == nil {
+			for _, r := range regions {
+				f.Pixels.Regions = append(f.Pixels.Regions, canonicalRegion{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height, NodeID: r.NodeID, LayoutWidth: r.LayoutWidth, LayoutHeight: r.LayoutHeight, jpeg: r.JPEG})
+			}
+		}
 		return f, nil
 	}
 	f.Fallback = true
@@ -250,8 +260,7 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 	if err != nil {
 		return f, err
 	}
-	f.jpeg = jpeg
-	f.Pixels.Regions = []canonicalRegion{{Width: port.Width, Height: port.Height}}
+	f.Pixels.Regions = []canonicalRegion{{Width: port.Width, Height: port.Height, jpeg: jpeg}}
 	return f, nil
 }
 func packEvents(f *canonicalFrame) error {
@@ -282,8 +291,13 @@ func packEvents(f *canonicalFrame) error {
 	return nil
 }
 func jsonFrame(f canonicalFrame) canonicalFrame {
-	if len(f.jpeg) > 0 {
-		f.Pixels.Regions[0].JPEG = base64.StdEncoding.EncodeToString(f.jpeg)
+	f.Pixels.Regions = append([]canonicalRegion(nil), f.Pixels.Regions...)
+	for i := range f.Pixels.Regions {
+		r := &f.Pixels.Regions[i]
+		r.JPEG = base64.StdEncoding.EncodeToString(r.jpeg)
+	}
+	if f.Pixels.Regions == nil {
+		f.Pixels.Regions = []canonicalRegion{}
 	}
 	return f
 }
@@ -292,9 +306,19 @@ func viewWire(f canonicalFrame) (int, []byte, error) {
 		return 0, nil, err
 	}
 	typ := websocket.TextMessage
-	if len(f.jpeg) > 0 {
+	total := 0
+	f.Pixels.Regions = append([]canonicalRegion(nil), f.Pixels.Regions...)
+	for i := range f.Pixels.Regions {
+		r := &f.Pixels.Regions[i]
+		r.JPEGSize = len(r.jpeg)
+		r.JPEG = ""
+		total += len(r.jpeg)
+	}
+	if f.Pixels.Regions == nil {
+		f.Pixels.Regions = []canonicalRegion{}
+	}
+	if total > 0 {
 		typ = websocket.BinaryMessage
-		f.Pixels.Regions[0].JPEGSize = len(f.jpeg)
 	}
 	b, err := json.Marshal(map[string]any{"event": "mirror", "id": f.SessionID + ":" + strconv.Itoa(f.Cursor), "value": f})
 	if err != nil {
@@ -303,12 +327,17 @@ func viewWire(f canonicalFrame) (int, []byte, error) {
 	if typ == websocket.TextMessage {
 		return typ, b, nil
 	}
-	out := make([]byte, 4+len(b)+len(f.jpeg))
+	out := make([]byte, 4+len(b)+total)
 	binary.BigEndian.PutUint32(out[:4], uint32(len(b)))
 	copy(out[4:], b)
-	copy(out[4+len(b):], f.jpeg)
+	offset := 4 + len(b)
+	for _, r := range f.Pixels.Regions {
+		copy(out[offset:], r.jpeg)
+		offset += len(r.jpeg)
+	}
 	return typ, out, nil
 }
+
 func (s *stage) origin(r *http.Request) string {
 	if u := s.engine.ResourceOrigin(); u != "" {
 		return u
@@ -609,7 +638,9 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 		identity, _ := json.Marshal(frame)
 		h := sha256.New()
 		_, _ = h.Write(identity)
-		_, _ = h.Write(frame.jpeg)
+		for _, r := range frame.Pixels.Regions {
+			_, _ = h.Write(r.jpeg)
+		}
 		var hash [32]byte
 		copy(hash[:], h.Sum(nil))
 		if after == nil || hash != previous {
@@ -624,7 +655,7 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 			continue
 		}
 		delay := 10 * time.Second
-		if frame.Fallback {
+		if frame.Fallback || len(frame.Pixels.Regions) > 0 {
 			delay = 200 * time.Millisecond
 		}
 		timer := time.NewTimer(delay)

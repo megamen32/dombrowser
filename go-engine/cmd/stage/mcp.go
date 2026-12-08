@@ -38,7 +38,10 @@ type toolArgs struct {
 	Offset    int      `json:"offset,omitempty"`
 	Limit     int      `json:"limit,omitempty"`
 	MaxChars  int      `json:"max_chars,omitempty"`
-	After     int      `json:"after,omitempty"`
+	After     *int     `json:"after,omitempty"`
+	EditID    string   `json:"edit_id,omitempty"`
+	Width     int64    `json:"width,omitempty"`
+	Height    int64    `json:"height,omitempty"`
 	X         *float64 `json:"x,omitempty"`
 	Y         *float64 `json:"y,omitempty"`
 	Text      string   `json:"text,omitempty"`
@@ -280,7 +283,20 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 		}
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		return observation(id, st, a)
+		r, err := observation(id, st, a)
+		if err != nil {
+			return nil, err
+		}
+		if len(s.viewPage) > 0 {
+			if v, ok := r.StructuredContent.(map[string]any); ok {
+				v["viewer_url"] = "/view#" + s.viewToken(id, "control")
+				v["watch_url"] = "/view#" + s.viewToken(id, "watch")
+			}
+		}
+		if len(s.appPage) > 0 {
+			r.Meta = mcp.Meta{"services": []map[string]string{{"id": "demo", "start": engine.FixtureURL}}}
+		}
+		return r, nil
 	}
 	if name == "browser_wait" {
 		return s.waitTool(ctx, a)
@@ -298,6 +314,22 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 		return nil, errors.New("no active tab")
 	}
 	if name == "browser_action" {
+		// Use the canonical viewer actions for the MCP App, not a second
+		// interpretation of rrweb IDs and input acknowledgements.
+		if a.Action != "close" && (domRef.MatchString(a.Target) || (a.UIAck && a.Target == "") || a.Action == "display" || a.Action == "resize" || a.Action == "scroll_to" || a.Action == "select" || a.Action == "move" || a.Action == "down" || a.Action == "up") {
+			v := viewArgs{SessionID: a.SessionID, Action: a.Action, Target: a.Target, TabID: a.TabID, ExpectedTab: a.ExpectedTab, Value: a.Value, Key: a.Key, URL: a.URL, EditID: a.EditID, DX: a.DX, DY: a.DY, Width: a.Width, Height: a.Height}
+			if a.X != nil {
+				v.X = *a.X
+			}
+			if a.Y != nil {
+				v.Y = *a.Y
+			}
+			reply, err := st.viewAction(a.SessionID, v)
+			if err != nil {
+				return nil, err
+			}
+			return result(reply, "ok"), nil
+		}
 		if a.UIAck {
 			a.Observe = "none"
 		}
@@ -366,11 +398,16 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	case "browser_snapshot":
 		switch a.View {
 		case "dom":
-			b, err := tab.Mirror(0, 0)
+			f, err := s.batch(a.SessionID, st, a.After, s.engine.ResourceOrigin())
 			if err != nil {
 				return nil, err
 			}
-			return result(b, "rrweb DOM snapshot"), nil
+			if err = packEvents(&f); err != nil {
+				return nil, err
+			}
+			r := result(map[string]any{"session_id": f.SessionID, "generation": f.Generation, "tabs": f.Tabs, "active_tab": f.ActiveTab}, "rrweb DOM snapshot")
+			r.Meta = mcp.Meta{"mirror": jsonFrame(f)}
+			return r, nil
 		case "visual":
 			v, err := observation(a.SessionID, st, a)
 			if err != nil {
@@ -574,7 +611,10 @@ func (s *stage) newMCP(secret string) (http.Handler, error) {
 		return nil, errors.New("dedicated MCP token must have at least 32 characters")
 	}
 	expected := sha256.Sum256([]byte("Bearer " + secret))
-	srv := mcp.NewServer(&mcp.Implementation{Name: "dombrowser-go-preview", Version: "0.2.0"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "dombrowser-go-preview", Version: "0.3.0"}, nil)
+	if len(s.appPage) > 0 {
+		s.addAppResource(srv)
+	}
 	// Use the official SDK for Streamable HTTP, initialize, schema validation
 	// and tool results. The Go preview advertises only implemented operations.
 	type spec struct {
@@ -584,7 +624,7 @@ func (s *stage) newMCP(secret string) (http.Handler, error) {
 	}
 	specs := []spec{
 		{"browser_open", "Open an isolated browser. Demo or guarded public HTTP(S), if enabled.", map[string]string{"service": "string", "url": "string"}, nil},
-		{"browser_snapshot", "Read compact AX refs, DOM events or JPEG.", map[string]string{"query": "string", "role": "string", "view": "string", "offset": "integer", "limit": "integer"}, []string{"session_id"}},
+		{"browser_snapshot", "Read compact AX refs, DOM events or JPEG.", map[string]string{"query": "string", "role": "string", "view": "string", "offset": "integer", "limit": "integer", "after": "integer"}, []string{"session_id"}},
 		{"browser_click", "Click AX ref/find or viewport x,y.", map[string]string{"ref": "string", "find": "string", "role": "string", "x": "number", "y": "number"}, []string{"session_id"}},
 		{"browser_type", "Type into focused field or AX ref/find.", map[string]string{"ref": "string", "find": "string", "role": "string", "text": "string", "clear": "boolean", "submit": "boolean"}, []string{"session_id", "text"}},
 		{"browser_key", "Press a supported native key.", map[string]string{"ref": "string", "find": "string", "role": "string", "key": "string", "repeat": "integer"}, []string{"session_id", "key"}},
@@ -594,7 +634,7 @@ func (s *stage) newMCP(secret string) (http.Handler, error) {
 		{"browser_screenshot", "JPEG viewport screenshot.", map[string]string{}, []string{"session_id"}},
 		{"browser_wait", "Wait for text, absence, or URL substring (max 20s).", map[string]string{"text": "string", "gone": "string", "url": "string", "timeout_ms": "integer"}, []string{"session_id"}},
 		{"browser_eval", "Evaluate a bounded JavaScript expression in the owned page.", map[string]string{"expression": "string", "max_chars": "integer"}, []string{"session_id", "expression"}},
-		{"browser_action", "Preview viewer input channel; supports click/fill/focus/press/navigate/close, wheel, key/type, history and tab actions.", map[string]string{"action": "string", "target": "string", "value": "string", "key": "string", "url": "string", "tab_id": "string", "expected_tab": "string", "ui_ack": "boolean", "x": "number", "y": "number", "dx": "number", "dy": "number"}, []string{"session_id", "action"}},
+		{"browser_action", "Preview viewer input channel; supports click/fill/focus/press/navigate/close, wheel, key/type, history and tab actions.", map[string]string{"action": "string", "target": "string", "value": "string", "key": "string", "url": "string", "tab_id": "string", "expected_tab": "string", "ui_ack": "boolean", "x": "number", "y": "number", "dx": "number", "dy": "number", "width": "integer", "height": "integer", "edit_id": "string"}, []string{"session_id", "action"}},
 		{"browser_tabs", "List/new/select/close tabs or close_session.", map[string]string{"action": "string", "tab_id": "string", "url": "string"}, []string{"session_id"}},
 	}
 	for _, sp := range specs {
@@ -614,7 +654,20 @@ func (s *stage) newMCP(secret string) (http.Handler, error) {
 		}
 		schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 		name := sp.name
-		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: sp.desc, InputSchema: schema}, func(ctx context.Context, _ *mcp.CallToolRequest, a toolArgs) (*mcp.CallToolResult, any, error) {
+		tool := &mcp.Tool{Name: name, Description: sp.desc, InputSchema: schema}
+		if len(s.appPage) > 0 {
+			switch name {
+			case "browser_open":
+				tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": appResourceURI, "visibility": []string{"app", "model"}}, "openai/outputTemplate": appResourceURI, "openai/widgetAccessible": true}
+			case "browser_snapshot":
+				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"app", "model"}}, "openai/widgetAccessible": true}
+			case "browser_action":
+				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}, "openai/widgetAccessible": true}
+			default:
+				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}
+			}
+		}
+		mcp.AddTool(srv, tool, func(ctx context.Context, _ *mcp.CallToolRequest, a toolArgs) (*mcp.CallToolResult, any, error) {
 			r, err := s.tool(ctx, name, a)
 			return r, nil, err
 		})

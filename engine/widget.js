@@ -280,6 +280,14 @@
   function validRegion(doc,r){
     const el=player?.getMirror().getNode(r.nodeId),view=doc.defaultView;
     if(!el?.isConnected||el.ownerDocument!==doc||!view||el.nodeType!==1)return false;
+    // In a sandbox without scripts, canvas may lose its intrinsic CSS
+    // size. Restore the live element's dimensions before the original
+    // geometry and occlusion checks; never relax those checks.
+    if(el.tagName==='CANVAS'&&[r.layoutWidth,r.layoutHeight].every(v=>Number.isFinite(v)&&v>0&&v<=16384)){
+      const style=view.getComputedStyle(el);
+      if(Math.abs(parseFloat(style.width)-r.layoutWidth)>1)el.style.setProperty('width',r.layoutWidth+'px','important');
+      if(Math.abs(parseFloat(style.height)-r.layoutHeight)>1)el.style.setProperty('height',r.layoutHeight+'px','important');
+    }
     const b=el.getBoundingClientRect(),style=view.getComputedStyle(el);
     if(b.width<2||b.height<2||style.display==='none'||style.visibility==='hidden'||Number(style.opacity)===0)return false;
     const x=Math.max(0,Math.floor(b.left)),y=Math.max(0,Math.floor(b.top));

@@ -17,6 +17,15 @@ try{
  await frame.locator('#run').click();
  await frame.locator('#result').filter({hasText:'canonical go'}).waitFor({timeout:25000});
  console.log('Original viewer native DOM input + mutation PASS');
+ // The canvas must be a live regional image over the rrweb DOM, not a
+ // full-screen pixel fallback. A click on that region must reach Chromium.
+ const canvasOverlay=frame.locator('img[data-dom-mirror-pixel]').first();
+ await canvasOverlay.waitFor({state:'visible',timeout:20000});
+ await page.waitForFunction(()=>{const d=document.querySelector('#surface iframe')?.contentDocument;return [...(d?.querySelectorAll('img[data-dom-mirror-pixel]')||[])].some(n=>n.complete&&n.naturalWidth>0)},null,{timeout:20000});
+ await canvasOverlay.click();
+ await frame.locator('#canvas-out').filter({hasText:'Canvas clicks: 1'}).waitFor({timeout:20000});
+ console.log('Canvas regional JPEG + click, DOM preserved PASS');
+
  if(process.env.PUBLIC_WEB_TEST==='1'){
   await page.goto(base+'/?url='+encodeURIComponent('https://www.iana.org/domains/reserved'),{timeout:30000});
   await page.waitForURL(/\/view(?:#.*)?$/,{timeout:30000});

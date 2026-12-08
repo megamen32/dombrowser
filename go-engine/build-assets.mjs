@@ -2,12 +2,15 @@
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {buildLiveViewer} from '../engine/viewer-bundle.mjs';
+import {pixelGeometry} from '../engine/pixel-geometry.mjs';
+import {buildLiveViewer,buildViewer} from '../engine/viewer-bundle.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../engine');
 const out=process.argv[2];if(!out)throw Error('Usage: node go-engine/build-assets.mjs OUTPUT_DIR');
 mkdirSync(out,{recursive:true});
 writeFileSync(join(out,'viewer.html'),buildLiveViewer(true));
+writeFileSync(join(out,'widget.html'),buildViewer());
+writeFileSync(join(out,'pixel-geometry.js'),pixelGeometry.toString());
 const read=p=>readFileSync(join(root,p),'utf8');
 // These exact libraries are already pinned by the original engine.
 const rewrite=read('resources/rewrite.mjs').replace(/^import .*;\r?\n/gm,'').replace(/^export function /gm,'function ');

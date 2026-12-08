@@ -48,6 +48,7 @@ type stage struct {
 	mcpHandler http.Handler
 	sockets    chan struct{}
 	viewPage   []byte
+	appPage    []byte
 	viewKey    [32]byte
 }
 type action struct {
@@ -444,7 +445,7 @@ func main() {
 		opts = append(opts, engine.WithPublicWeb())
 	}
 	if *canonicalAssets != "" {
-		opts = append(opts, engine.WithResourceRewrite(read(filepath.Join(*canonicalAssets, "rewrite.js")), *resourceOrigin))
+		opts = append(opts, engine.WithResourceRewrite(read(filepath.Join(*canonicalAssets, "rewrite.js")), *resourceOrigin), engine.WithPixelGeometry(read(filepath.Join(*canonicalAssets, "pixel-geometry.js"))))
 	}
 	e, err := engine.New(ctx, *chrome, read(*fixture), maxSessions, maxTabs, opts...)
 	if err != nil {
@@ -454,6 +455,7 @@ func main() {
 	st := &stage{engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, 8)}
 	if *canonicalAssets != "" {
 		st.viewPage = read(filepath.Join(*canonicalAssets, "viewer.html"))
+		st.appPage = read(filepath.Join(*canonicalAssets, "widget.html"))
 		if _, err := rand.Read(st.viewKey[:]); err != nil {
 			log.Fatal(err)
 		}
