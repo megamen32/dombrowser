@@ -10,7 +10,7 @@ import {resourceOrigin} from './resources/runtime.mjs';
 import {packMeta,packingSend} from './mirror-wire.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
 
-const MAX_STREAMS=16;
+import {streamLimit as MAX_STREAMS} from './admission.mjs';
 export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000),threeModes=false,onReturnClient=null,onHello=null}){
   const key=createHash('sha256').update('dombrowser:view-key:v1\n'+secret).digest();
   const page=buildLiveViewer(threeModes);

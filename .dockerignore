@@ -1,0 +1,16 @@
+.git
+**/node_modules
+**/.git
+*.log
+**/*.log
+**/*.secret
+**/*.key
+**/.env
+**/.env.*
+**/profiles
+
+**/*.token
+**/*.pem
+**/*.crt
+**/coverage
+**/state

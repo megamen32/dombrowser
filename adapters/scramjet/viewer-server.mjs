@@ -1,3 +1,5 @@
+import {capability,capabilityPattern,poolStatus,authorizedPool,bindAddress,workerEnabled} from '../../engine/pool-worker.mjs';
+import {clientLimit} from '../../engine/admission.mjs';
 // Private client-first viewer. Upstream traffic uses the engine's existing
 // public network policy, and the active Scramjet site has its own origin.
 import http from 'node:http';
@@ -10,8 +12,8 @@ import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engi
 import {createLiveView} from '../../engine/live-view.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {recentSites} from '../../engine/home.mjs';
-import {serveResource} from '../../engine/resources/runtime.mjs';
-import {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown} from '../../engine/browser.mjs';
+import {serveResource,resourceOrigin} from '../../engine/resources/runtime.mjs';
+import {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown,capacity} from '../../engine/browser.mjs';
 import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState} from './handoff.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
@@ -24,7 +26,7 @@ const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
 const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.autoReturned&&s.returnURL?{return_url:s.returnURL}:{})}:{};}});
-const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
+const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
@@ -50,7 +52,7 @@ async function body(req,limit=8*1024*1024){
 let dispatcher;
 async function egress(){return dispatcher??=new ProxyAgent({uri:(await publicProxy()).url,connections:8})}
 function auth(req){
- const token=/^Client ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization||'')?.[1];
+ const token=new RegExp('^Client ('+capabilityPattern(43)+')$').exec(req.headers.authorization||'')?.[1];
  const s=token&&sessions.get(token);
  if(!s||s.expires<=Date.now())return null;
  return s;
@@ -125,7 +127,7 @@ async function returnClient(id,data={},idleMs=0){
   },{idleMs});
   // Rotate the client capability; the old local executor cannot resume.
   sessions.delete(s.token);
-  s.token=randomBytes(32).toString('base64url');
+  s.token=capability(32);
   s.phase='new';s.instance=undefined;s.url=state.url;s.bootstrap=state;
   s.viewerURL=undefined;s.returnURL=base+'/#'+s.token;s.autoReturned=Boolean(idleMs);
   sessions.set(s.token,s);
@@ -163,6 +165,9 @@ async function handoff(req,res,s){
 const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
  try{
   const path=new URL(req.url,'http://127.0.0.1').pathname,host=req.headers.host;
+  if(poolStatus(req,res,path,()=>({kind:'client',...capacity(owner),availableClients:Math.max(0,maxSessions-sessions.size)})))return;
+  if(workerEnabled&&path==='/internal/pool/new'){if(!authorizedPool(req))return json(res,401,{error:'Unauthorized'});return mint(req,res);}
+  if(workerEnabled&&resourceOrigin&&host===new URL(resourceOrigin).host&&(path.startsWith('/p/')||path.startsWith('/r/'))){if(serveResource(req,res,path))return;}
   if(host===mirrorHost){
    if(serveResource(req,res,path))return;
    if(await live.handle(req,res,path))return;
@@ -193,23 +198,25 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   return handoff(req,res,s);
  }catch(e){if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
 });
-const control=http.createServer(async(req,res)=>{
+async function mint(req,res){
  try{
-  if(req.method!=='POST'||req.url!=='/new')return json(res,404,{error:'Unknown control route'});
+  if(req.method!=='POST')return json(res,404,{error:'Unknown control route'});
   sweep();if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
   const {url:raw}=await body(req,8192),url=raw?webURL(raw):null;
   if(url)await resolvePublic(url.hostname);
-  const token=randomBytes(32).toString('base64url');
+  if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
+  const token=capability(32);
   sessions.set(token,{token,url:url?.href||'',phase:'new',expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
   json(res,200,{url:base+'/#'+token,expires_in:lifetime/1000});
  }catch(e){json(res,400,{error:'Cannot open this URL'})}
-});
+}
+const control=http.createServer((req,res)=>{if(req.url!=='/new')return json(res,404,{error:'Unknown control route'});return mint(req,res);});
 await mkdir(new URL('.', 'file://'+controlPath).pathname,{recursive:true,mode:0o700});
 await unlink(controlPath).catch(e=>{if(e.code!=='ENOENT')throw e});
 await new Promise((resolve,reject)=>control.once('error',reject).listen(controlPath,resolve));
 await chmod(controlPath,0o600);
 live.attach(server,mirrorHost);
-await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve));
+await new Promise((resolve,reject)=>server.once('error',reject).listen(port,bindAddress,resolve));
 console.log('Client-first viewer listening on loopback; separate mirror origin configured');
 let stopping=false;
 async function stop(){

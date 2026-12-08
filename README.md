@@ -124,3 +124,7 @@ source tree, not a copy of deployment credentials, user data or infrastructure.
 Production deployments must explicitly migrate to it. Third-party components
 retain their original licenses. A project-wide license for newly published code
 has not yet been selected.
+
+## Optional worker pool
+
+DOMBrowser runs standalone by default. To distribute new sessions across private hosts (with or without Kubernetes/K3s), see [Optional worker pool](docs/worker-pool.md).
