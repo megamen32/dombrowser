@@ -35,6 +35,11 @@ func TestExistingResourceRewriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	session, err := e.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
 	r := e.rewriter
 	ctx := context.Background()
 	prefix := "/p/test-capability/"
@@ -98,7 +103,7 @@ func TestPublicDOMResourceLive(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	e, err := New(context.Background(), chrome, []byte("<title>demo</title>"), 1, 1, WithPublicWeb(), WithRecorder(rrweb), WithResourceRewrite(rewrite, ""))
+	e, err := New(context.Background(), chrome, []byte("<title>demo</title>"), 1, 1, WithRouteID("test-worker"), WithPublicWeb(), WithRecorder(rrweb), WithResourceRewrite(rewrite, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +165,14 @@ func TestPublicDOMResourceLive(t *testing.T) {
 		e.ServeResource(w, httptest.NewRequest("GET", path, nil))
 		return w
 	}
+	if !strings.HasPrefix(tab.resourceToken, "test-worker~") || !ValidCapability(tab.resourceToken, 32) {
+		t.Fatalf("resource capability is not routed: %q", tab.resourceToken)
+	}
 	cssPath := resourceURL(tab.resourcePrefix(), "http://dom.example.com/main.css")
+	wrongWorker := strings.Replace(cssPath, "/p/test-worker~", "/p/other-worker~", 1)
+	if got := request(wrongWorker); got.Code != 404 {
+		t.Fatalf("wrong worker capability accepted: %d", got.Code)
+	}
 	w := request(cssPath)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), resourceURL(tab.resourcePrefix(), "http://dom.example.com/nested.css")) {
 		t.Fatalf("CSS not served or rewritten: %d %s", w.Code, w.Body.String())

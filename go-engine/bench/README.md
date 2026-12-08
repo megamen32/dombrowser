@@ -20,7 +20,7 @@
 
 At 25 contexts controller PSS is 89% lower, total PSS is 12.6% lower (3484.76 vs 3045.40 MiB). DOM+JPEG p95 is 65.53 vs 50.75 ms; action p50 is 4.60 vs 4.18 ms. At smaller stages the Go p95 is not uniformly better. This demonstrates small controller overhead but not a general rendering speedup.
 
-Linear fit over 5, 10, 25 contexts, extrapolated to 100: Node ~12.53 GiB and Go ~10.75 GiB total on this light fixture. Controller-only ~172 vs 27 MiB, or ~145 MiB difference. The ~1.77 GiB total gap is a workload-specific model, not a measured Go saving or production sizing guarantee. No 100-Chrome run. The older 1000-item fixture's Chrome footprint was larger.
+Linear fit over 5, 10, 25 contexts, extrapolated to 100: Node ~12.53 GiB and Go ~10.75 GiB total on this light fixture. Controller-only ~172 vs 27 MiB, or ~145 MiB difference. The ~1.77 GiB total gap is a workload-specific model, not a measured Go saving or production sizing guarantee. That engine comparison did not run 100 contexts; the later public-handoff measurements below use a different workload and are not a Node/Go comparison. The older 1000-item fixture's Chrome footprint was larger.
 
 ## Synthetic rrweb history
 
@@ -55,8 +55,31 @@ GOMAXPROCS=2 go build -p 2 -o /tmp/bench-history ./bench/history
 ```
 Run `bench/run.py` in a dedicated transient unit (not the production service), with `BENCH_NODE_ENGINE` pointing to the immutable Node baseline engine directory, `CANONICAL_ASSETS=/tmp/dombrowser-go-assets`, `BENCH_GO_BIN=/tmp/bench-engine`, `BENCH_MAX_CONTEXTS=25`. Run each `/tmp/bench-history raw` and `/tmp/bench-history gzip` as a separate process in a small isolated unit. Ensure adequate RAM; run.py checks host headroom and the unit must impose hard cgroup caps. Raw JSONL results from this run are checked in under results/.
 
-## Migration gates
+## Bounded public handoff and viewer load
 
-Do not replace production yet. Main advanced from 3e6287b to 2b9a0ce during the Go work: #23 adds idle browser/session lifecycle and disconnected return to Scramjet; #24 adds an optional resource-aware worker pool and DNS discovery. Preserve those changes and their tests. The Go preview has not yet implemented their full lifecycle/admission contracts or production profile/handoff parity.
+The later 2026-12-08 release candidate incorporates main `2b9a0ce` and its optional pool/idle-return contracts. It adds deferred Go worker placement, compact live rrweb history, profile/state interoperability and lifecycle/resource admission. The complete functional verification record is in [the Go README](../README.md#verification-and-release-gates).
 
-Prioritize idle context release/Scramjet handoff, compact rrweb history with bounded lazy decoding, public asset and semantic iframe parity, then full transport/UI and repeated workload tests. At 100 contexts Chrome memory dominates, so context lifecycle is more important than rewriting more JS in Go or moving to Rust. Benchmark 100 real contexts only on a capacity-verified isolated host. Production and existing preview were not restarted by this benchmark.
+These two sequential runs use binary SHA-256 `4fe938d10b7dfc4353043317a3c7c4440df8074e144c210f446a97c2228b0732`, Chrome 152.0.7977.64 and canonical assets-v14. Final native-media assets-v15 change the widget's seek-state handling; the load harness exercises the wire protocol and does not render that widget. There are two Go workers, the existing Node Scramjet host and the existing public gateway on one physical Linux host. The Node frontend owns no Chromium. The target is the static public `https://example.com/` page with four concurrent handoffs.
+
+| Measurement | 20 server contexts | 100 server contexts |
+| --- | ---: | ---: |
+| Local client capabilities before handoff | 100 | 100 |
+| Initial Go contexts / Chromium processes | 0 / 0 | 0 / 0 |
+| Go contexts per worker | 10 / 10 | 50 / 50 |
+| Simultaneous binary viewers | 20 | 100 |
+| Viewer hold duration | 5 seconds | 5 seconds |
+| Viewers receiving a binary frame | 20 | 100 |
+| Handoff p50 / p95 | 720 / 1424 ms | 736 / 1295 ms |
+| Active-phase cgroup memory | 2.440 GiB | 9.796 GiB |
+| Peak through release | 2.663 GiB | 10.047 GiB |
+| Memory after Chromium release | 138.336 MiB | 150.223 MiB |
+| Active tasks / limit | 935 / 4096 | 3512 / 8192 |
+| Cgroup memory ceiling | 12 GiB | 20 GiB |
+| Task / public-proxy rejections | 0 / 0 | 0 / 0 |
+| Contexts / Chromium descendants after return | 0 / 0 | 0 / 0 |
+
+The non-root units have a 600-second lifetime limit and control-group cleanup. Every viewer remains connected simultaneously for five seconds, and all sessions subsequently return through the gateway. Both units exited successfully and left no Chromium descendants. The full machine-readable reports are [20 contexts](results/load20-20261208.json) and [100 contexts](results/load100-20261208.json). Run the harness with the isolated-unit limits and commands in [the load instructions](../README.md#bounded-load-scenarios).
+
+These are short functional/load checks, not 100 rendered Scramjet client tabs, a continuous-video test, a three-host/K3s test or a long-duration capacity guarantee. Each unchanged page produced one binary frame; static JPEG deduplication can suppress later frames. Cgroup memory includes the Go workers, their Chrome process trees and the Node front/gateway, and cannot be compared directly to the PSS-only engine measurements above. The history-byte aggregates are partial: the respective samples skipped 2 and 60 busy session rows. No production service was replaced by these runs.
+
+An earlier 100-context run exposed a fixed 64-CONNECT proxy budget despite available RAM. The budget now scales with session capacity, and the final runs recorded zero proxy rejections. An intermediate run also stalled during initialization; its cause was not established. A separate real-Chrome regression demonstrated unbounded first-target initialization and blocked browser-state diagnostics, both of which are now bounded and covered. The later successful runs do not prove the cause of that intermediate stall.

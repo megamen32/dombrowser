@@ -167,7 +167,7 @@ func (s *stage) serveWS(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			} else {
-				b, e := tab.Mirror(gen, cursor)
+				b, e := tab.MirrorLimit(gen, cursor, 3_000_000)
 				err = e
 				if err == nil && (b.Reset || len(b.Events) > 0 || ready != b.Ready || seq == 1) {
 					payload, err = json.Marshal(map[string]any{"event": "mirror", "id": id, "value": b})

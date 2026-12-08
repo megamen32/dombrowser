@@ -9,13 +9,11 @@ import {createRequire} from 'node:module';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engine/public-proxy.mjs';
-import {createLiveView} from '../../engine/live-view.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {recentSites} from '../../engine/home.mjs';
-import {serveResource,resourceOrigin} from '../../engine/resources/runtime.mjs';
-import {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown,capacity} from '../../engine/browser.mjs';
 import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState} from './handoff.mjs';
+import {createGoBackend} from './go-backend.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
 const base=process.env.CLIENT_FIRST_ORIGIN;
@@ -25,8 +23,13 @@ const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
-const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.autoReturned&&s.returnURL?{return_url:s.returnURL}:{})}:{};}});
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
+const liveOptions={owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.autoReturned&&s.returnURL?{return_url:s.returnURL}:{})}:{};}};
+// Go is opt-in. Avoid loading Playwright's browser module in that mode.
+const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
+const {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown,capacity}=goBackend||await import('../../engine/browser.mjs');
+const {serveResource,resourceOrigin}=goBackend||await import('../../engine/resources/runtime.mjs');
+const live=goBackend?.live||(await import('../../engine/live-view.mjs')).createLiveView({...liveOptions,secret:randomBytes(32).toString('hex')});
 const root=new URL('.',import.meta.url);
 const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
@@ -68,9 +71,13 @@ function sweep(){
    if(s.serverId){serverSessions.delete(s.serverId);void expireHandoff(owner,s.serverId).catch(()=>{});}
    continue;
   }
-  if(s.phase!=='transferred'||!s.serverId||now<(s.nextIdleCheck||0)||!idleHandoff(owner,s.serverId,idleReturnMs))continue;
-  s.nextIdleCheck=now+Math.max(60_000,idleReturnMs);
-  void returnClient(s.serverId,{},idleReturnMs).catch(()=>{});
+  if(s.phase!=='transferred'||!s.serverId||s.idleChecking||now<(s.nextIdleCheck||0))continue;
+  s.idleChecking=true;
+  void (async()=>{
+   if(!await idleHandoff(owner,s.serverId,idleReturnMs))return;
+   s.nextIdleCheck=now+Math.max(60_000,idleReturnMs);
+   await returnClient(s.serverId,{},idleReturnMs);
+  })().catch(()=>{}).finally(()=>{s.idleChecking=false;});
  }
 }
 const timer=setInterval(sweep,sweepMs);timer.unref();
@@ -165,11 +172,13 @@ async function handoff(req,res,s){
 const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
  try{
   const path=new URL(req.url,'http://127.0.0.1').pathname,host=req.headers.host;
-  if(poolStatus(req,res,path,()=>({kind:'client',...capacity(owner),availableClients:Math.max(0,maxSessions-sessions.size)})))return;
+  // The Go capacity call is async; the pool helper's callback remains pure.
+  const poolCapacity=workerEnabled&&path==='/internal/pool/status'&&req.method==='GET'&&authorizedPool(req)?await capacity(owner):null;
+  if(poolStatus(req,res,path,()=>({kind:'client',...poolCapacity,availableClients:Math.max(0,maxSessions-sessions.size)})))return;
   if(workerEnabled&&path==='/internal/pool/new'){if(!authorizedPool(req))return json(res,401,{error:'Unauthorized'});return mint(req,res);}
-  if(workerEnabled&&resourceOrigin&&host===new URL(resourceOrigin).host&&(path.startsWith('/p/')||path.startsWith('/r/'))){if(serveResource(req,res,path))return;}
+  if(workerEnabled&&resourceOrigin&&host===new URL(resourceOrigin).host&&(path.startsWith('/p/')||path.startsWith('/r/'))){if(await serveResource(req,res,path))return;}
   if(host===mirrorHost){
-   if(serveResource(req,res,path))return;
+   if(await serveResource(req,res,path))return;
    if(await live.handle(req,res,path))return;
    return json(res,404,{error:'Unknown mirror route'});
   }

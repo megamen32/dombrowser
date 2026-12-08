@@ -10,20 +10,33 @@ import (
 // for a fresh full snapshot instead of delivering a corrupted delta stream.
 type recorderQueue struct {
 	mu       sync.Mutex
-	pending  []string
+	pending  []rootRecord
 	bytes    int
 	revision uint64
 	wake     chan struct{}
 }
 
-func (t *Tab) enqueueMirror(payload string) {
+func (t *Tab) enqueueMirror(p rootRecord) {
+	if t.ctx.Err() != nil {
+		return
+	}
 	q := t.recorderQueue
 	if q == nil {
-		t.mirror.add(payload)
+		var h struct {
+			Type int `json:"type"`
+		}
+		if json.Unmarshal([]byte(p.raw), &h) != nil {
+			return
+		}
+		if h.Type == 2 {
+			t.resetFrameRoot(p.raw, p.token)
+		} else {
+			t.mirror.add(p.raw)
+		}
 		return
 	}
 	q.mu.Lock()
-	if len(payload) > maxHistoryBytes || q.bytes+len(payload) > 16*1024*1024 || len(q.pending) >= 256 {
+	if len(p.raw) > maxHistoryBytes || q.bytes+len(p.raw) > 16*1024*1024 || len(q.pending) >= 256 {
 		q.pending = nil
 		q.bytes = 0
 		q.revision++
@@ -31,8 +44,8 @@ func (t *Tab) enqueueMirror(payload string) {
 		q.mu.Unlock()
 		return
 	}
-	q.pending = append(q.pending, payload)
-	q.bytes += len(payload)
+	q.pending = append(q.pending, p)
+	q.bytes += len(p.raw)
 	q.mu.Unlock()
 	select {
 	case q.wake <- struct{}{}:
@@ -42,7 +55,9 @@ func (t *Tab) enqueueMirror(payload string) {
 func (t *Tab) processMirror() {
 	q := t.recorderQueue
 	resetIndex := true
-	defer t.session.engine.rewriter.release(t.resourceToken)
+	if t.rewriter != nil {
+		defer t.rewriter.release(t.resourceToken)
+	}
 	var base string
 	var seen uint64
 	for {
@@ -57,12 +72,16 @@ func (t *Tab) processMirror() {
 				q.mu.Unlock()
 				break
 			}
-			raw := q.pending[0]
-			q.pending[0] = ""
+			packet := q.pending[0]
+			q.pending[0] = rootRecord{}
 			q.pending = q.pending[1:]
-			q.bytes -= len(raw)
+			q.bytes -= len(packet.raw)
 			rev := q.revision
 			q.mu.Unlock()
+			if !t.frameCurrent(packet.doc) {
+				continue
+			}
+			raw := packet.raw
 			if rev != seen {
 				resetIndex = true
 				seen = rev
@@ -80,9 +99,9 @@ func (t *Tab) processMirror() {
 				base = head.Data.Href
 				resetIndex = true
 			}
-			if *head.Type == 2 || *head.Type == 3 {
+			if t.rewriter != nil && (*head.Type == 2 || *head.Type == 3) {
 				var err error
-				raw, err = t.session.engine.rewriter.rewrite(t.ctx, raw, base, t.resourcePrefix(), t.resourceToken, resetIndex)
+				raw, err = t.rewriter.rewrite(t.ctx, raw, base, t.resourcePrefix(), t.resourceToken, resetIndex)
 				if err != nil {
 					q.mu.Lock()
 					if rev == q.revision {
@@ -97,10 +116,15 @@ func (t *Tab) processMirror() {
 				resetIndex = false
 			}
 			q.mu.Lock()
-			if rev == q.revision {
-				t.mirror.add(raw)
-			}
+			valid := rev == q.revision
 			q.mu.Unlock()
+			if valid && t.frameCurrent(packet.doc) {
+				if *head.Type == 2 {
+					t.resetFrameRoot(raw, packet.token)
+				} else {
+					t.mirror.add(raw)
+				}
+			}
 		}
 	}
 }

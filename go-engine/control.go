@@ -21,7 +21,9 @@ func (t *Tab) ClickAt(x, y float64) error {
 		if !t.validPoint(x, y) {
 			return errors.New("point outside viewport")
 		}
-		return t.run(chromedp.MouseClickXY(x, y))
+		return t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
+			return dispatchClickOptions(ctx, c, x, y, "left", 1, 1)
+		}))
 	})
 }
 func (t *Tab) ScrollAt(x, y, dx, dy float64) error {
@@ -30,8 +32,7 @@ func (t *Tab) ScrollAt(x, y, dx, dy float64) error {
 			return errors.New("invalid scroll")
 		}
 		return t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
-			_, err := cdp.Call(ctx, c, input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: input.DispatchMouseEventTypeMouseWheel, X: x, Y: y, DeltaX: dx, DeltaY: dy})
-			return err
+			return dispatchWheel(ctx, c, x, y, dx, dy)
 		}))
 	})
 }
@@ -48,43 +49,11 @@ func (t *Tab) InsertText(text string) error {
 }
 
 func (t *Tab) Key(key string) error {
-	// Use native Chrome keyboard dispatch, never execute viewer-supplied JS.
-	switch key {
-	case "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", " ":
-	default:
-		return errors.New("unsupported key")
+	action, err := keyAction(key)
+	if err != nil {
+		return err
 	}
-	return t.withTab(func() error {
-		return t.run(chromedp.KeyEvent(keyToCDP(key)))
-	})
-}
-
-func keyToCDP(key string) string {
-	switch key {
-	case "Enter":
-		return "\r"
-	case "Backspace":
-		return "\b"
-	case "Delete":
-		return "\x7f"
-	case "Tab":
-		return "\t"
-	case "Escape":
-		return "\x1b"
-	case "ArrowLeft":
-		return "\u2190"
-	case "ArrowRight":
-		return "\u2192"
-	case "ArrowUp":
-		return "\u2191"
-	case "ArrowDown":
-		return "\u2193"
-	case "Home":
-		return "\u21f1"
-	case "End":
-		return "\u21f2"
-	}
-	return key
+	return t.withTab(func() error { return t.run(action) })
 }
 
 func (t *Tab) JPEG() ([]byte, error) {
@@ -110,4 +79,10 @@ func (t *Tab) AX() ([]*accessibility.Node, error) {
 		}))
 	})
 	return data, err
+}
+
+// The generated CDP struct omits zero deltas, but Chromium requires both
+// fields for mouseWheel. Explicit JSON fields preserve a stationary axis.
+func dispatchWheel(ctx context.Context, c *chromedp.Target, x, y, dx, dy float64) error {
+	return c.Call(ctx, input.DispatchMouseEvent.Method, map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}, nil)
 }

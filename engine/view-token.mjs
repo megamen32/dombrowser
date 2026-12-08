@@ -8,11 +8,12 @@ const b64=s=>Buffer.from(s).toString('base64url');
 const unb64=s=>Buffer.from(s,'base64url').toString('utf8');
 const mac=(key,body)=>createHmac('sha256',key).update('dombrowser:view:v1\n'+body).digest('base64url');
 
-export function signViewToken(key,{session_id,mode='control',exp}){
+export function signViewToken(key,{session_id,mode='control',exp,front_route}){
   if(typeof session_id!=='string'||!session_id)throw Error('Session required');
   if(!MODES.has(mode))throw Error('Unknown viewer mode');
   if(!Number.isSafeInteger(exp))throw Error('Expiry required');
-  const body=b64(JSON.stringify({s:session_id,m:mode,e:exp}));
+  if(front_route!==undefined&&(typeof front_route!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(front_route)))throw Error('Invalid viewer front route');
+  const body=b64(JSON.stringify({s:session_id,m:mode,e:exp,...(front_route===undefined?{}:{f:front_route})}));
   return body+'.'+mac(key,body);
 }
 
@@ -25,7 +26,8 @@ export function verifyViewToken(key,token,now){
   let claims;
   try{claims=JSON.parse(unb64(body));}catch{return null;}
   if(typeof claims?.s!=='string'||!MODES.has(claims.m)||!Number.isSafeInteger(claims.e)||claims.e<=now)return null;
-  return {session_id:claims.s,mode:claims.m,exp:claims.e};
+  if(claims.f!==undefined&&(typeof claims.f!=='string'||!/^[a-z0-9][a-z0-9-]{0,62}$/.test(claims.f)))return null;
+  return {session_id:claims.s,mode:claims.m,exp:claims.e,...(claims.f===undefined?{}:{front_route:claims.f})};
 }
 
 // Which viewer RPCs a token may perform. Watchers only read the mirror;

@@ -6,12 +6,13 @@ export function capabilityRoute(value,length){
  const [id,nonce,extra]=value.split('~');
  return extra===undefined&&validRoute(id)&&typeof nonce==='string'&&nonce.length===length&&/^[A-Za-z0-9_-]+$/.test(nonce)?id:null;
 }
-export function viewRoute(value){
+function viewClaims(value){
  if(typeof value!=='string'||value.length>1024)return null;
  const [body,sig,extra]=value.split('.');
  if(!body||!sig||extra!==undefined||!/^[A-Za-z0-9_-]+$/.test(body)||!(/^[A-Za-z0-9_-]{43}$/).test(sig))return null;
- try{return capabilityRoute(JSON.parse(Buffer.from(body,'base64url').toString('utf8')).s,32);}catch{return null;}
+ try{return JSON.parse(Buffer.from(body,'base64url').toString('utf8'));}catch{return null;}
 }
+export function viewRoute(value){return capabilityRoute(viewClaims(value)?.s,32);}
 export function wsRoute(protocols){
  const tokens=String(protocols||'').split(',').map(p=>p.trim()).filter(p=>p.startsWith('view.'));
  return tokens.length===1?viewRoute(tokens[0].slice(5)):null;
@@ -27,6 +28,13 @@ export function clientRoute(auth){
 export function viewerRoute(auth){
  const m=/^View (\S+)$/.exec(String(auth||''));
  return m?viewRoute(m[1]):null;
+}
+// Only hello/return use the optional signed original-front hint. Browser
+// RPC, WebSocket and assets keep the browser worker's own route prefix.
+export function viewerFrontRoute(auth){
+ const m=/^View (\S+)$/.exec(String(auth||''));
+ const route=m?viewClaims(m[1])?.f:null;
+ return validRoute(route)?route:null;
 }
 export function mcpTarget(message,profileRoute){
  if(!message||typeof message!=='object'||Array.isArray(message))throw Error('Expected one JSON-RPC request');

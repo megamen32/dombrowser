@@ -537,7 +537,8 @@ async function summarize(session,args={}){
   if(session.axTargetsEpoch!==epoch){session.axTargets=new Map();session.axTargetsEpoch=epoch;}
   const lines=[];
   for(const {doc,node} of candidates){
-    const role=node.role?.value,item={role,name:String(node.name?.value||'').slice(0,500)};
+    // CDP may keep label boundary whitespace; expose stable human names.
+    const role=node.role?.value,item={role,name:String(node.name?.value||'').trim().slice(0,500)};
     if(!doc.root)item.frame_id=doc.frameId;
     if(node.value?.value!==undefined&&!node.properties?.some(p=>p.name==='protected'&&p.value?.value))item.value=String(node.value.value).slice(0,500);
     for(const prop of node.properties||[])if(['checked','selected','expanded','disabled','level'].includes(prop.name))item[prop.name]=prop.value?.value;

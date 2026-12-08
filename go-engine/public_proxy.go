@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,14 +95,29 @@ type publicProxy struct {
 	lookup    func(context.Context, string, string) ([]netip.Addr, error)
 	dialTCP   func(context.Context, string, string) (net.Conn, error)
 	slots     chan struct{}
+	rejected  atomic.Uint64
 	mu        sync.Mutex
 	closed    bool
 	tunnels   map[net.Conn]struct{}
 }
 
-func newPublicProxy() *publicProxy {
+const (
+	minPublicProxySlots        = 64
+	maxPublicProxySlots        = 4096
+	publicProxySlotsPerSession = 4
+)
+
+// A tunnel retains a slot while Chromium keeps its connection alive. Scale
+// that finite budget with session admission, preserving the old small-worker
+// default. Clamp before multiplying so embedded callers cannot overflow it.
+func newPublicProxy(sessionLimits ...int) *publicProxy {
+	limit := minPublicProxySlots
+	if len(sessionLimits) > 0 {
+		sessions := max(0, min(sessionLimits[0], maxPublicProxySlots/publicProxySlotsPerSession))
+		limit = max(limit, sessions*publicProxySlotsPerSession)
+	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
-	p := &publicProxy{lookup: net.DefaultResolver.LookupNetIP, dialTCP: dialer.DialContext, slots: make(chan struct{}, 64), tunnels: map[net.Conn]struct{}{}}
+	p := &publicProxy{lookup: net.DefaultResolver.LookupNetIP, dialTCP: dialer.DialContext, slots: make(chan struct{}, limit), tunnels: map[net.Conn]struct{}{}}
 	p.transport = &http.Transport{
 		Proxy: nil, DialContext: p.dial, MaxIdleConns: 64, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 16,
 		IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 20 * time.Second,
@@ -110,8 +126,8 @@ func newPublicProxy() *publicProxy {
 	return p
 }
 
-func startPublicProxy() (*publicProxy, error) {
-	p := newPublicProxy()
+func startPublicProxy(sessionLimits ...int) (*publicProxy, error) {
+	p := newPublicProxy(sessionLimits...)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -205,6 +221,7 @@ func (p *publicProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
 	default:
+		p.rejected.Add(1)
 		http.Error(w, "proxy capacity", 503)
 		return
 	}
@@ -315,4 +332,25 @@ func (p *publicProxy) Close() {
 	if p.server != nil {
 		_ = p.server.Close()
 	}
+}
+
+// PublicProxyStats contains only aggregate counters for authenticated worker
+// diagnostics; destinations and connection identifiers are never exported.
+type PublicProxyStats struct {
+	Limit    int    `json:"limit"`
+	Active   int    `json:"active"`
+	Tunnels  int    `json:"tunnels"`
+	Rejected uint64 `json:"rejected"`
+}
+
+func (e *Engine) PublicProxyStats() PublicProxyStats {
+	// webProxy is immutable after New, including across Chromium idle restarts.
+	if e == nil || e.webProxy == nil {
+		return PublicProxyStats{}
+	}
+	p := e.webProxy
+	p.mu.Lock()
+	stats := PublicProxyStats{Limit: cap(p.slots), Active: len(p.slots), Tunnels: len(p.tunnels) / 2, Rejected: p.rejected.Load()}
+	p.mu.Unlock()
+	return stats
 }

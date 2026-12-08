@@ -1,6 +1,8 @@
 // Shared browser-side geometry. Coordinates are CSS pixels.
-export const pixelGeometry=({whole,resourceMode,frameMode,semanticIds,nativeMedia})=>{
+export const pixelGeometry=({whole,resourceMode,frameMode,semanticIds,nativeMedia,fallbackIds=[]})=>{
     const nativeSources=new Map(nativeMedia);
+    // Same-origin descendants share their nearest recorder's ID namespace.
+    const mirror=(()=>{let w=globalThis;while(!w.__mirrorDocumentId&&w!==w.parent){try{void w.parent.document;w=w.parent}catch{break}}return w.rrweb?.record?.mirror})();
     const W=innerWidth,H=innerHeight;
     const bounds=el=>{
       const r=el.getBoundingClientRect();
@@ -10,11 +12,11 @@ export const pixelGeometry=({whole,resourceMode,frameMode,semanticIds,nativeMedi
       if(width<2||height<2||style.visibility==='hidden'||Number(style.opacity)===0||style.display==='none')return null;
       // Ignore transparent/offscreen/covered embeds. The old count-only
       // fallback converted complex news sites to a full screenshot.
-      const nodeId=globalThis.rrweb?.record?.mirror?.getId(el);
+      const nodeId=mirror?.getId(el);
       if(el.tagName==='VIDEO'&&nativeSources.has(nodeId)&&nativeSources.get(nodeId)===el.currentSrc&&!el.srcObject)return null;
-      if(frameMode&&el.tagName==='IFRAME'){
+      if(frameMode&&el.tagName==='IFRAME'&&!fallbackIds.includes(nodeId)){
         if(semanticIds.includes(nodeId))return null;
-        try{if(el.contentDocument&&rrweb.record.mirror.getId(el.contentDocument)>0)return null}catch{}
+        try{if(el.contentDocument&&mirror?.getId(el.contentDocument)>0)return null}catch{}
       }
       if(!resourceMode)return {x,y,width,height,nodeId};
       if(!Number.isInteger(nodeId)||nodeId<=0)return null;

@@ -46,7 +46,7 @@ func liveStage(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close)
-	st := &stage{engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, 8)}
+	st := &stage{preview: true, engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, 8)}
 	if canonicalAssets != "" {
 		st.appPage = read(filepath.Join(canonicalAssets, "widget.html"))
 		st.viewPage = read(filepath.Join(canonicalAssets, "viewer.html"))

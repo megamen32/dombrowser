@@ -37,7 +37,7 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
      const r=await fetcher(e.url+'/internal/pool/status',{headers:{Authorization:'Pool '+secret},redirect:'error',signal:AbortSignal.timeout(probeTimeoutMs)});
      if(!r.ok)return null;
      const s=await r.json();
-     if(s.version!==1||!validRoute(s.routeId)||s.kind!==e.kind||!integer(s.availableSlots)||!integer(s.sessions)||(s.kind==='client'&&!integer(s.availableClients)))return null;
+     if(s.version!==1||!validRoute(s.routeId)||s.kind!==e.kind||!integer(s.availableSlots)||!integer(s.sessions)||('mcpAvailableSlots' in s&&!integer(s.mcpAvailableSlots))||(s.kind==='client'&&!integer(s.availableClients)))return null;
      return {...s,url:e.url};
     }catch{return null;}
    }));
@@ -52,13 +52,15 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   return refreshing;
  }
  const reserved=(id,type)=>reservations.get(id+':'+type)||0;
- function select({kind,route,newSession=false,clientMint=false}){
+ function select({kind,route,newSession=false,clientMint=false,clientHandoff=false}){
   if(route){
    const s=records.get(route);return s&&(!kind||s.kind===kind)?s:null;
   }
-  const slots=s=>s.availableSlots-reserved(s.routeId,'browser');
+  // MCP sessions share an operator owner limit; client handoffs use the pool's
+  // physical slots. Legacy workers omit the owner-specific availability field.
+  const slots=s=>Math.min(s.availableSlots,kind==='mcp'&&!clientHandoff?(s.mcpAvailableSlots??s.availableSlots):s.availableSlots)-reserved(s.routeId,'browser');
   const clients=s=>s.availableClients-reserved(s.routeId,'client');
-  return [...records.values()].filter(s=>s.kind===kind&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
+  return [...records.values()].filter(s=>s.kind===kind&&(!clientHandoff||s.clientHandoff===true)&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
    .sort((a,b)=>slots(b)-slots(a)||(clientMint?clients(b)-clients(a):0)||a.sessions-b.sessions||a.routeId.localeCompare(b.routeId))[0]||null;
  }
  async function choose(target){
@@ -68,7 +70,10 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
  }
  async function acquire(target,type){
   await refresh();
-  const worker=select(target);
+  let worker=select(target);
+  // A session can close between status refreshes. If cached capacity is full,
+  // refresh once before refusing a new allocation; never replay an operation.
+  if(!worker){await refresh(true);worker=select(target);}
   return worker?{worker,release:reserve(worker,type)}:null;
  }
  function reserve(worker,type){
@@ -76,5 +81,8 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   let done=false;
   return ()=>{if(done)return;done=true;const n=reservations.get(key)-1;if(n)reservations.set(key,n);else reservations.delete(key);updated=-Infinity;};
  }
- return {refresh,choose,acquire,reserve};
+ // A client-front status probe can itself ask this gateway for Go capacity.
+ // Never make that nested request wait for the refresh which owns its probe.
+ async function capacityRecords(){return refreshing?records:refresh();}
+ return {refresh,capacityRecords,choose,acquire,reserve};
 }

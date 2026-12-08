@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/accessibility"
@@ -13,7 +14,6 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
@@ -26,42 +26,73 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
-	mu             sync.Mutex
-	root           context.Context
-	stop           func()
-	closed         bool
-	sessions       map[*Session]struct{}
-	maxSessions    int
-	maxTabs        int
-	fixtures       map[string][]byte
-	recorder       string
-	allowPublic    bool
-	webProxy       *publicProxy
-	rewriter       *resourceRewriter
-	rewriteSource  []byte
-	pixelGeometry  string
-	resourceOrigin string
-	assets         *resourceCache
+	mu                 sync.Mutex
+	parent             context.Context
+	chrome             string
+	browserIdle        time.Duration
+	idleTimer          *time.Timer
+	routeID            string
+	root               context.Context
+	running            atomic.Pointer[browserGeneration]
+	pages              *pageGuard
+	bootstrap          *bootstrapTransport
+	stop               func()
+	closed             bool
+	sessions           map[*Session]struct{}
+	maxSessions        int
+	maxTabs            int
+	fixtures           map[string][]byte
+	recorder           string
+	allowPublic        bool
+	webProxy           *publicProxy
+	rewriter           *resourceRewriter
+	frameSource        []byte
+	frameRunner        *resourceRewriter
+	storageSource      string
+	rewriteSource      []byte
+	pixelGeometry      string
+	nativeMedia        bool
+	mediaControlSource string
+	resourceOrigin     string
+	assets             *resourceCache
 }
 
 type Session struct {
-	mu     sync.Mutex
-	engine *Engine
-	id     cdp.BrowserContextID
-	tabs   map[*Tab]struct{}
-	closed bool
-	public bool
+	mu              sync.Mutex
+	engine          *Engine
+	id              cdp.BrowserContextID
+	root            context.Context
+	pages           *pageGuard
+	rewriter        *resourceRewriter
+	frameRunner     *resourceRewriter
+	environment     ClientEnvironment
+	stateMu         sync.Mutex
+	origins         map[string]struct{}
+	storageOverflow bool
+	firstOrigin     string
+	multipleOrigins bool
+	tabs            map[*Tab]struct{}
+	tabsChanged     chan struct{}
+	closed          bool
+	public          bool
+	allowedOrigins  map[string]struct{}
 }
 
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
 	session       *Session
+	rewriter      *resourceRewriter
+	bootstrap     *popupBootstrap
+	activity      tabActivity
+	frames        *frameRegistry
+	assetCapture  *resourceCapture
 	ctx           context.Context
 	cancel        func()
 	mirror        history
 	lastRefresh   time.Time
 	recorderQueue *recorderQueue
+	nativeMedia   map[int64]nativeMediaReady
 	resourceToken string
 	assetSlots    chan struct{}
 	width, height int64
@@ -74,13 +105,14 @@ type Snapshot struct {
 	JPEG  []byte
 }
 
-// New owns exactly one sandboxed Chrome process tree. Each session gets an
-// independent incognito BrowserContext. Public browsing requires WithPublicWeb.
+// New configures one lazily launched sandboxed Chrome process tree. Each
+// session gets an independent incognito BrowserContext. Empty workers release
+// Chromium after their idle timeout. Public browsing requires WithPublicWeb.
 func New(parent context.Context, chrome string, fixture []byte, maxSessions, maxTabs int, options ...Option) (*Engine, error) {
 	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
 		return nil, errors.New("invalid engine configuration")
 	}
-	e := &Engine{sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
+	e := &Engine{parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
 	for _, option := range options {
 		if err := option(e); err != nil {
 			return nil, err
@@ -88,59 +120,42 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 	}
 	if e.allowPublic {
 		var err error
-		e.webProxy, err = startPublicProxy()
+		e.webProxy, err = startPublicProxy(maxSessions)
 		if err != nil {
 			return nil, err
 		}
 	}
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	opts = append(opts, chromedp.ExecPath(chrome),
-		chromedp.Flag("no-sandbox", false),
-		chromedp.Flag("disable-popup-blocking", false),
-		chromedp.Flag("proxy-server", proxy),
-		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
-		chromedp.Flag("disable-quic", true),
-		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
-	alloc, stopAlloc := chromedp.NewExecAllocator(parent, opts...)
-	root, stopRoot := chromedp.NewContext(alloc)
-	stop := func() { stopRoot(); stopAlloc() }
-	// The initial Run must use the long-lived context, not an action timeout.
-	if err := chromedp.Do(root); err != nil {
-		stop()
-		if e.webProxy != nil {
-			e.webProxy.Close()
-		}
-		return nil, fmt.Errorf("start Chrome: %w", err)
-	}
-	e.root, e.stop = root, stop
-	if len(e.rewriteSource) > 0 {
-		var err error
-		e.rewriter, err = newResourceRewriter(root, e.rewriteSource)
-		if err != nil {
-			e.Close()
-			return nil, fmt.Errorf("load shared resource parser: %w", err)
-		}
-		e.rewriteSource = nil
-	}
-	if err := e.startTargetGuard(); err != nil {
-		e.Close()
-		return nil, err
-	}
+
 	return e, nil
 }
 
-func (e *Engine) Open() (*Session, error)       { return e.open(false) }
-func (e *Engine) OpenPublic() (*Session, error) { return e.open(true) }
+func (e *Engine) Open() (*Session, error)       { return e.OpenWithState(false, nil, nil) }
+func (e *Engine) OpenPublic() (*Session, error) { return e.OpenWithState(true, nil, nil) }
 func WithPublicWeb() Option                     { return func(e *Engine) error { e.allowPublic = true; return nil } }
-func (e *Engine) open(public bool) (*Session, error) {
+func (e *Engine) OpenWithState(public bool, state *StorageState, environment *ClientEnvironment) (*Session, error) {
+	return e.openState(public, state, environment, nil)
+}
+func (e *Engine) openState(public bool, state *StorageState, environment *ClientEnvironment, allowed map[string]struct{}) (*Session, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closed || e.root.Err() != nil {
+	if e.closed || e.parent.Err() != nil {
 		return nil, ErrClosed
+	}
+	if e.root != nil && e.root.Err() != nil {
+		e.stopBrowserLocked()
 	}
 	if len(e.sessions) >= e.maxSessions {
 		return nil, errors.New("session limit reached")
 	}
+	if state != nil {
+		if err := ValidateStorageState(*state, public); err != nil {
+			return nil, err
+		}
+	}
+	if err := e.launchLocked(); err != nil {
+		return nil, err
+	}
+	defer e.scheduleIdleLocked()
 	ctx, cancel := context.WithTimeout(e.root, timeout)
 	defer cancel()
 	browser := chromedp.FromContext(e.root).Browser
@@ -150,7 +165,9 @@ func (e *Engine) open(public bool) (*Session, error) {
 		if e.webProxy == nil {
 			return nil, errors.New("public web is not enabled")
 		}
-		proxyURL = e.webProxy.addr
+		if allowed == nil {
+			proxyURL = e.webProxy.addr
+		}
 	}
 	r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
 		DisposeOnDetach: &dispose, ProxyServer: proxyURL, ProxyBypassList: "<-loopback>",
@@ -158,85 +175,156 @@ func (e *Engine) open(public bool) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create browser context: %w", err)
 	}
-	s := &Session{engine: e, id: r.BrowserContextID, tabs: make(map[*Tab]struct{}), public: public}
+	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
+	if environment != nil {
+		s.environment = sanitizeEnvironment(*environment)
+	}
 	e.sessions[s] = struct{}{}
+	s.pages.addSession(s)
+	if state != nil {
+		s.mu.Lock()
+		err = s.importStorageLocked(*state)
+		s.mu.Unlock()
+		if err != nil {
+			_ = s.closeLocked()
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
 func (s *Session) NewTab() (*Tab, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.engine.root.Err() != nil {
+	return s.newTabLocked("")
+}
+
+// newTabLocked reserves capacity before the browser target is created.
+// The caller holds s.mu; popup instrumentation uses a separate reservation.
+func (s *Session) newTabLocked(existing target.ID) (*Tab, error) {
+	if s.contextClosed() {
 		return nil, ErrClosed
 	}
-	if len(s.tabs) >= s.engine.maxTabs {
-		return nil, errors.New("tab limit reached")
+	if existing != "" {
+		for tab := range s.tabs {
+			if tab.frames.main.id == existing {
+				return tab, nil
+			}
+		}
 	}
-	ctx, cancel := chromedp.NewContext(s.engine.root, chromedp.WithExistingBrowserContext(s.id))
-	t := &Tab{session: s, ctx: ctx, cancel: cancel, width: 920, height: 650}
-	if s.public && s.engine.rewriter != nil {
-		tok, err := assetToken()
+	reservation, err := s.pages.reserve(s, "")
+	if err != nil {
+		return nil, err
+	}
+	defer reservation.release()
+	tab, err := s.instrumentPage(existing, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !reservation.publishGuard(tab) {
+		tab.closeUnpublished()
+		return nil, ErrClosed
+	}
+	s.tabs[tab] = struct{}{}
+	s.tabsNotifyLocked()
+	return tab, nil
+}
+
+// instrumentPage installs all target hooks before the caller resumes or
+// publishes a popup. It uses only immutable session policy/configuration.
+func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) (*Tab, error) {
+	t := &Tab{session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	ref := &frameTarget{ready: make(chan struct{})}
+	t.frames.main = ref
+	contextOptions := []chromedp.ContextOption{chromedp.WithListener(func(event any) { t.onFrameTargetEvent(ref, event) })}
+	if existing == "" {
+		contextOptions = append(contextOptions, chromedp.WithExistingBrowserContext(s.id))
+	} else {
+		contextOptions = append(contextOptions, chromedp.WithTargetID(existing))
+	}
+	if existing == "" {
+		defer s.expectPage()()
+	}
+	ctx, cancel := chromedp.NewContext(s.root, contextOptions...)
+	t.ctx, t.cancel = ctx, cancel
+	ref.ctx, ref.cancel = ctx, cancel
+	if s.public && s.rewriter != nil {
+		tok, err := NewCapability(s.engine.routeID, 24)
 		if err != nil {
 			cancel()
 			return nil, err
 		}
 		t.resourceToken = tok
 		t.assetSlots = make(chan struct{}, 8)
+		t.assetCapture = newResourceCapture(t)
+	}
+	if s.rewriter != nil || s.frameRunner != nil {
 		t.recorderQueue = &recorderQueue{wake: make(chan struct{}, 1)}
 	}
-	// A paused request must be answered outside the synchronous listener.
-	// Only the registered in-memory fixture is served. Never continue a request.
-	if err := chromedp.Do(ctx); err != nil {
+	err := initializeWithDeadline(ctx, cancel, func() error {
+		if existing != "" {
+			return initializePausedTarget(ctx)
+		}
+		return chromedp.Do(ctx)
+	})
+	if err == nil {
+		ref.client = chromedp.FromContext(ctx).Target
+		ref.id = ref.client.TargetID
+	}
+	close(ref.ready)
+	if err != nil {
 		cancel()
 		return nil, err
 	}
-	if err := chromedp.Listen(ctx, func(event any) {
-		switch p := event.(type) {
-		case *fetch.EventRequestPaused:
-			go t.answer(p)
-		case *runtime.EventBindingCalled:
-			if p.Name == mirrorBinding {
-				t.enqueueMirror(p.Payload)
-			}
+	t.frames.mu.Lock()
+	t.frames.mainID = cdp.FrameID(ref.id)
+	t.frames.targets[ref.id] = ref
+	if d := t.frames.documentLocked(t.frames.mainID, true); d != nil {
+		d.key = ""
+	}
+	t.frames.mu.Unlock()
+	if err = chromedp.ListenBrowser(ctx, func(event any) {
+		if gone, ok := event.(*target.EventTargetDestroyed); ok {
+			go t.forgetFrameTarget(gone.TargetID)
 		}
 	}); err != nil {
 		cancel()
 		return nil, err
 	}
-	err := t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
-		var err error
-		if !s.public {
-			_, err = cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
-			if err != nil {
-				return err
-			}
-		} else if s.engine.rewriter == nil {
-			return nil
-		}
-		if s.engine.recorder != "" {
-			if _, err = cdp.Call(ctx, client, runtime.AddBinding, runtime.AddBindingParams{Name: mirrorBinding}); err != nil {
-				return err
-			}
-			_, err = cdp.Call(ctx, client, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: s.engine.recorder})
-		}
-		return err
-	}))
+	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error { return t.configureFrameTarget(ctx, client) }))
 	if err != nil {
 		cancel()
+		t.closeFrames()
 		return nil, err
 	}
-	s.tabs[t] = struct{}{}
-	if t.recorderQueue != nil {
+
+	if bootstrap != nil {
+		if err = bootstrap.bind(t); err != nil {
+			t.closeUnpublished()
+			return nil, err
+		}
+	}
+	if t.resourceToken != "" {
 		s.engine.assets.register(t.resourceToken)
+		go t.captureResources()
+	}
+	if t.recorderQueue != nil {
 		go t.processMirror()
 	}
 	return t, nil
 }
 
 func (t *Tab) answer(p *fetch.EventRequestPaused) {
-	ctx, cancel := context.WithTimeout(t.ctx, timeout)
+	t.answerOn(t.ctx, chromedp.FromContext(t.ctx).Target, p)
+}
+func (t *Tab) answerOn(parent context.Context, client cdp.Session, p *fetch.EventRequestPaused) {
+	if t.session.allowedOrigins != nil {
+		t.fulfillPolicyOn(parent, client, p)
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	client := chromedp.FromContext(t.ctx).Target
+
 	if body, ok := t.session.engine.fixtures[p.Request.URL]; ok && p.Request.Method == "GET" {
 		_, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
 			RequestID: p.RequestID, ResponseCode: 200,
@@ -274,6 +362,9 @@ func (t *Tab) withTab(fn func() error) error {
 }
 
 func (t *Tab) Navigate(url string) error {
+	if !t.session.AllowsURL(url) {
+		return errors.New("address outside session policy")
+	}
 	if t.session.public {
 		if url == "about:blank" {
 			return t.withTab(func() error { return t.run(chromedp.Navigate(url)) })
@@ -335,9 +426,13 @@ func (t *Tab) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.tabs[t]; ok {
+		s.pages.dropTab(t)
 		t.cancel()
+		t.closeFrames()
+		t.mirror.close()
 		t.releaseAssets()
 		delete(s.tabs, t)
+		s.tabsNotifyLocked()
 	}
 }
 
@@ -357,17 +452,23 @@ func (s *Session) closeLocked() error {
 		return nil
 	}
 	s.closed = true
+	s.pages.closeSession(s)
+	s.tabsNotifyLocked()
 	for t := range s.tabs {
 		t.cancel()
+		t.closeFrames()
+		t.mirror.close()
 		t.releaseAssets()
 		delete(s.tabs, t)
 	}
-	ctx, cancel := context.WithTimeout(s.engine.root, timeout)
+	ctx, cancel := context.WithTimeout(s.root, timeout)
 	defer cancel()
-	browser := chromedp.FromContext(s.engine.root).Browser
+	browser := chromedp.FromContext(s.root).Browser
 	_, err := cdp.Call(ctx, browser, target.DisposeBrowserContext, target.DisposeBrowserContextParams{BrowserContextID: s.id})
-	if err == nil {
+	if err == nil || s.root.Err() != nil {
 		delete(s.engine.sessions, s)
+		s.engine.scheduleIdleLocked()
+		return nil
 	}
 	return err
 }
@@ -379,17 +480,7 @@ func (e *Engine) Close() {
 		return
 	}
 	e.closed = true
-	for s := range e.sessions {
-		s.mu.Lock()
-		s.closed = true
-		for t := range s.tabs {
-			t.cancel()
-			t.releaseAssets()
-			delete(s.tabs, t)
-		}
-		s.mu.Unlock()
-	}
-	e.stop()
+	e.stopBrowserLocked()
 	if e.webProxy != nil {
 		e.webProxy.Close()
 	}

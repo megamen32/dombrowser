@@ -1,0 +1,83 @@
+{
+  "binary_sha256": "4fe938d10b7dfc4353043317a3c7c4440df8074e144c210f446a97c2228b0732",
+  "finished": "2026-12-08T17:39:50.240Z",
+  "local": {
+    "cgroupBytes": {
+      "current": 90759168,
+      "peak": 90759168
+    },
+    "clients": 100,
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ],
+    "workerGoHeapBytes": [
+      3314136,
+      3155160
+    ]
+  },
+  "mixed": {
+    "binaryBytesReceived": 810760,
+    "binaryFramesReceived": 20,
+    "busySessionMetricsSkipped": 2,
+    "cgroupBytes": {
+      "current": 2619920384,
+      "peak": 2636910592
+    },
+    "concurrentHandoffs": 4,
+    "handoffLatencyMs": {
+      "p50": 720,
+      "p95": 1424
+    },
+    "historyLogicalBytes": 80910,
+    "historyStoredBytes": 38106,
+    "liveViewerHoldMs": 5000,
+    "localClients": 80,
+    "perWorker": [
+      10,
+      10
+    ],
+    "publicProxy": [
+      {
+        "active": 20,
+        "limit": 64,
+        "rejected": 0,
+        "tunnels": 20
+      },
+      {
+        "active": 20,
+        "limit": 64,
+        "rejected": 0,
+        "tunnels": 20
+      }
+    ],
+    "serverContexts": 20,
+    "simultaneousViewers": 20,
+    "tasks": {
+      "current": 935,
+      "limit": "4096",
+      "rejected": 0
+    },
+    "viewersWithBinaryFrame": 20,
+    "workerChromiumProcesses": [
+      32,
+      32
+    ]
+  },
+  "phase": "complete",
+  "released": {
+    "cgroupBytes": {
+      "current": 145055744,
+      "peak": 2859622400
+    },
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ]
+  },
+  "scenario": "100 allocated local clients;20 real server handoffs;2 Go workers on one host",
+  "started": "2026-12-08T17:39:33.868Z",
+  "success": true
+}

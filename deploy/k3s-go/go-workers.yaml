@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dombrowser-origins
+  namespace: dombrowser
+data:
+  # A third, separate credential shared by Go workers, adapter and gateway.
+  DOM_GO_ENGINE_TOKEN_FILE: /run/dombrowser-secrets/engine
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dombrowser-mcp
+  namespace: dombrowser
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          args:
+            - dombrowser-go
+            - --listen=0.0.0.0:37863
+            - --chrome=/usr/bin/chromium
+            - --fixture=/app/engine/fixture.html
+            - --next=/app/engine/next.html
+            - --rrweb=/app/engine/node_modules/rrweb/dist/rrweb.umd.min.cjs
+            - --canonical-assets=/app/go-assets
+            - --mcp-token-file=/run/dombrowser-secrets/mcp
+            - --client-token-file=/run/dombrowser-secrets/engine
+            - --public-web
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dombrowser-client
+  namespace: dombrowser
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          # Original Scramjet host and frontend; Chromium is placed by gateway.
+          env:
+            - name: DOM_GO_ENGINE_URL
+              value: http://dombrowser-gateway.dombrowser.svc.cluster.local:37866

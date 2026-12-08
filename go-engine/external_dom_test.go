@@ -36,24 +36,38 @@ func TestExternalDOMLive(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var raw, meta string
+	ready := make(chan struct{}, 1)
 	if err := chromedp.Listen(tab.ctx, func(ev any) {
 		p, ok := ev.(*runtime.EventBindingCalled)
 		if !ok || p.Name != mirrorBinding {
 			return
 		}
+		// The binding carries a source-document token alongside the original
+		// rrweb event. Context handshakes are not replay events.
+		var packet struct {
+			Event json.RawMessage `json:"event"`
+			Token string          `json:"token"`
+		}
+		if json.Unmarshal([]byte(p.Payload), &packet) != nil || packet.Token == "" || len(packet.Event) == 0 {
+			return
+		}
 		var head struct {
 			Type int `json:"type"`
 		}
-		if json.Unmarshal([]byte(p.Payload), &head) != nil {
+		if json.Unmarshal(packet.Event, &head) != nil {
 			return
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		if head.Type == 4 {
-			meta = p.Payload
+			meta = string(packet.Event)
 		}
 		if head.Type == 2 {
-			raw = p.Payload
+			raw = string(packet.Event)
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -61,18 +75,25 @@ func TestExternalDOMLive(t *testing.T) {
 	if err = tab.Navigate("https://www.iana.org/domains/reserved"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Second)
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no original rrweb snapshot in source-document envelope")
+	}
 	mu.Lock()
 	snapshot, metadata := raw, meta
 	mu.Unlock()
 	t.Log("snapshot bytes", len(snapshot), "metadata bytes", len(metadata))
-	if snapshot == "" {
-		t.Fatal("no raw snapshot")
+	if snapshot == "" || metadata == "" {
+		t.Fatal("missing original rrweb snapshot or metadata")
 	}
 	rewriter := e.rewriter
 	started := time.Now()
 	out, err := rewriter.rewrite(context.Background(), snapshot, "https://www.iana.org/domains/reserved", tab.resourcePrefix(), "diagnostic", true)
 	t.Logf("rewrite time %s output bytes %d error %T %v", time.Since(started), len(out), err, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, err := tab.Mirror(0, 0)
 	t.Logf("history ready %v generation %d count %d err %v", b.Ready, b.Generation, b.Cursor, err)
 	if err != nil || !b.Ready {

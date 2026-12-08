@@ -28,6 +28,7 @@ type viewClaims struct {
 	Session string `json:"s"`
 	Mode    string `json:"m"`
 	Exp     int64  `json:"e"`
+	client  bool
 }
 type viewState struct {
 	tab                   string
@@ -51,9 +52,12 @@ func (v *viewState) wake() {
 	v.changed = make(chan struct{})
 }
 func (s *stage) viewToken(id, mode string) string {
-	body, _ := json.Marshal(viewClaims{id, mode, time.Now().Add(12 * time.Hour).Unix()})
+	return signViewToken(s.viewKey, id, mode)
+}
+func signViewToken(key [32]byte, id, mode string) string {
+	body, _ := json.Marshal(viewClaims{Session: id, Mode: mode, Exp: time.Now().Add(12 * time.Hour).Unix()})
 	raw := base64.RawURLEncoding.EncodeToString(body)
-	mac := hmac.New(sha256.New, s.viewKey[:])
+	mac := hmac.New(sha256.New, key[:])
 	_, _ = mac.Write([]byte("dombrowser:view:v1\n" + raw))
 	return raw + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
@@ -69,8 +73,19 @@ func (s *stage) claims(raw string) (viewClaims, bool) {
 	mac := hmac.New(sha256.New, s.viewKey[:])
 	_, _ = mac.Write([]byte("dombrowser:view:v1\n" + parts[0]))
 	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || !hmac.Equal(sig, mac.Sum(nil)) {
+	if err != nil {
 		return c, false
+	}
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		if !s.clientEnabled {
+			return c, false
+		}
+		mac = hmac.New(sha256.New, s.clientViewKey[:])
+		_, _ = mac.Write([]byte("dombrowser:view:v1\n" + parts[0]))
+		if !hmac.Equal(sig, mac.Sum(nil)) {
+			return c, false
+		}
+		c.client = true
 	}
 	b, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil || json.Unmarshal(b, &c) != nil || c.Session == "" || (c.Mode != "control" && c.Mode != "watch") || c.Exp <= time.Now().Unix() {
@@ -81,7 +96,7 @@ func (s *stage) claims(raw string) (viewClaims, bool) {
 func (s *stage) openState(id string, st *session) map[string]any {
 	v := st.state(st.active).(map[string]any)
 	if len(s.viewPage) > 0 {
-		v["viewer_url"] = "/view#" + s.viewToken(id, "control")
+		v["viewer_url"] = s.viewerURL(id, "control")
 	}
 	return v
 }
@@ -93,11 +108,17 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed {
+	if st.closed || c.client != st.handoff {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}
-	st.last = time.Now()
+	st.clearExpiredReturn()
+	if st.returning != nil {
+		st.mu.Unlock()
+		return nil, errors.New("browser ownership is being transferred")
+	}
+	st.syncTabs()
+	st.touch()
 	return st, nil
 }
 
@@ -128,22 +149,24 @@ type canonicalPixels struct {
 	Full     bool              `json:"full"`
 }
 type canonicalFrame struct {
-	SessionID       string            `json:"session_id"`
-	Generation      uint64            `json:"generation"`
-	URL             string            `json:"url"`
-	Cursor          int               `json:"cursor"`
-	Reset           bool              `json:"reset"`
-	More            bool              `json:"more"`
-	Events          []json.RawMessage `json:"events"`
-	EventsGzip      string            `json:"events_gz,omitempty"`
-	ActiveTab       string            `json:"active_tab"`
-	Tabs            []viewTab         `json:"tabs"`
-	Viewport        viewPort          `json:"viewport"`
-	Pixels          canonicalPixels   `json:"pixels"`
-	DisplayRevision uint64            `json:"display_revision"`
-	ResourceOrigin  string            `json:"resourceOrigin,omitempty"`
-	Fallback        bool              `json:"fallback,omitempty"`
-	FallbackReason  string            `json:"fallback_reason,omitempty"`
+	SessionID        string            `json:"session_id"`
+	Generation       uint64            `json:"generation"`
+	URL              string            `json:"url"`
+	Cursor           int               `json:"cursor"`
+	Reset            bool              `json:"reset"`
+	More             bool              `json:"more"`
+	Events           []json.RawMessage `json:"events"`
+	EventsGzip       string            `json:"events_gz,omitempty"`
+	ActiveTab        string            `json:"active_tab"`
+	Tabs             []viewTab         `json:"tabs"`
+	Viewport         viewPort          `json:"viewport"`
+	Pixels           canonicalPixels   `json:"pixels"`
+	DisplayRevision  uint64            `json:"display_revision"`
+	ResourceOrigin   string            `json:"resourceOrigin,omitempty"`
+	Fallback         bool              `json:"fallback,omitempty"`
+	FallbackReason   string            `json:"fallback_reason,omitempty"`
+	NativeMedia      bool              `json:"native_media,omitempty"`
+	ResourceRevision uint64            `json:"resourceRevision,omitempty"`
 }
 
 func (st *session) tabInfo() ([]viewTab, engine.TabInfo, error) {
@@ -170,34 +193,33 @@ func (st *session) tabInfo() ([]viewTab, engine.TabInfo, error) {
 }
 func (s *stage) batch(id string, st *session, after *int, origin string) (canonicalFrame, error) {
 	var f canonicalFrame
+	st.syncTabs()
 	t := st.tabs[st.active]
 	if t == nil {
 		return f, errors.New("no active tab")
 	}
 	v := &st.view
-	b, err := t.Mirror(v.sourceGen, v.count)
+	if v.tab != st.active {
+		t.ResetNativeMedia()
+	}
+	b, err := t.MirrorStatus()
 	if err != nil {
 		return f, err
 	}
-	if v.tab != st.active || v.sourceGen != b.Generation || b.Reset {
+	if v.tab != st.active || v.sourceGen != b.Generation {
 		v.tab = st.active
 		v.sourceGen = b.Generation
 		v.generation++
 		v.base = v.cursor + 1
-		b, err = t.Mirror(0, 0)
-		if err != nil {
-			return f, err
-		}
-		v.sourceGen = b.Generation
 	}
-	v.count = b.Cursor
-	v.cursor = v.base + b.Cursor
+	v.count = b.Total
+	v.cursor = v.base + b.Total
 	reset := after == nil || *after < v.base || *after > v.cursor
 	start := 0
 	if !reset {
 		start = *after - v.base
 	}
-	b, err = t.Mirror(v.sourceGen, start)
+	b, err = t.MirrorLimit(v.sourceGen, start, 3_000_000)
 	if err != nil {
 		return f, err
 	}
@@ -210,34 +232,21 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 		reset = true
 		start = 0
 	}
-	v.count = b.Cursor
-	v.cursor = v.base + b.Cursor
+	v.count = b.Total
+	v.cursor = v.base + b.Total
 	tabs, info, err := st.tabInfo()
 	if err != nil {
 		return f, err
 	}
 	port := viewPort{info.Width, info.Height}
-	f = canonicalFrame{SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.cursor, Reset: reset, Events: b.Events, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f = canonicalFrame{SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f.NativeMedia = s.engine.NativeMediaEnabled()
+	f.ResourceRevision = t.ResourceRevision()
 	if f.Events == nil {
 		f.Events = []json.RawMessage{}
 	}
-	// Match the existing 3 MB logical wire batch budget; always permit one
-	// full snapshot event. Preserve global monotonic cursors across tabs.
+	// The history decodes only this wire batch. Unsent events stay compressed.
 	if b.Ready && !v.forcePixels {
-		size := 0
-		n := 0
-		for _, e := range f.Events {
-			if n > 0 && size+len(e) > 3_000_000 {
-				break
-			}
-			n++
-			size += len(e)
-		}
-		if n < len(f.Events) {
-			f.Events = f.Events[:n]
-			f.Cursor = v.base + start + n
-			f.More = true
-		}
 		// Draw only the real graphical regions on top of the DOM mirror.
 		regions, err := t.PixelRegions()
 		if err == nil {
@@ -351,6 +360,10 @@ func (s *stage) origin(r *http.Request) string {
 func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 	path := r.URL.Path
 	if path == "/" {
+		if !s.preview {
+			http.NotFound(w, r)
+			return true
+		}
 		if r.Method != "GET" {
 			w.WriteHeader(405)
 			return true
@@ -408,7 +421,16 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 	defer st.mu.Unlock()
 	switch path {
 	case "/view-api/hello":
-		u, _ := st.tabs[st.active].URL()
+		tab := st.tabs[st.active]
+		if tab == nil {
+			viewError(w, errors.New("no live browser tab"))
+			return true
+		}
+		u, err := tab.URL()
+		if err != nil {
+			viewError(w, err)
+			return true
+		}
 		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u}})
 		return true
 	case "/view-api/rpc":
@@ -472,42 +494,65 @@ func viewError(w http.ResponseWriter, err error) {
 }
 
 type viewArgs struct {
-	SessionID   string  `json:"session_id"`
-	View        string  `json:"view"`
-	After       *int    `json:"after"`
-	Action      string  `json:"action"`
-	Target      string  `json:"target"`
-	TabID       string  `json:"tab_id"`
-	ExpectedTab string  `json:"expected_tab"`
-	Value       string  `json:"value"`
-	Key         string  `json:"key"`
-	URL         string  `json:"url"`
-	EditID      string  `json:"edit_id"`
-	X           float64 `json:"x"`
-	Y           float64 `json:"y"`
-	DX          float64 `json:"dx"`
-	DY          float64 `json:"dy"`
-	Width       int64   `json:"width"`
-	Height      int64   `json:"height"`
+	SessionID   string   `json:"session_id"`
+	View        string   `json:"view"`
+	After       *int     `json:"after"`
+	Action      string   `json:"action"`
+	Target      string   `json:"target"`
+	TabID       string   `json:"tab_id"`
+	ExpectedTab string   `json:"expected_tab"`
+	Value       string   `json:"value"`
+	Key         string   `json:"key"`
+	URL         string   `json:"url"`
+	EditID      string   `json:"edit_id"`
+	X           float64  `json:"x"`
+	Y           float64  `json:"y"`
+	DX          float64  `json:"dx"`
+	DY          float64  `json:"dy"`
+	Width       int64    `json:"width"`
+	Height      int64    `json:"height"`
+	MediaTime   *float64 `json:"media_time"`
+	MediaRate   *float64 `json:"media_rate"`
+	MediaVolume *float64 `json:"media_volume"`
+	MediaMuted  *bool    `json:"media_muted"`
 }
 
 var domRef = regexp.MustCompile(`^(\d+)\.d(\d+)$`)
 
 func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
-	if a.ExpectedTab != "" && a.ExpectedTab != st.active {
+	if st.profile != "" {
+		st.profileDirty = true
+	}
+	started := time.Now()
+	defer func() { st.metrics.actions.Add(1); st.metrics.actionNanos.Add(uint64(time.Since(started))) }()
+	st.clearExpiredReturn()
+	if st.returning != nil {
+		return nil, errors.New("browser ownership is being transferred")
+	}
+	// A window may close itself after the viewer last observed it. Creating a
+	// replacement needs no current tab; keep stale-tab protection for actions
+	// that operate on an existing page.
+	recovering := a.Action == "tab_new" && st.tabs[st.active] == nil
+	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering {
 		return nil, errors.New("active browser tab changed")
 	}
 	t := st.tabs[st.active]
-	if t == nil {
+	if t == nil && a.Action != "tab_new" {
 		return nil, errors.New("no active tab")
 	}
 	v := &st.view
+	if t != nil && strings.HasPrefix(a.Action, "tab_") {
+		t.ResetNativeMedia()
+	}
 	defer v.wake()
 	reply := map[string]any{"ok": true, "session_id": id, "generation": v.generation}
 	var err error
 	switch a.Action {
 	case "tab_new":
 		u := a.URL
+		if u == "" {
+			u = st.startURL
+		}
 		if u == "" {
 			if st.browser.Public() {
 				u = "about:blank"
@@ -562,6 +607,7 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 			return nil, errors.New("invalid display mode")
 		}
 		v.forcePixels = a.Value == "pixels"
+		t.ResetNativeMedia()
 		v.displayRevision++
 		v.tab = ""
 		reply["display_mode"], reply["display_revision"] = a.Value, v.displayRevision
@@ -582,6 +628,19 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 		err = t.Key(a.Key)
 	case "type":
 		err = t.InsertText(a.Value)
+	case "media":
+		match := domRef.FindStringSubmatch(a.Target)
+		if len(match) != 3 {
+			return nil, errors.New("invalid media element reference")
+		}
+		epoch, _ := strconv.ParseUint(match[1], 10, 64)
+		node, _ := strconv.ParseInt(match[2], 10, 64)
+		if epoch != v.generation || v.tab != st.active || t.MirrorGeneration() != v.sourceGen {
+			return nil, errors.New("stale media element; read current snapshot")
+		}
+		state, e := t.MediaAction(node, v.sourceGen, engine.MediaAction{Operation: a.Value, URL: a.URL, Time: a.MediaTime, Rate: a.MediaRate, Volume: a.MediaVolume, Muted: a.MediaMuted})
+		err = e
+		reply["native"], reply["paused"], reply["currentTime"], reply["playbackRate"], reply["volume"], reply["muted"] = state.Native, state.Paused, state.CurrentTime, state.PlaybackRate, state.Volume, state.Muted
 	case "click", "fill", "select", "focus", "press", "scroll_to":
 		match := domRef.FindStringSubmatch(a.Target)
 		if len(match) != 3 {
@@ -614,6 +673,22 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 }
 
 func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string, send func(canonicalFrame) error) error {
+	st, err := s.lockView(c)
+	if err != nil {
+		return err
+	}
+	st.viewers++
+	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		st.viewers--
+		// A manual return freezes user actions and closes its stream. That
+		// bookkeeping must not invalidate the already prepared state.
+		if st.returning == nil && !st.closed {
+			st.touch()
+		}
+		st.mu.Unlock()
+	}()
 	var after *int
 	var previous [32]byte
 	for ctx.Err() == nil && c.Exp > time.Now().Unix() {
@@ -621,6 +696,8 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 		if err != nil {
 			return err
 		}
+		tabChange := st.browser.TabsSignal()
+		st.syncTabs()
 		change := st.view.signal()
 		t := st.tabs[st.active]
 		if t == nil {
@@ -663,6 +740,7 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 		case <-ctx.Done():
 		case <-change:
 		case <-domChange:
+		case <-tabChange:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -741,7 +819,11 @@ func (s *stage) canonicalWS(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		return ws.WriteMessage(typ, b)
+		if err := ws.WriteMessage(typ, b); err != nil {
+			return err
+		}
+		st.metrics.viewerBytes.Add(uint64(len(b)))
+		return nil
 	})
 }
 func (s *stage) canonicalSSE(w http.ResponseWriter, r *http.Request, c viewClaims) {
@@ -771,7 +853,9 @@ func (s *stage) canonicalSSE(w http.ResponseWriter, r *http.Request, c viewClaim
 			return err
 		}
 		_ = ctl.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, err = fmt.Fprintf(w, "event: mirror\ndata: %s\n\n", b); err != nil {
+		n, err := fmt.Fprintf(w, "event: mirror\ndata: %s\n\n", b)
+		st.metrics.viewerBytes.Add(uint64(n))
+		if err != nil {
 			return err
 		}
 		return ctl.Flush()

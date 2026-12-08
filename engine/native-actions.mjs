@@ -43,11 +43,15 @@ export async function nativeAction(session,backendNodeId,args,target={}){
       if(target.frame){
         const owner=await target.frame.frameElement();
         try{
+          // Wait for the containing frame's composited position before trusted
+          // input. A newly attached OOPIF can otherwise hit its parent element.
+          await owner.waitForElementState('stable',{timeout:4000});
           const box=await owner.boundingBox();
-          const size=await owner.evaluate(e=>({w:e.offsetWidth,h:e.offsetHeight,left:e.clientLeft,top:e.clientTop}));
-          if(!box||!size.w||!size.h)throw Error('Frame is not visible');
-          point.x=box.x+(size.left+point.x)*box.width/size.w;
-          point.y=box.y+(size.top+point.y)*box.height/size.h;
+          if(!box||!box.width||!box.height)throw Error('Frame is not visible');
+          // CDP target-viewport quads use the same frame-position translation
+          // as Playwright; do not apply its border and scale a second time.
+          point.x+=box.x;
+          point.y+=box.y;
         }finally{await owner.dispose();}
         // Confirm every containing iframe is visible and not covered in its
         // parent document before sending any trusted mouse input.

@@ -1,0 +1,357 @@
+package main
+
+// The client-first adapter keeps its existing UI, cookie jar and guarded
+// transport. This authenticated boundary transfers only browser ownership.
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	engine "github.com/megamen32/dombrowser/go-engine"
+)
+
+const returnBudget = 6 * 1024 * 1024
+
+type returnState struct {
+	Token     string              `json:"return_token"`
+	URL       string              `json:"url"`
+	State     engine.StorageState `json:"storageState"`
+	Expires   time.Time           `json:"-"`
+	Activity  uint64              `json:"-"`
+	Idle      time.Duration       `json:"-"`
+	stateJSON []byte
+}
+type returnReceipt struct {
+	token   string
+	expires time.Time
+}
+type clientRequest struct {
+	SessionID   string                    `json:"session_id"`
+	Token       string                    `json:"return_token"`
+	URL         string                    `json:"url"`
+	Mode        string                    `json:"mode"`
+	IdleMS      int64                     `json:"idleMs"`
+	State       *engine.StorageState      `json:"storageState"`
+	Environment *engine.ClientEnvironment `json:"environment"`
+}
+
+func (s *stage) configureClient(secret string) error {
+	secret = strings.TrimSpace(secret)
+	if len(secret) < 32 {
+		return errors.New("dedicated client adapter credential must contain at least 32 characters")
+	}
+	if err := s.pool.validateMCPSecret(secret); err != nil {
+		return err
+	}
+	if s.mcpKey == sha256.Sum256([]byte(secret)) {
+		return errors.New("client adapter and MCP credentials must be distinct")
+	}
+	s.clientKey = sha256.Sum256([]byte("Engine " + secret))
+	s.clientViewKey = sha256.Sum256([]byte("dombrowser:view-key:v1\n" + secret))
+	s.clientEnabled = true
+	s.returns = map[string]returnReceipt{}
+	return nil
+}
+
+func (st *session) clearExpiredReturn() {
+	if st.returning != nil && time.Now().After(st.returning.Expires) {
+		st.returning = nil
+	}
+}
+
+func (s *stage) lockClient(id string) (*session, error) {
+	s.mu.Lock()
+	st := s.sessions[id]
+	s.mu.Unlock()
+	if st == nil {
+		return nil, errors.New("unknown client-first browser session")
+	}
+	st.mu.Lock()
+	if st.closed || !st.handoff || st.mcpOwned {
+		st.mu.Unlock()
+		return nil, errors.New("unknown client-first browser session")
+	}
+	st.clearExpiredReturn()
+	st.syncTabs()
+	return st, nil
+}
+
+func (st *session) idleEligible(idle time.Duration) bool {
+	return idle > 0 && st.handoff && !st.closed && st.returning == nil && st.viewers == 0 && len(st.tabs) == 1 &&
+		time.Since(st.last) >= idle && st.browser.PendingWrites() == 0 && !st.browser.HasOpenSockets()
+}
+
+func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, "/internal/client/") {
+		return false
+	}
+	if !s.clientEnabled {
+		http.NotFound(w, r)
+		return true
+	}
+	got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+	if subtle.ConstantTimeCompare(got[:], s.clientKey[:]) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return true
+	}
+	if r.Method != "POST" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return true
+	}
+	var a clientRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil {
+		problem(w, 400, errors.New("invalid client adapter request"))
+		return true
+	}
+	if a.IdleMS < 0 || a.IdleMS > 86_400_000 {
+		problem(w, 400, errors.New("invalid idle duration"))
+		return true
+	}
+	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
+	if op == "capacity" {
+		writeJSON(w, s.capacity())
+		return true
+	}
+	if op == "open" {
+		if a.Mode == "" {
+			a.Mode = "dom"
+		}
+		if a.Mode != "dom" && a.Mode != "pixels" {
+			problem(w, 400, errors.New("invalid display mode"))
+			return true
+		}
+		if !fixtureURL(a.URL) {
+			if err := engine.ValidatePublicURL(a.URL); err != nil {
+				problem(w, 400, err)
+				return true
+			}
+		}
+		id, st, err := s.createWithState(false, a.URL, a.State, a.Environment)
+		if err != nil {
+			problem(w, 503, err)
+			return true
+		}
+		st.mu.Lock()
+		if r.Context().Err() != nil {
+			s.expire(id, st)
+			st.mu.Unlock()
+			return true
+		}
+		st.handoff = true
+		st.expires = time.Now().Add(12 * time.Hour)
+		st.view.forcePixels = a.Mode == "pixels"
+		st.touch()
+		st.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"session_id": id, "url": a.URL, "viewer_url": s.publicBase + "/view#" + signViewToken(s.clientViewKey, id, "control")}); err != nil {
+			st.mu.Lock()
+			s.expire(id, st)
+			st.mu.Unlock()
+		}
+		return true
+	}
+	if op == "commit-return" && s.returnCommitted(a.SessionID, a.Token) {
+		writeJSON(w, map[string]bool{"closed": true})
+		return true
+	}
+	st, err := s.lockClient(a.SessionID)
+	if err != nil {
+		// A duplicate may have checked the receipt before the first commit
+		// completed, then waited for that commit's session lock.
+		if op == "commit-return" && s.returnCommitted(a.SessionID, a.Token) {
+			writeJSON(w, map[string]bool{"closed": true})
+			return true
+		}
+		if op == "status" {
+			writeJSON(w, map[string]bool{"idle": false, "closed": true})
+		} else {
+			problem(w, 404, err)
+		}
+		return true
+	}
+	defer st.mu.Unlock()
+	switch op {
+	case "status":
+		writeJSON(w, map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false})
+	case "prepare-return":
+		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond)
+		if err != nil {
+			problem(w, 409, err)
+			return true
+		}
+		writeJSON(w, map[string]any{"session_id": a.SessionID, "return_token": prepared.Token, "url": prepared.URL, "storageState": prepared.State})
+	case "cancel-return":
+		if st.returning != nil && sameToken(st.returning.Token, a.Token) {
+			st.returning = nil
+		}
+		writeJSON(w, map[string]bool{"cancelled": true})
+	case "commit-return":
+		if err := s.commitReturn(a.SessionID, st, a.Token); err != nil {
+			problem(w, 409, err)
+			return true
+		}
+		writeJSON(w, map[string]bool{"closed": true})
+	case "expire":
+		s.expire(a.SessionID, st)
+		if !st.closed {
+			problem(w, 503, errors.New("browser close failed"))
+			return true
+		}
+		writeJSON(w, map[string]bool{"closed": true})
+	default:
+		http.NotFound(w, r)
+	}
+	return true
+}
+
+func sameToken(a, b string) bool {
+	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// The session remains alive until the adapter has validated the inverse
+// cookie conversion. An interrupted preparation expires and can be retried.
+func (s *stage) prepareReturn(st *session, idle time.Duration) (*returnState, error) {
+	if st.returning != nil {
+		return st.returning, nil
+	}
+	if len(st.tabs) != 1 {
+		return nil, errors.New("leave one tab open before returning to the client")
+	}
+	if idle > 0 && !st.idleEligible(idle) {
+		return nil, errors.New("browser session is not idle")
+	}
+	if st.browser.PendingWrites() != 0 {
+		return nil, errors.New("the page still has active writes; retry when they complete")
+	}
+	t := st.tabs[st.active]
+	if idle > 0 {
+		safe, err := t.CanReturnToClient()
+		if err != nil || !safe {
+			return nil, errors.New("page state cannot be reloaded safely")
+		}
+	}
+	u, err := t.URL()
+	if err != nil {
+		return nil, err
+	}
+	state, err := st.browser.StorageState()
+	if err != nil {
+		return nil, err
+	}
+	if err := engine.ClientStorageTransferable(state); err != nil {
+		return nil, err
+	}
+	if idle > 0 && !engine.StorageCanReturn(u, state) {
+		return nil, errors.New("browser storage cannot be preserved by this client")
+	}
+	raw, err := json.Marshal(state)
+	if err != nil || len(raw) > returnBudget {
+		return nil, errors.New("storage exceeds the handoff budget")
+	}
+	nowURL, err := t.URL()
+	if err != nil || nowURL != u || st.browser.PendingWrites() != 0 {
+		return nil, errors.New("page changed during transfer; retry")
+	}
+	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw}
+	return st.returning, nil
+}
+
+func (s *stage) commitReturn(id string, st *session, ticket string) error {
+	p := st.returning
+	if p == nil || !sameToken(p.Token, ticket) {
+		return errors.New("return preparation expired or changed")
+	}
+	fail := func(err error) error { st.returning = nil; return err }
+	if st.activity != p.Activity || len(st.tabs) != 1 || st.browser.PendingWrites() != 0 {
+		return fail(errors.New("browser changed during transfer; retry"))
+	}
+	t := st.tabs[st.active]
+	u, err := t.URL()
+	if err != nil || u != p.URL {
+		return fail(errors.New("page changed during transfer; retry"))
+	}
+	if p.Idle > 0 {
+		safe, err := t.CanReturnToClient()
+		if err != nil || !safe || st.viewers != 0 || st.browser.HasOpenSockets() {
+			return fail(errors.New("browser is no longer safe to return automatically"))
+		}
+	}
+	// The consumer conversion crossed a process boundary. Check again before
+	// closing so a background cookie/storage mutation is never discarded.
+	state, err := st.browser.StorageState()
+	if err != nil {
+		return fail(err)
+	}
+	raw, err := json.Marshal(state)
+	if err != nil || !bytes.Equal(raw, p.stateJSON) || st.browser.PendingWrites() != 0 {
+		return fail(errors.New("storage changed during transfer; retry"))
+	}
+	st.syncTabs()
+	if st.activity != p.Activity || len(st.tabs) != 1 || st.tabs[st.active] != t {
+		return fail(errors.New("browser tabs changed during transfer; retry"))
+	}
+	u, err = t.URL()
+	if err != nil || u != p.URL || st.browser.PendingWrites() != 0 {
+		return fail(errors.New("page changed during transfer; retry"))
+	}
+	if p.Idle > 0 {
+		safe, err := t.CanReturnToClient()
+		if err != nil || !safe || st.viewers != 0 || st.browser.HasOpenSockets() {
+			return fail(errors.New("browser is no longer safe to return automatically"))
+		}
+	}
+	if err := s.saveSessionProfile(st); err != nil {
+		return fail(err)
+	}
+	if err := st.browser.Close(); err != nil {
+		return fail(err)
+	}
+	st.closed = true
+	st.returning = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Publish the receipt and remove the live session atomically. Otherwise a
+	// retry could observe neither while the first commit is completing.
+	s.pruneReturnsLocked()
+	s.returns[id] = returnReceipt{token: ticket, expires: time.Now().Add(time.Minute)}
+	if s.sessions[id] == st {
+		delete(s.sessions, id)
+	}
+	return nil
+}
+
+func (s *stage) pruneReturnsLocked() {
+	for id, r := range s.returns {
+		if time.Now().After(r.expires) {
+			delete(s.returns, id)
+		}
+	}
+	if s.returns == nil {
+		s.returns = map[string]returnReceipt{}
+	}
+	// Tombstones contain no browser state and remain bounded under churn.
+	if len(s.returns) >= 1024 {
+		oldest, at := "", time.Now().Add(2*time.Minute)
+		for id, r := range s.returns {
+			if r.expires.Before(at) {
+				oldest, at = id, r.expires
+			}
+		}
+		delete(s.returns, oldest)
+	}
+}
+
+func (s *stage) returnCommitted(id, ticket string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneReturnsLocked()
+	r, ok := s.returns[id]
+	return ok && sameToken(r.token, ticket)
+}

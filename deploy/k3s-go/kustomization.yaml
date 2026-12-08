@@ -1,0 +1,11 @@
+# Explicit opt-in; the parent kustomization remains the original Node pool.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k3s
+images:
+  - name: dombrowser
+    newName: dombrowser
+    newTag: go-pool
+patches:
+  - path: go-workers.yaml

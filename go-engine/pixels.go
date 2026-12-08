@@ -52,7 +52,8 @@ func (t *Tab) PixelRegions() ([]PixelRegion, error) {
 	err := t.withTab(func() error {
 		gen := t.MirrorGeneration()
 		return t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
-			args, _ := json.Marshal(map[string]any{"whole": false, "resourceMode": true, "frameMode": true, "semanticIds": []int{}, "nativeMedia": []any{}})
+			semantic, fallback := t.framePixelPolicy(ctx, gen)
+			args, _ := json.Marshal(map[string]any{"whole": false, "resourceMode": true, "frameMode": true, "semanticIds": semantic, "fallbackIds": fallback, "nativeMedia": t.readyNativeMedia(gen)})
 			g, err := chromedp.Evaluate[pixelGeometry]("("+t.session.engine.pixelGeometry+")("+string(args)+")")(ctx, c)
 			if err != nil {
 				return err
