@@ -26,7 +26,7 @@ test('real public client-first viewer and handoff',{timeout:110000},async()=>{
   dir=await mkdtemp(join(tmpdir(),'dombrowser-client-viewer-'));
   const server=http.createServer();server.listen(0,'127.0.0.1');await once(server,'listening');const port=server.address().port;await new Promise(r=>server.close(r));
   const origin='http://127.0.0.1:'+port,mirror='http://localhost:'+port,socket=join(dir,'control.sock');
-  child=spawn(process.execPath,['viewer-server.mjs'],{env:{...process.env,PORT:String(port),CLIENT_FIRST_ORIGIN:origin,CLIENT_FIRST_MIRROR_ORIGIN:mirror,CLIENT_FIRST_SOCKET:socket,CLIENT_FIRST_HANDOFF:'1',DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_RESOURCE_ORIGIN:mirror,DOM_MIRROR_RESOURCE_PROXY_V2:'1',DOM_MIRROR_FRAME_DOM:'1',DOM_MIRROR_NATIVE_MEDIA:'1'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['viewer-server.mjs'],{env:{...process.env,PORT:String(port),CLIENT_FIRST_ORIGIN:origin,CLIENT_FIRST_MIRROR_ORIGIN:mirror,CLIENT_FIRST_SOCKET:socket,CLIENT_FIRST_HANDOFF:process.env.CLIENT_FIRST_SKIP_HANDOFF==='1'?'0':'1',DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_RESOURCE_ORIGIN:mirror,DOM_MIRROR_RESOURCE_PROXY_V2:'1',DOM_MIRROR_FRAME_DOM:'1',DOM_MIRROR_NATIVE_MEDIA:'1'},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',d=>{if(process.env.CLIENT_FIRST_DEBUG==='1')console.log(String(d).slice(0,1000));});child.stderr.on('data',d=>errors.push(String(d).slice(0,200)));
   let ready=false;
   for(let i=0;i<80;i++){try{const r=await fetch(origin);if(r.ok){ready=true;break}}catch{}await delay(100)}
@@ -44,16 +44,42 @@ test('real public client-first viewer and handoff',{timeout:110000},async()=>{
   try{
    await page.locator('body[data-phase=client]').waitFor({timeout:15000});
    await page.frameLocator('#page').getByText(expected,{exact:false}).first().waitFor({timeout:45000});
-  }catch(e){console.log(JSON.stringify({status:await page.locator('#status').textContent(),frame:await page.locator('#page').evaluate(f=>({url:f.contentWindow?.location?.href?.split('/~/sj/')[0],text:f.contentDocument?.body?.innerText?.slice(0,350),title:f.contentDocument?.title})).catch(e=>({error:e.message})),failures:failures.slice(-12),transport:network.reduce((a,x)=>(a[x]=(a[x]||0)+1,a),{}),childErrors:errors.slice(-4)}));throw e}
+  }catch(e){console.log(JSON.stringify({status:await page.locator('#state').textContent(),frame:await page.locator('#page').evaluate(f=>({url:f.contentWindow?.location?.href?.split('/~/sj/')[0],text:f.contentDocument?.body?.innerText?.slice(0,350),title:f.contentDocument?.title})).catch(e=>({error:e.message})),failures:failures.slice(-12),transport:network.reduce((a,x)=>(a[x]=(a[x]||0)+1,a),{}),childErrors:errors.slice(-4)}));throw e}
   console.log(JSON.stringify({client:true,site:new URL(target).hostname,title:await page.locator('#page').evaluate(f=>f.contentDocument.title),transport:network.length,expectedText:expected}));
+  // Real browser geometry and interaction, not merely shared class names.
+  const layout=await page.evaluate(()=>{
+   const r=id=>document.querySelector(id).getBoundingClientRect();
+   const n=r('#nav'),t=r('#tabbar'),f=r('#page');
+   return {floating:innerHeight-n.bottom<=12&&Math.abs(n.left+n.width/2-innerWidth/2)<2,top:t.top<16,full:f.width===innerWidth&&f.height===innerHeight,rounded:getComputedStyle(document.querySelector('#nav')).borderRadius==='999px'};
+  });
+  assert.deepEqual(layout,{floating:true,top:true,full:true,rounded:true});
+  await page.locator('#display').click();
+  assert.equal(await page.locator('#mode-menu [data-mode=scramjet]').getAttribute('aria-checked'),'true');
+  assert.equal(await page.locator('#mode-menu [data-mode=dom]').isDisabled(),process.env.CLIENT_FIRST_SKIP_HANDOFF==='1');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#mode-menu').isVisible(),false);
+  const old=await page.locator('#tabs').inputValue();
+  await page.locator('#tab-new').click();
+  assert.equal(await page.locator('#tabs option').count(),2);
+  assert.equal(await page.locator('#address').inputValue(),'');
+  assert.notEqual(await page.locator('#tabs').inputValue(),old);
+  await page.locator('#tabs').selectOption(old);
+  await page.frameLocator('#page').getByText(expected,{exact:false}).first().waitFor({timeout:15000});
+  assert.equal(await page.locator('#address').inputValue(),target);
+  await page.locator('#tabs').selectOption({index:1});
+  await page.locator('#tab-close').click();
+  assert.equal(await page.locator('#tabs option').count(),1);
+  assert.equal(await page.locator('#tabs').inputValue(),old);
+  console.log('PASS canonical floating chrome, mode menu, local tabs and retained page');
   if(process.env.CLIENT_FIRST_SKIP_HANDOFF==='1')return;
   const before=Date.now();
   while(Date.now()-before<12000){
-   await page.locator('#handoff').click();
+   await page.locator('#display').click();
+   await page.locator('#mode-menu [data-mode=dom]').click();
    await delay(500);
    if(page.url().startsWith(mirror)||['transferring','failed'].includes(await page.locator('body').getAttribute('data-phase')))break;
   }
-  try{await page.waitForURL(u=>u.origin===mirror,{timeout:35000});}catch(e){console.log(JSON.stringify({handoffStatus:await page.locator('#status').textContent().catch(()=>null),phase:await page.locator('body').getAttribute('data-phase').catch(()=>null),failures:failures.slice(-10),childErrors:errors.slice(-4)}));throw e}
+  try{await page.waitForURL(u=>u.origin===mirror,{timeout:35000});}catch(e){console.log(JSON.stringify({handoffStatus:await page.locator('#state').textContent().catch(()=>null),phase:await page.locator('body').getAttribute('data-phase').catch(()=>null),failures:failures.slice(-10),childErrors:errors.slice(-4)}));throw e}
   await page.frameLocator('#surface iframe').getByText(expected,{exact:false}).first().waitFor({timeout:25000});
   console.log('PASS actual public site and server Chromium handoff');
  }finally{

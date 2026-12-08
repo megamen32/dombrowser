@@ -16,3 +16,16 @@
 body[data-readonly] #surface{pointer-events:none}body[data-readonly] #surface *{pointer-events:none!important}body[data-readonly] #nav,body[data-readonly] #tab-new,body[data-readonly] #tab-close{display:none}
 
 #nav #display[aria-busy=true]{color:#f5c451;background:#f5c45126;cursor:progress}body:has(#display[aria-busy=true]) .foot #state{color:#f5c451}
+
+/* Client-first uses the same floating chrome and a local page surface. */
+body[data-client-first] #surface>iframe{width:100%;height:100%;position:absolute;inset:0}
+body[data-client-first] #surface>iframe[hidden]{display:none}
+#mode-menu{position:fixed;bottom:calc(var(--bar-bottom) + 52px);left:50%;transform:translateX(-50%);z-index:10002;width:224px;max-width:calc(100% - 16px);padding:5px;border:1px solid #ffffff25;border-radius:16px;background:rgba(28,30,34,.97);color:#f6f6f7;box-shadow:0 3px 15px #0003;backdrop-filter:blur(18px)}
+#mode-menu[hidden]{display:none}
+#mode-menu button{display:block;width:100%;text-align:left;padding:9px 12px;border:0;border-radius:10px;background:transparent;color:inherit;font:inherit;cursor:pointer}
+#mode-menu button:enabled:hover{background:#ffffff20}
+#mode-menu button[aria-checked=true]{color:#44d07b;background:#44d07b19}
+#mode-menu button:disabled{opacity:.42;cursor:default}
+#mode-menu small{display:block;padding:5px 12px;color:#aeb0b3;font-size:11px}
+
+#mode-menu small[hidden]{display:none}

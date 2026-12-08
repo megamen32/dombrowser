@@ -14,6 +14,18 @@ function assemble(host){
  .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
 }
 export function buildViewer(){return assemble('');}
+// The client-side executor uses the identical navigation shell. It replaces
+// only the runtime scripts, never the canonical chrome or stylesheet.
+export function buildClientViewer(){
+ return read('widget.html')
+  .replace('<body>','<body data-client-first>')
+  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
+  .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/scramjet/scramjet.js"></script><script src="/controller/controller.api.js"></script>')
+  .replace('<script>/* DOM_INPUT_SYNC */</script>','')
+  .replace('<script>/* DOM_LIVE_HOST */</script>','')
+  .replace('<script>/* DOM_MIRROR_VIEW */</script>','<script src="/viewer.js"></script>');
+}
+
 // The standalone /view page: same viewer, plus the live HTTP/SSE transport
 // installed before the view script subscribes to it.
 export function buildLiveViewer(){
