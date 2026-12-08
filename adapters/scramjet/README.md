@@ -58,8 +58,7 @@ alone. The original loopback fixture remains the deterministic handoff test.
 
 ## Server handoff and mode icons
 
-The canonical navigation bar offers separate Scramjet (lightning), DOM
-(tree), and Screen (monitor) buttons. A local handoff stops new upstream
+The canonical navigation bar has one mode button with the active mode icon. It opens a compact menu with Scramjet (lightning), DOM (tree), and Screen (monitor). A local handoff stops new upstream
 requests, drains existing writes, removes the local frame, and opens an
 ephemeral server context with the current URL, matching cookies, and
 active-origin localStorage. The server acknowledges on navigation commit;
@@ -71,7 +70,7 @@ client ownership; repeated successful handoff requests return the same
 viewer URL.
 
 The deployed viewer requires one tab for handoff in either direction.
-DOM and Screen share the same server executor. The lightning button
+DOM and Screen share the same server executor. Choosing Scramjet in the mode menu
 returns either server mode to Scramjet: flush pending input, serialize the
 transfer behind server actions, wait for active write requests, export
 the active site's cookies and localStorage, and close the server context

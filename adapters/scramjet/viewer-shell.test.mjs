@@ -21,6 +21,8 @@ test('client-first uses the canonical DOMBrowser floating shell, not a second UI
   assert.ok(!button.includes(' hidden'),'visible mode icon '+id);
  }
  assert.match(bundle.buildLiveViewer(true),/data-server-viewer data-three-modes/);
+ assert.ok(html.includes(readFileSync(new URL('../../engine/mode-picker.js',import.meta.url),'utf8').trim()));
+ assert.doesNotMatch(bundle.buildViewer(),/toggle.id='mode-toggle'/);
  assert.match(html,/src="\/viewer\.js"/);
  assert.doesNotMatch(html,/\/\* (?:RRWEB_BUNDLE|DOM_INPUT_SYNC|DOM_MIRROR_VIEW|DOM_LIVE_HOST) \*\//);
  assert.doesNotMatch(html,/<header>/);
