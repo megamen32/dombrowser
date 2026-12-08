@@ -8,7 +8,7 @@
   else token=sessionStorage.getItem('dombrowser:view-token')||'';
  }catch{}
  history.replaceState(null,'',location.pathname);
- let listener,session='',mode='push',stream=null,retry,started=false;
+ let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false;
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
  const error=e=>{const el=document.querySelector('#error');if(el)el.textContent=' '+(e?.message||String(e));};
  const headers={'Content-Type':'application/json','Authorization':'View '+token};
@@ -19,10 +19,52 @@
   return r;
  }
  function transport(next){if(mode!==next){mode=next;emit('dom-browser/transport',{mode});}}
+ function receive(event,value){
+  if(event==='mirror'&&value.session_id===session)emit('dom-browser/batch',value);
+  else if(event==='browser-error')error(value.message);
+ }
+ function decodeBinary(buffer){
+  if(buffer.byteLength<4)throw Error('Invalid viewer frame');
+  const size=new DataView(buffer).getUint32(0);
+  if(size>buffer.byteLength-4||size>16000000)throw Error('Invalid viewer header');
+  const message=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,size)));
+  let offset=4+size;
+  for(const region of message.value?.pixels?.regions||[]){
+   const n=region.jpeg_size;
+   if(!Number.isSafeInteger(n)||n<1||n>buffer.byteLength-offset)throw Error('Invalid JPEG region');
+   region.jpegBytes=new Uint8Array(buffer,offset,n);delete region.jpeg_size;offset+=n;
+  }
+  if(offset!==buffer.byteLength)throw Error('Unexpected viewer payload');
+  return message;
+ }
+ function socketStream(signal){
+  return new Promise(resolve=>{
+   if(signal.aborted)return resolve();
+   const url=new URL('/view-api/ws',location.href);url.protocol=url.protocol==='https:'?'wss:':'ws:';
+   const ws=new WebSocket(url,['dombrowser-v1','view.'+token]);ws.binaryType='arraybuffer';
+   let settled=false;
+   const finish=()=>{
+    if(settled)return;settled=true;clearTimeout(timer);signal.removeEventListener('abort',finish);
+    ws.onopen=ws.onmessage=ws.onclose=ws.onerror=null;
+    if(ws.readyState<2)try{ws.close();}catch{}
+    resolve();
+   };
+   const timer=setTimeout(finish,3000);
+   signal.addEventListener('abort',finish,{once:true});
+   ws.onopen=()=>{clearTimeout(timer);transport('push');};
+   ws.onmessage=e=>{try{const m=typeof e.data==='string'?JSON.parse(e.data):decodeBinary(e.data);receive(m.event,m.value);}catch{finish();}};
+   ws.onclose=ws.onerror=finish;
+  });
+ }
  async function startStream(){
   if(!session||stream||document.hidden)return;
   const ctl=new AbortController();stream=ctl;
   try{
+   if(!wsDisabled&&typeof WebSocket==='function'){
+    try{await socketStream(ctl.signal);}catch{}
+    if(ctl.signal.aborted)return;
+    wsDisabled=true;
+   }
    const r=await request('/view-api/events',{},ctl.signal);
    const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();
    transport('push');
@@ -35,8 +77,7 @@
      const event=/^event: (.*)$/m.exec(block)?.[1],data=/^data: (.*)$/m.exec(block)?.[1];
      if(!data)continue;
      const value=JSON.parse(data);
-     if(event==='mirror'&&value.session_id===session)emit('dom-browser/batch',value);
-     else if(event==='browser-error')error(value.message);
+     receive(event,value);
     }
    }
   }catch(e){if(!ctl.signal.aborted)error(e);}

@@ -194,6 +194,7 @@ await mkdir(new URL('.', 'file://'+controlPath).pathname,{recursive:true,mode:0o
 await unlink(controlPath).catch(e=>{if(e.code!=='ENOENT')throw e});
 await new Promise((resolve,reject)=>control.once('error',reject).listen(controlPath,resolve));
 await chmod(controlPath,0o600);
+live.attach(server,mirrorHost);
 await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve));
 console.log('Client-first viewer listening on loopback; separate mirror origin configured');
 let stopping=false;
