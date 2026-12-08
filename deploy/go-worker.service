@@ -1,0 +1,22 @@
+[Unit]
+Description=Optional DOMBrowser Go worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dombrowser
+Group=dombrowser
+WorkingDirectory=/opt/dombrowser
+Environment=DOM_GO_LISTEN=127.0.0.1:37863
+Environment=DOM_GO_CHROME=/usr/bin/chromium
+EnvironmentFile=/etc/dombrowser/go-worker.env
+ExecStart=/opt/dombrowser/bin/dombrowser-go --listen=${DOM_GO_LISTEN} --chrome=${DOM_GO_CHROME} --fixture=/opt/dombrowser/engine/fixture.html --next=/opt/dombrowser/engine/next.html --rrweb=/opt/dombrowser/engine/node_modules/rrweb/dist/rrweb.umd.min.cjs --canonical-assets=/opt/dombrowser/go-assets --public-web
+Restart=on-failure
+MemoryMax=4G
+TasksMax=2048
+NoNewPrivileges=true
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

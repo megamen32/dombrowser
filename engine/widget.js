@@ -280,6 +280,14 @@
   function validRegion(doc,r){
     const el=player?.getMirror().getNode(r.nodeId),view=doc.defaultView;
     if(!el?.isConnected||el.ownerDocument!==doc||!view||el.nodeType!==1)return false;
+    // In a sandbox without scripts, canvas may lose its intrinsic CSS
+    // size. Restore the live element's dimensions before the original
+    // geometry and occlusion checks; never relax those checks.
+    if(el.tagName==='CANVAS'&&[r.layoutWidth,r.layoutHeight].every(v=>Number.isFinite(v)&&v>0&&v<=16384)){
+      const style=view.getComputedStyle(el);
+      if(Math.abs(parseFloat(style.width)-r.layoutWidth)>1)el.style.setProperty('width',r.layoutWidth+'px','important');
+      if(Math.abs(parseFloat(style.height)-r.layoutHeight)>1)el.style.setProperty('height',r.layoutHeight+'px','important');
+    }
     const b=el.getBoundingClientRect(),style=view.getComputedStyle(el);
     if(b.width<2||b.height<2||style.display==='none'||style.visibility==='hidden'||Number(style.opacity)===0)return false;
     const x=Math.max(0,Math.floor(b.left)),y=Math.max(0,Math.floor(b.top));
@@ -321,7 +329,7 @@
     if(pixelRefresh)return;
     pixelRefresh=requestAnimationFrame(()=>{pixelRefresh=0;bind();refreshPixels()});
   }
-  const mediaEventNames=['loadeddata','canplay','emptied','error','play','pause','seeked','ratechange','volumechange'];
+  const mediaEventNames=['loadeddata','canplay','emptied','error','play','pause','seeking','seeked','ratechange','volumechange'];
   const mediaProperties=v=>({paused:v.paused,currentTime:v.currentTime,playbackRate:v.playbackRate,volume:v.volume,muted:v.muted});
   function proxiedMedia(v){
     try{const u=new URL(v.currentSrc);return nativeMedia&&u.origin===mediaOrigin&&u.pathname.startsWith('/p/')}catch{return false}
@@ -345,6 +353,7 @@
     let st=mediaStates.get(v);
     const target=mediaTarget(v),src=v.currentSrc;
     if(!st||st.target!==target||st.src!==src){
+      if(st?.seek)retireMediaSeek(v,st,st.seek);
       const a=player?.getMirror().getMeta(v)?.attributes||{};
       const m=mediaProperties(v);
       st={target,src,ready:false,pending:false,expected:{
@@ -354,24 +363,63 @@
         muted:typeof a.rr_mediaMuted==='boolean'?a.rr_mediaMuted:m.muted,
         volume:typeof a.rr_mediaVolume==='number'?a.rr_mediaVolume:m.volume
       },at:performance.now(),remoteAt:0};
+      st.remoteExpected={...st.expected};st.remoteTime=st.at;st.remoteSeq=0;
       mediaStates.set(v,st);
     }
     return st;
+  }
+  const mediaTime=(m,at)=>m.currentTime+(m.paused?0:(performance.now()-at)/1000*m.playbackRate);
+  function retireMediaSeek(v,st,seek,error,restore=false){
+    if(st.seek!==seek)return;
+    clearTimeout(seek.timer);st.seek=null;
+    if(!(error||restore)||mediaStates.get(v)!==st||mediaTarget(v)!==st.target||v.currentSrc!==st.src)return;
+    st.expected={...st.remoteExpected};st.at=st.remoteTime;
+    try{const time=mediaTime(st.expected,st.at);if(Math.abs(v.currentTime-time)>.01)v.currentTime=time;}catch{}
+    if(error)fail(error);
+  }
+  function confirmMediaSeek(v,st){
+    const seek=st.seek,last=st.lastSeek;
+    if(!seek)return;
+    if(last?.seq>seek.remoteSeq&&Math.abs(last.time-seek.time)<1)seek.replayed=true;
+    if(seek.acked&&seek.replayed)retireMediaSeek(v,st,seek,null,true);
+  }
+  function sendMediaSeek(v,st,time){
+    if(st.seek)retireMediaSeek(v,st,st.seek);
+    const seek={time,at:performance.now(),remoteSeq:st.remoteSeq,acked:false,timer:null};
+    st.seek=seek;
+    seek.timer=setTimeout(()=>retireMediaSeek(v,st,seek,Error('Не получено подтверждение перемотки')),20000);
+    void mediaRPC(v,st,'seek',{media_time:time}).then(result=>{
+      if(st.seek!==seek)return;
+      if(!result){retireMediaSeek(v,st,seek);return;}
+      if(!result.native||!Number.isFinite(result.currentTime))throw Error('Не удалось перемотать медиа');
+      seek.acked=true;
+      // A late receipt describes the request's time, not the current replay
+      // position. Preserve elapsed playback unless the server clamped it.
+      if(Math.abs(result.currentTime-seek.time)>.01){
+        seek.time=result.currentTime;seek.replayed=false;
+        st.expected.currentTime=mediaTime({...st.expected,currentTime:seek.time},seek.at);st.at=performance.now();
+        if(Math.abs(v.currentTime-st.expected.currentTime)>.01)v.currentTime=st.expected.currentTime;
+      }
+      confirmMediaSeek(v,st);
+    }).catch(error=>retireMediaSeek(v,st,seek,error));
   }
   function mediaReport(v){
     if(!nativeMedia||!mediaTarget(v))return;
     const previous=mediaStates.get(v),st=mediaState(v);
     if(previous&&previous!==st&&previous.ready)void mediaRPC(v,st,'fallback').catch(()=>{});
-    if(!proxiedMedia(v)||v.error||v.readyState<2){
+    if(!proxiedMedia(v)||v.error||v.readyState===0){
+      if(st.seek)retireMediaSeek(v,st,st.seek);
       if(st.ready){st.ready=false;void mediaRPC(v,st,'fallback').catch(()=>{});}
       return;
     }
-    if(st.ready||st.pending)return;
+    // A seek temporarily drops decoded data without changing the source.
+    // Keep an established native session so seeked can reach the server.
+    if(st.ready||st.pending||v.readyState<2)return;
     st.pending=true;
     void mediaRPC(v,st,'ready',{url:v.currentSrc}).then(result=>{
       if(result?.native){
         st.ready=true;
-        if(st.remoteAt===0){st.expected={paused:result.paused,currentTime:result.currentTime,playbackRate:result.playbackRate,volume:result.volume,muted:result.muted};st.at=performance.now();}
+        if(st.remoteAt===0){st.expected={paused:result.paused,currentTime:result.currentTime,playbackRate:result.playbackRate,volume:result.volume,muted:result.muted};st.at=performance.now();st.remoteExpected={...st.expected};st.remoteTime=st.at;}
         schedulePixelRefresh();
       }
     }).catch(()=>{}).finally(()=>{st.pending=false;});
@@ -384,7 +432,20 @@
     const next={...st.expected};
     if(d.type===0)next.paused=false;else if(d.type===1)next.paused=true;
     for(const k of ['currentTime','playbackRate','volume','muted'])if(d[k]!==undefined)next[k]=d[k];
-    st.expected=next;st.at=st.remoteAt=performance.now();
+    // rrweb has already applied this mutation. Its playback offset may be
+    // newer than the recorded timestamp, so compare native events to the
+    // actual replay position instead of echoing that offset as a local seek.
+    next.currentTime=v.currentTime;
+    st.remoteExpected={...next};st.remoteTime=performance.now();st.remoteSeq++;
+    if(d.type===2)st.lastSeek={time:d.currentTime,seq:st.remoteSeq};
+    st.expected=next;st.at=st.remoteAt=st.remoteTime;
+    confirmMediaSeek(v,st);
+    if(st.seek){
+      // A receipt can precede older queued casts. Keep the local position
+      // until both that receipt and its authoritative seek mutation arrive.
+      next.currentTime=mediaTime({...next,currentTime:st.seek.time},st.seek.at);
+      if(Math.abs(v.currentTime-next.currentTime)>.01)v.currentTime=next.currentTime;
+    }
   }
   function onNativeMedia(e){
     const v=e.target;
@@ -397,8 +458,8 @@
     if(e.type==='play'||e.type==='pause'){
       if(m.paused===expected.paused)return;
       value=m.paused?'pause':'play';
-    }else if(e.type==='seeked'){
-      const predicted=expected.currentTime+(expected.paused?0:(performance.now()-st.at)/1000*expected.playbackRate);
+    }else if(e.type==='seeking'||e.type==='seeked'){
+      const predicted=mediaTime(expected,st.at);
       if(Math.abs(m.currentTime-predicted)<1)return;
       value='seek';fields.media_time=m.currentTime;
     }else if(e.type==='ratechange'){
@@ -410,11 +471,12 @@
     }else return;
     // rrweb's playback/seek callbacks may cause additional asynchronous
     // native events as it applies an authoritative mutation.
-    if(performance.now()-st.remoteAt<100)return;
+    if(value!=='seek'&&performance.now()-st.remoteAt<100)return;
     if(value==='play'||value==='pause'){expected.paused=m.paused;expected.currentTime=m.currentTime;st.at=performance.now();}
     else if(value==='seek'){expected.currentTime=m.currentTime;st.at=performance.now();}
     else if(value==='rate'){expected.playbackRate=m.playbackRate;expected.currentTime=m.currentTime;st.at=performance.now();}
     else{expected.volume=m.volume;expected.muted=m.muted;}
+    if(value==='seek'){sendMediaSeek(v,st,m.currentTime);return;}
     void mediaRPC(v,st,value,fields).catch(fail);
   }
   function rootPoint(frame,x,y){
@@ -431,7 +493,7 @@
     const f=root.querySelector('iframe');if(!f||!f.contentDocument||!player)return;
     markSurface(f);
     f.title='Удалённая страница';f.style.pointerEvents='auto';f.removeAttribute('tabindex');
-    trackAssets(f.contentDocument);
+    trackAssets(f.contentDocument,rebuild);
     bindFrame(f,rebuild);
   }
   function bindFrame(f,rebuild){
@@ -494,13 +556,17 @@
   }
   let assetRevision=-1,assetOrigin='',assetDocument=null;
   const assetErrors=new Set();
-  function trackAssets(doc){
-    if(doc===assetDocument)return;
+  function assetFailed(e){
+    const el=e.target;
+    if(el?.matches?.('img,link[rel="stylesheet"],source'))assetErrors.add(el);
+  }
+  function trackAssets(doc,rebuild=false){
+    if(doc===assetDocument&&!rebuild)return;
+    // rrweb calls document.open() without replacing the Document identity.
+    // Reinstall the listener after a full snapshot clears document listeners.
+    assetDocument?.removeEventListener('error',assetFailed,true);
     assetDocument=doc;assetRevision=-1;assetErrors.clear();
-    doc.addEventListener('error',e=>{
-      const el=e.target;
-      if(el?.matches?.('img,link[rel="stylesheet"],source'))assetErrors.add(el);
-    },true);
+    doc.addEventListener('error',assetFailed,true);
   }
   function retryAssets(batch){
     if(!batch.resourceOrigin)return;
@@ -514,7 +580,7 @@
       const attr=el.tagName==='LINK'?'href':'src';
       try{
         const u=new URL(el.getAttribute(attr),d.baseURI);
-        if(u.origin!==assetOrigin||!u.pathname.startsWith('/r/'))continue;
+        if(u.origin!==assetOrigin||!/^\/(?:r|p)\//.test(u.pathname))continue;
         u.searchParams.set('retry',String(assetRevision));el.setAttribute(attr,u.href);
         assetErrors.delete(el);
       }catch{}

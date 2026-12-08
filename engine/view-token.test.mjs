@@ -13,6 +13,17 @@ test('viewer tokens bind one session, mode and expiry',()=>{
   assert.equal(verifyViewToken(key,body,1000),null);
   assert.throws(()=>signViewToken(key,{session_id:'abc',mode:'root',exp:1}));
 });
+test('optional original-front route is signed without changing legacy token claims',()=>{
+  const legacy=signViewToken(key,{session_id:'browser-a~'+ 'a'.repeat(32),exp:2000});
+  assert.deepEqual(JSON.parse(Buffer.from(legacy.split('.')[0],'base64url').toString()),{s:'browser-a~'+'a'.repeat(32),m:'control',e:2000});
+  const token=signViewToken(key,{session_id:'browser-a~'+'a'.repeat(32),front_route:'front-a',exp:2000});
+  assert.deepEqual(verifyViewToken(key,token,1000),{session_id:'browser-a~'+'a'.repeat(32),mode:'control',exp:2000,front_route:'front-a'});
+  const [body,signature]=token.split('.'),claims=JSON.parse(Buffer.from(body,'base64url').toString());
+  claims.f='front-b';
+  const forged=Buffer.from(JSON.stringify(claims)).toString('base64url')+'.'+signature;
+  assert.equal(verifyViewToken(key,forged,1000),null,'original front cannot be changed');
+  for(const front_route of ['',null,12,'UPPER','a/b','a~b','a'.repeat(64)])assert.throws(()=>signViewToken(key,{session_id:'s',front_route,exp:2000}));
+});
 test('viewer permissions',()=>{
   const watch={session_id:'s',mode:'watch'},control={session_id:'s',mode:'control'};
   assert.ok(viewerMayCall(watch,'browser_snapshot',{session_id:'s',view:'dom'}));

@@ -6,7 +6,7 @@ export const frameDomEnabled=process.env.DOM_MIRROR_FRAME_DOM==='1';
 export const FRAME_ID_BASE=1_000_000_000;
 const documentKey='__mirrorDocumentId';
 
-function remapEvent(event,state,allocate){
+export function remapEvent(event,state,allocate){
  const e=structuredClone(event),d=e.data;
  const nodeId=id=>typeof id==='number'&&id>0?allocate(state,id,false):id;
  const styleId=id=>typeof id==='number'&&id>0?allocate(state,id,true):id;

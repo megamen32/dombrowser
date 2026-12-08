@@ -1,0 +1,119 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestPublicAddressPolicy(t *testing.T) {
+	for _, ip := range []string{"127.0.0.1", "0.0.0.0", "10.0.0.1", "172.16.0.2", "192.168.1.1", "169.254.169.254", "100.100.100.200", "192.0.2.1", "198.18.1.1", "168.63.129.16", "224.1.1.1", "240.0.0.1", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "2001:db8::1", "2002:7f00:1::", "64:ff9b::7f00:1"} {
+		if publicIP(netip.MustParseAddr(ip)) {
+			t.Errorf("allowed protected IP %s", ip)
+		}
+	}
+	for _, ip := range []string{"1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"} {
+		if !publicIP(netip.MustParseAddr(ip)) {
+			t.Errorf("denied %s", ip)
+		}
+	}
+	for _, u := range []string{"http://localhost", "https://127.0.0.1", "file:///etc/passwd", "http://user:pass@example.com", "https://example.com:22", "http://metadata.google.internal", "https://[::1]"} {
+		if _, err := parsePublicURL(u); err == nil {
+			t.Errorf("allowed %s", u)
+		}
+	}
+}
+func TestPublicProxyMixedDNS(t *testing.T) {
+	p := newPublicProxy()
+	defer p.Close()
+	p.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	p.dialTCP = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("mixed DNS must not dial")
+		return nil, errors.New("unexpected dial")
+	}
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, httptest.NewRequest("GET", "http://mixed.example.com/", nil))
+	if w.Code != 403 {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	p.ServeHTTP(w, httptest.NewRequest("CONNECT", "127.0.0.1:443", nil))
+	if w.Code != 403 {
+		t.Fatal("private CONNECT accepted")
+	}
+}
+func TestPublicProxyPinsDNSAndDoesNotFollowRedirect(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "public.example.com" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("wrong target or leaked proxy header")
+		}
+		w.Header().Set("Location", "http://127.0.0.1/private")
+		w.WriteHeader(302)
+		_, _ = io.WriteString(w, "redirect")
+	}))
+	defer backend.Close()
+	p := newPublicProxy()
+	defer p.Close()
+	p.lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != "public.example.com." {
+			t.Errorf("unexpected DNS name %s", host)
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	p.dialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "93.184.216.34:80" {
+			t.Errorf("not pinned: %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(backend.URL, "http://"))
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "http://public.example.com/test", nil)
+	req.Header.Set("Proxy-Authorization", "test")
+	p.ServeHTTP(w, req)
+	if w.Code != 302 || w.Header().Get("Location") != "http://127.0.0.1/private" || w.Body.String() != "redirect" {
+		t.Fatalf("incorrect forwarding: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPublicBrowserLive(t *testing.T) {
+	chrome := os.Getenv("CHROME_BIN")
+	if chrome == "" || os.Getenv("PUBLIC_WEB_TEST") != "1" {
+		t.Skip("set CHROME_BIN and PUBLIC_WEB_TEST=1 for public browser smoke")
+	}
+	e, err := New(context.Background(), chrome, []byte("<title>fixture</title>"), 1, 1, WithPublicWeb())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	s, err := e.OpenPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := s.NewTab()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tab.Navigate("https://example.com/"); err != nil {
+		t.Fatal(err)
+	}
+	text, err := tab.PageText()
+	if err != nil || !strings.Contains(text, "documentation examples") && !strings.Contains(text, "Example Domain") {
+		t.Fatalf("public page not loaded: %q, %v", text, err)
+	}
+	if err = tab.Navigate("http://127.0.0.1/"); err == nil {
+		t.Fatal("private navigation allowed")
+	}
+	jpeg, err := tab.JPEG()
+	if err != nil || len(jpeg) < 1000 {
+		t.Fatalf("public screenshot not available: %v", err)
+	}
+}

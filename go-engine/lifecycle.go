@@ -1,0 +1,169 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
+)
+
+// WithBrowserIdleTimeout releases the shared Chromium after the last context
+// closes. Zero releases immediately; an opening context cancels the timer.
+func WithBrowserIdleTimeout(d time.Duration) Option {
+	return func(e *Engine) error {
+		if d < 0 || d > 24*time.Hour {
+			return errors.New("invalid Chromium idle duration")
+		}
+		e.browserIdle = d
+		return nil
+	}
+}
+
+// Each immutable snapshot belongs to one launch. Reading it never waits for a
+// browser operation that holds Engine.mu; a canceled old launch cannot clear a
+// new generation's state.
+type browserGeneration struct{ ctx context.Context }
+
+// BrowserRunning is an observation only; it never starts Chromium.
+func (e *Engine) BrowserRunning() bool {
+	if e == nil {
+		return false
+	}
+	generation := e.running.Load()
+	return generation != nil && generation.ctx.Err() == nil
+}
+
+// launchLocked binds every context and rewriter to this exact browser launch.
+// Stale contexts never inherit a newly launched browser.
+func (e *Engine) launchLocked() error {
+	if e.closed || e.parent.Err() != nil {
+		return ErrClosed
+	}
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
+	if e.root != nil && e.root.Err() == nil {
+		return nil
+	}
+	if e.root != nil {
+		e.stopBrowserLocked()
+	}
+	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	opts = append(opts, chromedp.ExecPath(e.chrome),
+		chromedp.Flag("no-sandbox", false),
+		chromedp.Flag("disable-popup-blocking", false),
+		chromedp.Flag("proxy-server", proxy),
+		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+		chromedp.Flag("disable-quic", true),
+		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
+
+	var bootstrap *bootstrapTransport
+	opts = append(opts, chromedp.Flag("remote-debugging-address", "127.0.0.1"), chromedp.WithDialer(func(ctx context.Context, address string) (chromedp.Transport, error) {
+		dial, stopDial := context.WithTimeout(ctx, timeout)
+		defer stopDial()
+		connection, err := remote.DialContext(dial, address)
+		if err != nil {
+			return nil, err
+		}
+		bootstrap = newBootstrapTransport(connection)
+		return bootstrap, nil
+	}))
+	alloc, stopAlloc := chromedp.NewExecAllocator(e.parent, opts...)
+	root, stopRoot := chromedp.NewContext(alloc)
+	stop := func() { stopRoot(); stopAlloc() }
+	if err := initializeWithDeadline(root, stopRoot, func() error { return chromedp.Do(root) }); err != nil {
+		stop()
+		return fmt.Errorf("start Chrome: %w", err)
+	}
+	e.root, e.stop, e.bootstrap = root, stop, bootstrap
+	if len(e.rewriteSource) > 0 {
+		r, err := newResourceRewriter(root, e.rewriteSource)
+		if err != nil {
+			e.stopBrowserLocked()
+			return fmt.Errorf("load shared resource parser: %w", err)
+		}
+		e.rewriter = r
+	}
+	if len(e.frameSource) > 0 {
+		runner, err := newFrameRunner(root, e.frameSource)
+		if err != nil {
+			e.stopBrowserLocked()
+			return fmt.Errorf("load shared frame remapper: %w", err)
+		}
+		e.frameRunner = runner
+	}
+	if err := e.startTargetGuard(); err != nil {
+		e.stopBrowserLocked()
+		return err
+	}
+	e.running.Store(&browserGeneration{ctx: root})
+	go func() {
+		<-root.Done()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.root == root {
+			e.stopBrowserLocked()
+		}
+	}()
+	return nil
+}
+
+// Requires e.mu. Closing an empty browser is serialized against a new Open.
+func (e *Engine) scheduleIdleLocked() {
+	if e.closed || len(e.sessions) != 0 || e.root == nil || e.idleTimer != nil {
+		return
+	}
+	root := e.root
+	e.idleTimer = time.AfterFunc(e.browserIdle, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.idleTimer = nil
+		if e.root == root && len(e.sessions) == 0 {
+			e.stopBrowserLocked()
+		}
+	})
+}
+
+func (e *Engine) stopBrowserLocked() {
+	e.running.Store(nil)
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
+	for s := range e.sessions {
+		s.mu.Lock()
+		s.closed = true
+		s.pages.closeSession(s)
+		s.tabsNotifyLocked()
+		for t := range s.tabs {
+			t.cancel()
+			t.closeFrames()
+			t.mirror.close()
+			t.releaseAssets()
+			delete(s.tabs, t)
+		}
+		s.mu.Unlock()
+	}
+	clear(e.sessions)
+	stop := e.stop
+	e.root, e.stop, e.rewriter, e.frameRunner, e.bootstrap = nil, nil, nil, nil, nil
+	if stop != nil {
+		stop()
+	}
+}
+
+// Session cancellation belongs to its launch, not to the engine's next launch.
+func (s *Session) contextClosed() bool {
+	return s.closed || s.root == nil || s.root.Err() != nil
+}
+
+func (s *Session) contextTimeout() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(s.root, timeout)
+}
+
+// Alive reports whether this context still belongs to a running launch.
+func (s *Session) Alive() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.contextClosed() }

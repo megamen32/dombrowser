@@ -1,3 +1,4 @@
+import {pixelGeometry} from './pixel-geometry.mjs';
 import {capability} from './pool-worker.mjs';
 import {browserCapacity} from './admission.mjs';
 import {createIdleBrowser,duration,idleReturnEligible,storageCanReturn,pageCanReturn,withDeadline,rememberOrigin} from './session-lifecycle.mjs';
@@ -536,7 +537,8 @@ async function summarize(session,args={}){
   if(session.axTargetsEpoch!==epoch){session.axTargets=new Map();session.axTargetsEpoch=epoch;}
   const lines=[];
   for(const {doc,node} of candidates){
-    const role=node.role?.value,item={role,name:String(node.name?.value||'').slice(0,500)};
+    // CDP may keep label boundary whitespace; expose stable human names.
+    const role=node.role?.value,item={role,name:String(node.name?.value||'').trim().slice(0,500)};
     if(!doc.root)item.frame_id=doc.frameId;
     if(node.value?.value!==undefined&&!node.properties?.some(p=>p.name==='protected'&&p.value?.value))item.value=String(node.value.value).slice(0,500);
     for(const prop of node.properties||[])if(['checked','selected','expanded','disabled','level'].includes(prop.name))item[prop.name]=prop.value?.value;
@@ -557,35 +559,7 @@ async function summarize(session,args={}){
 // Coordinates are CSS pixels in the real Chromium viewport, never client pixels.
 async function pixelRegions(session,full=false){
   const page=session.page;
-  const geometry=await page.evaluate(({whole,resourceMode,frameMode,semanticIds,nativeMedia})=>{
-    const nativeSources=new Map(nativeMedia);
-    const W=innerWidth,H=innerHeight;
-    const bounds=el=>{
-      const r=el.getBoundingClientRect();
-      const x=Math.max(0,Math.floor(r.left)),y=Math.max(0,Math.floor(r.top));
-      const width=Math.min(W,Math.ceil(r.right))-x,height=Math.min(H,Math.ceil(r.bottom))-y;
-      const style=getComputedStyle(el);
-      if(width<2||height<2||style.visibility==='hidden'||Number(style.opacity)===0||style.display==='none')return null;
-      // Ignore transparent/offscreen/covered embeds. The old count-only
-      // fallback converted complex news sites to a full screenshot.
-      const nodeId=globalThis.rrweb?.record?.mirror?.getId(el);
-      if(el.tagName==='VIDEO'&&nativeSources.has(nodeId)&&nativeSources.get(nodeId)===el.currentSrc&&!el.srcObject)return null;
-      if(frameMode&&el.tagName==='IFRAME'){
-        if(semanticIds.includes(nodeId))return null;
-        try{if(el.contentDocument&&rrweb.record.mirror.getId(el.contentDocument)>0)return null}catch{}
-      }
-      if(!resourceMode)return {x,y,width,height,nodeId};
-      if(!Number.isInteger(nodeId)||nodeId<=0)return null;
-      const visible=[[x+width/2,y+height/2],[x+1,y+1],[x+width-1,y+height-1]].some(([cx,cy])=>{
-        const top=document.elementFromPoint(cx,cy);return top===el||el.contains(top);
-      });
-      return visible?{x,y,width,height,nodeId}:null;
-    };
-    let regions=whole?[{x:0,y:0,width:W,height:H}]:[...document.querySelectorAll('canvas,video,iframe,object,embed')].map(bounds).filter(Boolean);
-    if(resourceMode)regions=regions.sort((a,b)=>b.width*b.height-a.width*a.height).slice(0,8);
-    else if(regions.length>8)regions=[{x:0,y:0,width:W,height:H}];
-    return {regions,W,H,scrollX,scrollY};
-  },{whole:full,resourceMode:Boolean(resourceOrigin),frameMode:frameDomEnabled,semanticIds:session.activeTab?.frameMirror?.readyIds()||[],nativeMedia:readyMedia(session.activeTab,session.generation)});
+  const geometry=await page.evaluate(pixelGeometry,{whole:full,resourceMode:Boolean(resourceOrigin),frameMode:frameDomEnabled,semanticIds:session.activeTab?.frameMirror?.readyIds()||[],nativeMedia:readyMedia(session.activeTab,session.generation)});
   session.hasPixels=geometry.regions.length>0;
   let remaining=full?520000:300000;
   const result=[];

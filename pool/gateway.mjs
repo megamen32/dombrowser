@@ -4,10 +4,11 @@ import https from 'node:https';
 import {readFileSync} from 'node:fs';
 import {mkdir,unlink,lstat,chmod} from 'node:fs/promises';
 import {dirname} from 'node:path';
-import {timingSafeEqual} from 'node:crypto';
+import {createHash,timingSafeEqual} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
+import {verifyViewToken} from '../engine/view-token.mjs';
 import {createRegistry,staticWorkers,dnsWorkers} from './registry.mjs';
-import {mcpTarget,resourceRoute,clientRoute,viewerRoute,wsRoute} from './routing.mjs';
+import {mcpTarget,resourceRoute,clientRoute,viewerRoute,viewerFrontRoute,wsRoute,capabilityRoute} from './routing.mjs';
 
 const err=(res,status,message)=>{if(!res.headersSent)res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:message}));};
 const equal=(a,b)=>{a=Buffer.from(a||'');b=Buffer.from(b||'');return a.length===b.length&&timingSafeEqual(a,b);};
@@ -28,7 +29,9 @@ export function configFromEnv(env=process.env){
  if(!configured.length&&!dns.length)throw Error('Configure static workers or DNS discovery');
  const secret=readFileSync(env.DOM_POOL_SECRET_FILE,'utf8').trim(),mcpSecret=readFileSync(env.DOM_MIRROR_SECRET_FILE,'utf8').trim();
  if(secret.length<32||mcpSecret.length<32||secret===mcpSecret)throw Error('Use two separate private pool and MCP credentials');
- return {hosts,secret,mcpSecret,profileRoute:env.DOM_POOL_PROFILE_ROUTE,discover:async()=>[...configured,...await dnsWorkers(dns)],
+ const engineSecret=env.DOM_GO_ENGINE_TOKEN_FILE?readFileSync(env.DOM_GO_ENGINE_TOKEN_FILE,'utf8').trim():undefined;
+ if(engineSecret!==undefined&&(!/^[\x21-\x7e]{32,4096}$/.test(engineSecret)||engineSecret===secret||engineSecret===mcpSecret))throw Error('Use a separate private Go adapter credential');
+ return {hosts,secret,mcpSecret,engineSecret,profileRoute:env.DOM_POOL_PROFILE_ROUTE,discover:async()=>[...configured,...await dnsWorkers(dns)],
    bind:env.DOM_POOL_BIND||'127.0.0.1',port:port(env.PORT,37866),controlPath:env.DOM_POOL_SOCKET||'/run/dombrowser-pool/control.sock'};
 }
 async function body(req,limit){
@@ -77,7 +80,9 @@ function proxyUpgrade(worker,req,socket,head){
  remote.end();
 }
 export function createGateway(config,{registry=createRegistry(config)}={}){
- const {hosts,secret,mcpSecret,profileRoute}=config;
+ const {hosts,secret,mcpSecret,engineSecret,profileRoute}=config;
+ if(engineSecret!==undefined&&(!/^[\x21-\x7e]{32,4096}$/.test(engineSecret)||engineSecret===secret||engineSecret===mcpSecret))throw Error('Use a separate private Go adapter credential');
+ const clientViewKey=engineSecret===undefined?undefined:createHash('sha256').update('dombrowser:view-key:v1\n'+engineSecret).digest();
  const choose=async(target,res)=>{
   const w=await registry.choose(target);if(!w)err(res,503,target.route?'Assigned worker unavailable; reopen the session':'No worker has capacity');return w;
  };
@@ -86,6 +91,40 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
    const pathname=new URL(req.url,'http://gateway.invalid').pathname,host=req.headers.host;
    if(req.method==='GET'&&pathname==='/health'){
     const workers=await registry.refresh();res.writeHead(workers.size?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({ready:workers.size>0,workers:workers.size}));return;
+   }
+   // Optional adapter API: select a browser worker only when the local
+   // client actually hands ownership to Chromium. All subsequent requests
+   // keep the worker encoded in the capability, including return retries.
+   if(pathname.startsWith('/internal/client/')){
+    if(engineSecret===undefined)return err(res,404,'Unknown pool route');
+    if(!equal(req.headers.authorization,'Engine '+engineSecret))return err(res,401,'Unauthorized');
+    if(req.method!=='POST')return err(res,405,'POST required');
+    const operation=pathname.slice('/internal/client/'.length);
+    if(!['capacity','open','status','prepare-return','commit-return','cancel-return','expire'].includes(operation))return err(res,404,'Unknown adapter route');
+    const payload=await body(req,8*1024*1024),message=JSON.parse(payload);
+    if(!message||typeof message!=='object'||Array.isArray(message))return err(res,400,'Expected one adapter request');
+    if(operation==='capacity'){
+     const workers=await registry.capacityRecords();
+     const capacity={sessions:0,pending:0,availableSlots:0,sessionLimit:0,ownerLimit:0,workers:0};
+     for(const worker of workers.values()){
+      if(worker.kind!=='mcp'||worker.clientHandoff!==true)continue;
+      capacity.workers++;
+      for(const field of ['sessions','pending','availableSlots','sessionLimit','ownerLimit']){
+       const n=worker[field];if(Number.isSafeInteger(n)&&n>=0)capacity[field]+=n;
+      }
+     }
+     res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(capacity));return;
+    }
+    if(operation==='open'){
+     const admission=await registry.acquire({kind:'mcp',newSession:true,clientHandoff:true},'browser');
+     if(!admission)return err(res,503,'No worker has capacity');
+     try{await forward(admission.worker,req,res,{payload});}finally{admission.release();}
+     return;
+    }
+    const route=capabilityRoute(message.session_id,32);
+    if(!route)return err(res,400,'Browser session is not assigned to a pool worker');
+    const worker=await choose({kind:'mcp',route},res);
+    if(worker)await forward(worker,req,res,{payload});return;
    }
    let target,payload,reservation;
    if(host===hosts.mcp&&(/^\/(?:sites\/[a-z0-9-]+\/)?mcp$/.test(pathname))){
@@ -99,7 +138,12 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
    }else if((host===hosts.mcp||host===hosts.mirror)&&['/view-api/hello','/view-api/rpc','/view-api/events','/view-api/return-client'].includes(pathname)&&req.method==='POST'){
     const route=viewerRoute(req.headers.authorization);
     if(!route)return err(res,401,'Invalid viewer routing capability');
-    target={kind:host===hosts.mcp?'mcp':'client',route};
+    // Local state and return conversion belong to the original front.
+    // Its authenticated token hint is never used for proxied RPC/WS, which
+    // would otherwise loop when that front's backend points at this gateway.
+    const front=host===hosts.mirror&&clientViewKey&&['/view-api/hello','/view-api/return-client'].includes(pathname)?viewerFrontRoute(req.headers.authorization):null;
+    if(front&&!verifyViewToken(clientViewKey,req.headers.authorization.slice(5),Math.floor(Date.now()/1000)))return err(res,401,'Invalid viewer routing capability');
+    target=front?{kind:'client',route:front}:{kind:host===hosts.mcp?'mcp':engineSecret!==undefined?undefined:'client',route};
    }else if(host===hosts.client&&req.method==='GET'&&['/','/viewer.js','/sw.js','/scramjet/scramjet.js','/scramjet/scramjet.wasm','/controller/controller.api.js','/controller/controller.sw.js','/controller/controller.inject.js'].includes(pathname)){
     target={kind:'client'};
    }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff'].includes(pathname)){
@@ -121,7 +165,7 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     const kind=req.headers.host===hosts.mcp?'mcp':req.headers.host===hosts.mirror?'client':null;
     if(!kind||req.url!=='/view-api/ws')return rejectSocket(socket,'404 Not Found');
     const route=wsRoute(req.headers['sec-websocket-protocol']);if(!route)return rejectSocket(socket,'401 Unauthorized');
-    const worker=await registry.choose({kind,route});if(!worker)return rejectSocket(socket,'503 Service Unavailable');
+    const worker=await registry.choose({kind:kind==='client'&&engineSecret!==undefined?undefined:kind,route});if(!worker)return rejectSocket(socket,'503 Service Unavailable');
     if(!socket.destroyed)proxyUpgrade(worker,req,socket,head);
    }catch{return rejectSocket(socket,'502 Bad Gateway');}
   })();

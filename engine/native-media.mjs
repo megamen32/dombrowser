@@ -1,3 +1,4 @@
+import {nativeMediaControl} from './media-control.mjs';
 // Native HTTP media is a presentation optimization, not a second browser.
 // Keep rrweb's existing media mutations as the authoritative playback stream.
 import {resourceOrigin,resourceProxyV2} from './resources/runtime.mjs';
@@ -27,21 +28,7 @@ export async function applyMediaAction(session,args){
   tab.nativeMedia.delete(id);
   return {session_id:session.id,generation:session.generation,native:false};
  }
- const state=await ref.frame.evaluate(async ({id,op,time,rate,volume,muted})=>{
-  const el=rrweb.record.mirror.getNode(id);
-  if(!el?.isConnected||!['VIDEO','AUDIO'].includes(el.tagName))throw Error('Media element no longer exists');
-  const src=el.currentSrc;
-  if(el.srcObject||!/^https?:\/\//i.test(src))return {src,native:false};
-  if(op==='play'){
-   let timer;
-   try{await Promise.race([el.play(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Media play timeout')),3500)})])}
-   finally{clearTimeout(timer)}
-  }else if(op==='pause')el.pause();
-  else if(op==='seek')el.currentTime=Number.isFinite(el.duration)?Math.min(time,el.duration):time;
-  else if(op==='rate')el.playbackRate=rate;
-  else if(op==='volume'){el.volume=volume;el.muted=muted}
-  return {src,native:true,paused:el.paused,currentTime:el.currentTime,playbackRate:el.playbackRate,volume:el.volume,muted:el.muted};
- },{id:ref.localId,op,time:args.media_time,rate:args.media_rate,volume:args.media_volume,muted:args.media_muted});
+ const state=await ref.frame.evaluate(nativeMediaControl,{id:ref.localId,op,time:args.media_time,rate:args.media_rate,volume:args.media_volume,muted:args.media_muted});
  if(op==='ready'){
   if(state.native&&args.url===resourceURL(resourceOrigin,session.resourceToken,state.src)){
    if(tab.nativeMedia.size<128||tab.nativeMedia.has(id))tab.nativeMedia.set(id,{generation:session.generation,src:state.src});
