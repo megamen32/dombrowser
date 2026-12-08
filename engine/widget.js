@@ -6,6 +6,7 @@
   const threeModes=document.body.hasAttribute('data-three-modes'),domButton=document.querySelector('#mode-dom'),localButton=document.querySelector('#mode-scramjet');
   if(threeModes){localButton.disabled=true;localButton.title='Scramjet: вернуть управление клиенту';}
   let returningClient=false;
+  const startPage=threeModes?globalThis.DOMBrowserHome:null;
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
   let nativeMedia=false,mediaOrigin='';
   const mediaStates=new WeakMap();
@@ -239,6 +240,11 @@
     if(localTransport){if(player)player.destroy();player=null;root.replaceChildren();surfaceKey='';surfaceVersion++;}
     session=id;cursor=undefined;generation=undefined;updateTabs(result.structuredContent);
     address.value=result.structuredContent.url||'';
+    startPage?.merge(result.structuredContent.recent);
+    if(startPage&&!document.body.hasAttribute('data-readonly')){
+      startPage.configure(url=>{startPage.hide();action({action:'navigate',url})},true);
+    }
+    startPage?.hide();
     clearTimeout(timer);scheduleResize();installWebMCP();if(!pushMode)void poll(id);
   }
   function receive(data,e){
@@ -557,6 +563,7 @@
   }
   async function toggleDisplay(requested){
     if(!session||displayRequest||disposed||returningClient)return;
+    startPage?.hide();
     const id=session,mode=requested||(lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
     if(requested&&lastDisplayFrame?.mode===mode)return;
     displayError='';error.textContent='';
@@ -581,6 +588,7 @@
     nativeMedia=Boolean(batch.native_media);mediaOrigin=batch.resourceOrigin||'';
     updateSurface(batch);
     updateTabs(batch);
+    if(batch.url&&!document.body.hasAttribute('data-readonly'))startPage?.remember(batch.url);
     lastPixels=batch.pixels?.regions||[];
     if(batch.fallback){
       if(!lastPixels.length){if(!displayRequest){error.textContent=' Не удалось получить изображение';renderDisplayStatus();}return;}
@@ -636,14 +644,14 @@
   document.querySelector('#tabs')?.addEventListener('change',e=>{if(session&&e.target.value!==activeTab)action({action:'tab_select',tab_id:e.target.value});});
   document.querySelector('#tab-new')?.addEventListener('click',()=>{if(session)action({action:'tab_new'});});
   document.querySelector('#tab-close')?.addEventListener('click',()=>{if(session&&activeTab)action({action:'tab_close',tab_id:activeTab});});
-  document.querySelector('#nav').addEventListener('submit',e=>{e.preventDefault();if(session)action({action:'navigate',url:address.value});});
-  document.querySelector('#demo')?.addEventListener('click',()=>{if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});});
-  for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session)action({action:name});});
+  document.querySelector('#nav').addEventListener('submit',e=>{e.preventDefault();if(session){let url=address.value;if(startPage?.visible()){try{url=startPage.address(url)}catch{return}if(!url)return;startPage.hide()}action({action:'navigate',url});}});
+  document.querySelector('#demo')?.addEventListener('click',()=>{if(startPage){startPage.show(session?'':'Открой действующую ссылку запуска браузера');return}if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});});
+  for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session){if(startPage?.visible()){startPage.hide();if(name==='back')return}action({action:name});}});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
   async function returnToClient(){
     if(returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
-    returningClient=true;root.inert=true;
+    startPage?.hide();returningClient=true;root.inert=true;
     document.querySelector('#tabbar').inert=true;address.disabled=true;error.textContent='';renderDisplayStatus();
     try{
       const result=await inputSync.barrier(()=>localTransport.returnClient());
@@ -659,7 +667,7 @@
   if(threeModes)localButton.addEventListener('click',()=>{void returnToClient();});
   displayButton.addEventListener('click',()=>{void toggleDisplay(threeModes?'pixels':undefined);});
   if(threeModes)domButton.addEventListener('click',()=>{void toggleDisplay('dom');});
-  if(localTransport){installInspectActions();setTransport('push');localTransport.start();}
+  if(localTransport){startPage?.show('Подключение…');installInspectActions();setTransport('push');localTransport.start();}
   else rpc('ui/initialize',{appInfo:{name:'DOM Mirror',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'})
     .then(result=>{if(result?.hostCapabilities?.domBrowserStream)setTransport('push');outbound({method:'ui/notifications/initialized',params:{}});}).catch(fail);
 })();

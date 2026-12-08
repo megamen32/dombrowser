@@ -3,6 +3,7 @@
 const status=document.querySelector('#state'),error=document.querySelector('#error'),foot=document.querySelector('.foot'),root=document.querySelector('#surface'),address=document.querySelector('#address'),display=document.querySelector('#display'),tabbar=document.querySelector('#tabbar'),select=document.querySelector('#tabs');
 const localButton=document.querySelector('#mode-scramjet'),domButton=document.querySelector('#mode-dom');
 let transferMode=null;
+const startPage=globalThis.DOMBrowserHome,iconAttempts=new Set();
 localButton.setAttribute('aria-pressed','true');
 localButton.title='Scramjet: локальный браузер';
 domButton.disabled=display.disabled=true;
@@ -30,8 +31,25 @@ function currentURL(tab=active){
  if(raw.hash)url.hash=raw.hash;
  return url;
 }
+async function rememberTab(tab,url){
+ startPage?.remember(url);
+ if(!startPage||startPage.entries().some(e=>e.url===new URL(url).origin+'/'&&e.icon))return;
+ const u=new URL(url),origin=u.origin;
+ if(iconAttempts.has(origin)||phase!=='client')return;
+ iconAttempts.add(origin);
+ try{
+  const href=tab.element.contentDocument?.querySelector('link[rel~="icon"]')?.getAttribute('href');
+  let iconURL=new URL(href||'/favicon.ico',u);
+  if(iconURL.origin!==origin)iconURL=new URL('/favicon.ico',u);
+  const result=await transport.request(iconURL,'GET',null,[['accept','image/*']],AbortSignal.timeout(8000));
+  const mime=(result.headers||[]).find(([k])=>k.toLowerCase()==='content-type')?.[1]?.split(';')[0];
+  if(result.status!==200||!mime)return;
+  const icon=await startPage.thumbnail(result.body,mime);
+  if(icon)startPage.remember(url,icon);
+ }catch{}
+}
 function refreshTab(tab){
- try{tab.url=currentURL(tab).href;tab.title=tab.element.contentDocument?.title||tab.url;if(tab===active){if(document.activeElement!==address)address.value=tab.url;say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}}catch{}
+ try{tab.url=currentURL(tab).href;tab.title=tab.element.contentDocument?.title||tab.url;void rememberTab(tab,tab.url);if(tab===active){if(document.activeElement!==address)address.value=tab.url;say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}}catch{}
  updateTabs();
 }
 function selectTab(tab){
@@ -39,7 +57,7 @@ function selectTab(tab){
  active=tab;
  for(const t of tabs){t.element.hidden=t!==tab;if(t===tab)t.element.id='page';else t.element.removeAttribute('id')}
  address.value=tab.url||'';updateTabs();
- if(!tab.url)address.focus();
+ if(tab.home||!tab.url){startPage?.show();}else startPage?.hide();
 }
 function newTab(url=''){
  if(tabs.length>=8)return;
@@ -92,18 +110,18 @@ const transport={ready:true,async init(){},
 };
 function go(raw){
  if(phase!=='client'||!active)return;
- try{const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
+ try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;startPage?.hide();active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
  catch(e){say(e.message,true)}
 }
 document.querySelector('#nav').onsubmit=e=>{e.preventDefault();go(address.value)};
-document.querySelector('#demo').onclick=()=>go(home);
+document.querySelector('#demo').onclick=()=>{if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');
-for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{if(phase==='client'&&active?.url)active.frame[name]()};
+for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{if(phase==='client'&&active?.url){if(startPage?.visible()){active.home=false;startPage.hide();if(name==='back')return}active.frame[name]()}};
 async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
- transferMode=mode;setPhase('draining','Завершаю запросы перед передачей…');
+ startPage?.hide();transferMode=mode;setPhase('draining','Завершаю запросы перед передачей…');
  root.style.pointerEvents='none';
  const until=Date.now()+15000;
  while(writes>0&&Date.now()<until)await new Promise(r=>setTimeout(r,100));
@@ -111,7 +129,7 @@ async function transfer(mode){
  let state;
  try{
   const url=currentURL(),cookies=JSON.parse(controller.cookieJar.dump()),storage=Object.entries(active.element.contentWindow.localStorage);
-  state={url:url.href,cookies,storage,mode};
+  state={url:url.href,cookies,storage,mode,recent:startPage?.entries()||[]};
  }catch(e){root.style.pointerEvents='';setPhase('client','Scramjet');say(e.message,true);return}
  transferMode=mode;setPhase('transferring',mode==='pixels'?'Переключаю в экран…':'Передаю в DOM…');
  // Remove the local executor before starting the server-side one.
@@ -165,8 +183,8 @@ function installWebMCP(){
  void api.register(context,driver).then(reg=>window.addEventListener('pagehide',()=>reg.dispose(),{once:true})).catch(e=>console.warn('WebMCP registration failed:',e.message));
 }
 async function start(){
- if(!token)throw Error('Открой персональную ссылку запуска, а не только адрес домена.');
- const {url,handoff:available,viewer_url,bootstrap}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;
+ if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
+ const {url,handoff:available,viewer_url,bootstrap,recent}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;startPage?.merge(recent);
  for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  await navigator.serviceWorker.register('/sw.js',{scope:'/'});
@@ -187,7 +205,8 @@ async function start(){
   controller.cookieJar.load(JSON.stringify(bootstrap.cookies));
  }
  await controller.persistCookies();
- setPhase('client','Клиент управляет браузером');newTab(url);installWebMCP();
+ setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);newTab(url||'');if(!url)startPage?.show();installWebMCP();
 }
-start().catch(e=>{setPhase('failed',e.message);say(e.message,true)});
+startPage?.show('Подключение…');
+start().catch(e=>{setPhase('failed',e.message);say(e.message,true);startPage?.configure(null,false);startPage?.show('Сессия недоступна. Открой новую ссылку запуска.');});
 })();

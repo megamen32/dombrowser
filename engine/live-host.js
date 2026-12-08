@@ -2,7 +2,11 @@
 // token from the URL fragment (never sent to the server in a request line),
 // pushes the mirror over SSE and falls back to polling the same RPC.
 (() => {
- const token=decodeURIComponent(location.hash.slice(1));
+ let token=decodeURIComponent(location.hash.slice(1));
+ if(document.body.hasAttribute('data-three-modes'))try{
+  if(token)sessionStorage.setItem('dombrowser:view-token',token);
+  else token=sessionStorage.getItem('dombrowser:view-token')||'';
+ }catch{}
  history.replaceState(null,'',location.pathname);
  let listener,session='',mode='push',stream=null,retry,started=false;
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
@@ -45,7 +49,7 @@
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
   async returnClient(){
-   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:'{}',cache:'no-store'});
+   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify({recent:globalThis.DOMBrowserHome?.entries()||[]}),cache:'no-store'});
    const result=await r.json();
    if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
    stop();return result;
@@ -60,7 +64,7 @@
    if(hello.structuredContent.mode==='watch')document.body.dataset.readonly='';
    emit('ui/notifications/tool-result',hello);
    void startStream();
-  }catch(e){error(e);}
+  }catch(e){error(e);const home=globalThis.DOMBrowserHome;home?.configure(null,false);home?.show('Сессия недоступна. Открой новую ссылку запуска.');}
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else void startStream();});
  window.addEventListener('pagehide',stop);

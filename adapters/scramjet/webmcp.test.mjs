@@ -57,13 +57,23 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   child=spawn(process.execPath,['viewer-server.mjs'],{env:{...process.env,PORT:String(port),CLIENT_FIRST_ORIGIN:origin,CLIENT_FIRST_MIRROR_ORIGIN:mirror,CLIENT_FIRST_SOCKET:socket,CLIENT_FIRST_HANDOFF:'1',DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_ALLOW_ADDRESSES:'127.0.0.1/32',DOM_MIRROR_RESOURCE_ORIGIN:mirror,DOM_MIRROR_RESOURCE_PROXY_V2:'1',DOM_MIRROR_FRAME_DOM:'1'},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',d=>diagnostics.push(String(d).slice(0,200)));child.stderr.on('data',d=>diagnostics.push(String(d).slice(0,200)));
   for(let i=0;i<100;i++){try{if((await fetch(origin)).ok)break}catch{}await delay(100)}
-  const url=await mint(socket,upstream.url+'/');
+  const url=await mint(socket);
   browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
   const page=await browser.newPage({viewport:{width:1100,height:760}});
   page.on('pageerror',e=>diagnostics.push(e.message.slice(0,200)));
   page.on('console',m=>{if(['warning','error'].includes(m.type()))diagnostics.push(m.text().slice(0,200))});
   await page.goto(url);
+  await page.locator('body[data-phase=client]').waitFor({timeout:20000});
+  assert.equal(await page.locator('#browser-home').isVisible(),true);
+  await page.locator('#home-search').fill(upstream.url+'/');
+  await page.locator('#home-search').press('Enter');
   await page.frameLocator('#page').locator('#toggle').waitFor({timeout:20000});
+  assert.equal(await page.locator('#browser-home').isVisible(),false);
+  await page.locator('#demo').click();
+  await page.locator('.home-site').filter({hasText:'127.0.0.1'}).waitFor({timeout:8000});
+  await page.locator('#back').click();
+  assert.equal(await page.locator('#browser-home').isVisible(),false);
+  console.log('PASS start page default, navigation, local history and Home');
   assert.deepEqual(await tools(page),names);
   // The upstream document is not a tool consumer of our browser chrome.
   assert.equal(await page.locator('#page').getAttribute('allow'),"tools 'none'");
@@ -81,6 +91,10 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   await page.locator('#mode-dom').click();
   await page.waitForURL(u=>u.origin===mirror,{timeout:35000});
   await page.locator('#mode-toggle[data-mode=dom][aria-busy=false]').waitFor({timeout:20000});
+  await page.locator('#demo').click();
+  await page.locator('.home-site').filter({hasText:'127.0.0.1'}).waitFor({timeout:8000});
+  await page.locator('#back').click();
+  assert.equal(await page.locator('#browser-home').isVisible(),false);
   assert.deepEqual(await tools(page),names);
   const remote=await invoke(page,'browser_tabs'),id=remote.find(t=>t.active).tabId;
   const snap=await invoke(page,'browser_snapshot',{tabId:id});
@@ -112,6 +126,13 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   assert.equal(returned.ok,true,JSON.stringify(returned));
   await local.locator('#state').filter({hasText:'Clicked'}).waitFor({timeout:8000});
   console.log('PASS Scramjet -> DOM -> Screen -> Scramjet; HttpOnly cookie and localStorage restored before load; POST executed once');
+  await page.locator('#demo').click();
+  await page.locator('.home-site').filter({hasText:'127.0.0.1'}).waitFor({timeout:8000});
+  const missing=await browser.newPage();
+  await missing.goto(mirror+'/view#invalid');
+  await missing.locator('#browser-home .home-message').filter({hasText:'Сессия недоступна'}).waitFor({timeout:10000});
+  await missing.close();
+  console.log('PASS mirrored history, return to Home and expired-link start page');
  }catch(e){console.log(JSON.stringify({diagnostics:diagnostics.slice(-10)}));throw e}
  finally{
   await browser?.close();

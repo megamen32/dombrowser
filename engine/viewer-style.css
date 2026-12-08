@@ -39,3 +39,28 @@ body[data-client-first] #surface>iframe[hidden]{display:none}
 #mode-menu button[aria-checked=true] .mode-check{visibility:visible}
 body:has(#mode-toggle[aria-busy=true]) .foot #state{color:#f5c451}
 @media(max-width:480px){body[data-three-modes] #nav{gap:0}body[data-three-modes] #nav>button{flex-basis:28px;height:32px}body[data-three-modes] #nav #mode-toggle{width:32px;height:32px;flex-basis:32px}body[data-three-modes] #nav input{padding:0 6px}}
+
+/* Browser start page. It is local chrome, never part of the mirrored page. */
+#browser-home{position:fixed;inset:0;z-index:9999;overflow:auto;background:#202124;color:#e8eaed;padding:70px 22px 100px;display:grid;place-items:center}
+#browser-home[hidden]{display:none}
+body[data-home-open] #surface{visibility:hidden;pointer-events:none}
+body[data-home-open] .foot{display:none}
+.home-center{width:min(660px,100%);text-align:center}
+.home-center h1{font-size:clamp(32px,6vw,56px);line-height:1.15;font-weight:600;letter-spacing:-2px;margin:0 0 30px;color:#eef0f3}
+.home-search{display:flex;align-items:center;gap:12px;border:1px solid #ffffff18;background:#303134;border-radius:999px;padding:8px 12px 8px 18px;color:#aeb3b9;box-shadow:0 2px 10px #0002}
+.home-search input{font:inherit;font-size:15px;flex:1;min-width:0;border:0;background:transparent;color:#eef0f3;outline:none;height:34px}
+.home-search input::placeholder{color:#aeb3b9}
+.home-search button{width:34px;height:34px;border:0;border-radius:50%;background:#3d4147;color:#eef0f3;font-size:21px;cursor:pointer}
+.home-search:focus-within{border-color:#44d07b80}
+.home-message{font-size:13px;color:#c4c8ce;min-height:18px;margin:13px 0 17px}
+.home-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:20px 8px;justify-items:center;max-width:660px;margin:0 auto}
+.home-site{width:100%;max-width:118px;min-width:0;display:flex;flex-direction:column;align-items:center;gap:9px;padding:8px 4px 10px;border:0;background:transparent;color:#eef0f3;cursor:pointer;border-radius:16px;font:inherit}
+.home-site:hover{background:#ffffff08}
+.home-icon{position:relative;display:grid;place-items:center;width:62px;height:62px;border-radius:20px;background:#35383d;font-size:25px;font-weight:600;color:#d9e7db;box-shadow:0 2px 6px #0002;overflow:hidden}
+.home-icon img{position:absolute;inset:0;width:100%;height:100%;padding:14px;object-fit:contain;background:#35383d}
+.home-site-name{width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;font-size:12px}
+.home-empty{color:#aeb3b9;font-size:13px;margin:14px 0}
+.home-clear{font:inherit;font-size:12px;color:#aeb3b9;border:0;background:transparent;padding:15px 8px;cursor:pointer}
+.home-clear:hover{color:#e8eaed}
+#browser-home :focus-visible{outline:2px solid #44d07b;outline-offset:3px}
+@media(max-width:480px){#browser-home{padding:62px 16px 75px}.home-grid{grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:8px}.home-icon{width:56px;height:56px;border-radius:17px}}
