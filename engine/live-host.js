@@ -56,10 +56,20 @@
    ws.onclose=ws.onerror=finish;
   });
  }
+ function resumeLocal(hello){
+  const url=hello.structuredContent?.return_url;
+  if(!url)return false;
+  stop();location.replace(url);return true;
+ }
  async function startStream(){
   if(!session||stream||document.hidden)return;
   const ctl=new AbortController();stream=ctl;
   try{
+   if(document.body.hasAttribute('data-three-modes')){
+    const hello=await (await request('/view-api/hello',{},ctl.signal)).json();
+    if(resumeLocal(hello))return;
+    if(hello.isError)throw Error(hello.content?.[0]?.text||'Сессия браузера недоступна');
+   }
    if(!wsDisabled&&typeof WebSocket==='function'){
     try{await socketStream(ctl.signal);}catch{}
     if(ctl.signal.aborted)return;
@@ -100,6 +110,7 @@
  async function boot(){
   try{
    const hello=await (await request('/view-api/hello',{})).json();
+   if(resumeLocal(hello))return;
    if(hello.isError)throw Error(hello.content?.[0]?.text||'Сессия браузера недоступна');
    session=hello.structuredContent.session_id;
    if(hello.structuredContent.mode==='watch')document.body.dataset.readonly='';
