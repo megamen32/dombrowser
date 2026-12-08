@@ -9,6 +9,7 @@ import {pipeline} from 'node:stream/promises';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engine/public-proxy.mjs';
 import {createLiveView} from '../../engine/live-view.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
+import {recentSites} from '../../engine/home.mjs';
 import {serveResource} from '../../engine/resources/runtime.mjs';
 import {openHandoff,returnHandoff,act,shutdown} from '../../engine/browser.mjs';
 import {toStorageState,fromStorageState} from './handoff.mjs';
@@ -21,7 +22,7 @@ const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
-const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient});
+const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>({recent:serverSessions.get(id)?.recent||[]})});
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
@@ -89,13 +90,14 @@ async function transport(req,res,s){
  }catch(e){if(!res.headersSent&&!res.destroyed)json(res,502,{error:'Upstream request failed'});else if(!res.destroyed)res.destroy()}
  finally{clearTimeout(timeout);s.inFlight--;if(write)s.writes--;else s.reads.delete(ctl)}
 }
-async function returnClient(id){
+async function returnClient(id,data={}){
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
  if(s.phase!=='transferred'||s.handoff)throw Error('Browser transfer is already in progress');
  s.handoff=true;
  try{
+  s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);
   const state=await returnHandoff(owner,id,(url,storage)=>{
    const result=fromStorageState(url,storage);
    if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
@@ -119,6 +121,7 @@ async function handoff(req,res,s){
  let opened;
  try{
   const state=await body(req);
+  s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
   const storageState=toStorageState(state,url.origin);
@@ -162,7 +165,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    if(s.phase==='transferred')return json(res,200,{phase:s.phase,viewer_url:s.viewerURL});
    if(s.handoff||(s.instance!==instance&&s.inFlight))return json(res,409,{error:'Previous client is still busy'});
    s.phase='client';s.instance=instance;
-   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,...(s.bootstrap?{bootstrap:s.bootstrap}:{})});
+   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,recent:s.recent||[],...(s.bootstrap?{bootstrap:s.bootstrap}:{})});
   }
   if(s.instance!==instance)return json(res,409,{error:'A newer client opened this link'});
   if(path==='/transport'){if(s.phase==='client')s.bootstrap=undefined;return transport(req,res,s);}
@@ -173,10 +176,10 @@ const control=http.createServer(async(req,res)=>{
  try{
   if(req.method!=='POST'||req.url!=='/new')return json(res,404,{error:'Unknown control route'});
   sweep();if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
-  const {url:raw}=await body(req,8192),url=webURL(raw||'https://pikabu.ru/');
-  await resolvePublic(url.hostname);
+  const {url:raw}=await body(req,8192),url=raw?webURL(raw):null;
+  if(url)await resolvePublic(url.hostname);
   const token=randomBytes(32).toString('base64url');
-  sessions.set(token,{token,url:url.href,phase:'new',expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
+  sessions.set(token,{token,url:url?.href||'',phase:'new',expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
   json(res,200,{url:base+'/#'+token,expires_in:lifetime/1000});
  }catch(e){json(res,400,{error:'Cannot open this URL'})}
 });

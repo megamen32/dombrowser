@@ -2,6 +2,7 @@ import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {dirname,resolve,join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {buildHomeScript} from './home.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const escapeScript=s=>s.replace(/<\/script/gi,'<\\/script');
 // All hosts consume this same generated viewer.
@@ -10,6 +11,7 @@ function modeShell(html,bodyAttrs){
   .replace(/(<button[^>]+id="mode-(?:scramjet|dom)"[^>]+) hidden>/g,'$1>')
   .replace('title="DOM / экран" aria-label="Переключить DOM и изображение"','title="Экран" aria-label="Экран"');
 }
+const homeScript=()=>'<script>'+escapeScript(buildHomeScript())+'</script>';
 const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script>';
 const webmcpScript=()=>'<script>'+escapeScript(read('vendor/bezbrowser-webmcp.js'))+'</script>';
 function assemble(host,threeModes=false){
@@ -17,7 +19,7 @@ function assemble(host,threeModes=false){
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
- .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> (threeModes?modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
+ .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> (threeModes?homeScript()+modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
  .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
 }
 export function buildViewer(){return assemble('');}
@@ -29,7 +31,7 @@ export function buildClientViewer(){
   .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/scramjet/scramjet.js"></script><script src="/controller/controller.api.js"></script>')
   .replace('<script>/* DOM_INPUT_SYNC */</script>','')
   .replace('<script>/* DOM_LIVE_HOST */</script>','')
-  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>modePickerScript()+webmcpScript()+'<script src="/viewer.js"></script>');
+  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>homeScript()+modePickerScript()+webmcpScript()+'<script src="/viewer.js"></script>');
 }
 
 // The standalone /view page: same viewer, plus the live HTTP/SSE transport
