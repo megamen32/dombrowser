@@ -132,7 +132,7 @@ async function handoff(req,res,s){
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
   const storageState=toStorageState(state,url.origin);
-  opened=await openHandoff(owner,{url:url.href},storageState,mode);
+  opened=await openHandoff(owner,{url:url.href},storageState,mode,state.environment);
   if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff committed',new URL(opened.url).hostname);
   if(s.serverId)serverSessions.delete(s.serverId);
   s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;

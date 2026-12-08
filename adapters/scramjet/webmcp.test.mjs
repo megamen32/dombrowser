@@ -36,18 +36,20 @@ async function invoke(page,name,args={}){
 }
 test('native Chrome WebMCP and roundtrip handoff restore cookies and storage without repeating POST',{timeout:210000},async()=>{
  let upstream,browser,child,dir;
- const diagnostics=[];let commits=0;
+ const diagnostics=[];let commits=0;const requests=[];
  try{
   upstream=await listen((q,s)=>{
    if(q.url==='/commit'&&q.method==='POST'){
     commits++;
     return s.writeHead(200,{'Content-Type':'application/json','Set-Cookie':'roundtrip=server; Path=/; HttpOnly; SameSite=Lax'}).end('{"ok":true}');
    }
+   requests.push({path:q.url,ua:q.headers['user-agent'],language:q.headers['accept-language']});
    s.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
    const restored=(q.headers.cookie||'').includes('roundtrip=server');
-   s.end(`<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector('#state').textContent='Clicked'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><p id="cookie-state">${restored?'restored':'missing'}</p><p id="storage-state"></p><button id="commit">Commit once</button><output id="committed"></output><script>
+   s.end(`<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector('#state').textContent='Clicked'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><p id="cookie-state">${restored?'restored':'missing'}</p><p id="storage-state"></p><pre id="client-environment"></pre><button id="commit">Commit once</button><output id="committed"></output><script>
     document.querySelector("#input").addEventListener("input",e=>document.querySelector("#typed").textContent=e.target.value);
     document.querySelector("#storage-state").textContent=localStorage.getItem("roundtrip")||"missing";
+    document.querySelector("#client-environment").textContent=JSON.stringify({language:navigator.language,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,userAgent:navigator.userAgent});
     document.querySelector("#commit").onclick=async()=>{const r=await fetch('/commit',{method:'POST'});if(r.ok){localStorage.setItem("roundtrip","server saved");document.querySelector("#committed").textContent="saved"}};
    </script>`);
   });
@@ -59,7 +61,8 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   for(let i=0;i<100;i++){try{if((await fetch(origin)).ok)break}catch{}await delay(100)}
   const url=await mint(socket);
   browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
-  const page=await browser.newPage({viewport:{width:1100,height:760}});
+  const userAgent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/'+browser.version().split('.')[0]+'.0.0.0 Safari/537.36 DOMBrowserFixture/1.0';
+  const page=await browser.newPage({viewport:{width:1100,height:760},locale:'ru-RU',timezoneId:'Asia/Tokyo',userAgent});
   page.on('pageerror',e=>diagnostics.push(e.message.slice(0,200)));
   page.on('console',m=>{if(['warning','error'].includes(m.type()))diagnostics.push(m.text().slice(0,200))});
   await page.goto(url);
@@ -100,10 +103,16 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   assert.equal(await page.locator('#tabbar').isVisible(),false);
   await page.locator('#mode-toggle').click();
   await page.locator('#settings-view-mode').click();
+  const serverRequestStart=requests.length;
   await page.locator('#mode-dom').click();
   await page.waitForURL(u=>u.origin===mirror,{timeout:35000});
   await page.locator('#mode-toggle[data-mode=dom][aria-busy=false]').waitFor({timeout:20000});
   assert.equal(await page.locator('#tabbar').isVisible(),false,'tab visibility follows handoff');
+  const env=page.frameLocator('#surface iframe').locator('#client-environment');
+  await env.filter({hasText:'DOMBrowserFixture/1.0'}).waitFor({timeout:15000});
+  assert.deepEqual(JSON.parse(await env.textContent()),{language:'ru-RU',timeZone:'Asia/Tokyo',userAgent});
+  assert.ok(requests.slice(serverRequestStart).some(r=>r.path.includes('step=2')&&r.ua===userAgent&&r.language?.startsWith('ru-RU')),'forwarded document request must use the client preferences');
+  console.log('PASS client language, timezone and user-agent preserved during handoff');
   assert.equal(await page.locator('#forward').isVisible(),false);
   await page.waitForFunction(()=>document.querySelector('#surface iframe')?.contentDocument?.querySelector('#toggle'),{},{timeout:12000});
   await page.locator('#address').fill(upstream.url+'/?server=2');

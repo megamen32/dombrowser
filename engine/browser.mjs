@@ -9,6 +9,7 @@ import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from './public-p
 import {captureTab,rewriteEvent,resourceCache,resourceOrigin,resourceProxyV2,registerResourceSession,releaseResourceSession,closeResourceProxy,rewriteFrameEvent} from './resources/runtime.mjs';
 import {FrameMirror,frameDomEnabled} from './frame-dom.mjs';
 import {nativeMediaEnabled,readyMedia,resetNativeMedia,applyMediaAction} from './native-media.mjs';
+import {clientEnvironment} from './client-environment.mjs';
 
 const here = new URL('.', import.meta.url);
 const bundlePath = fileURLToPath(new URL('node_modules/rrweb/dist/rrweb.umd.min.cjs', here));
@@ -306,7 +307,7 @@ function registerTab(session,page){
   });
   tab.ready=session.context.newCDPSession(page).then(async cdp=>{
     tab.cdp=cdp;
-    if(session.identity)await cdp.send('Emulation.setUserAgentOverride',{userAgent:session.identity.userAgent,acceptLanguage:'en-US,en;q=0.9',userAgentMetadata:session.identity.metadata});
+    if(session.identity)await cdp.send('Emulation.setUserAgentOverride',{userAgent:session.identity.userAgent,acceptLanguage:session.identity.acceptLanguage||'en-US,en;q=0.9',...(session.identity.metadata?{userAgentMetadata:session.identity.metadata}:{})});
     await cdp.send('Accessibility.enable');await refreshNavigation(session,tab);return cdp;
   });
   tab.ready.catch(()=>{});
@@ -397,8 +398,11 @@ async function openProfile(owner,args,handoff=null){
   try{
     const browser=await getBrowser();
     const proxy=site.publicWeb?{server:(await publicProxy()).url,bypass:'<-loopback>'}:undefined;
-    const identity=desktopIdentity(browser.version());
-    const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(handoff?{storageState:handoff.storageState}:saved?{storageState:saved.storageState}:{})});
+    const env=clientEnvironment(handoff?.environment);
+    const identity={...desktopIdentity(browser.version()),...env};
+    // Do not invent desktop Chrome client hints for a different client UA.
+    if(env.userAgent)delete identity.metadata;
+    const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:env.locale||'en-US',...(env.timezoneId?{timezoneId:env.timezoneId}:{}),serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(handoff?{storageState:handoff.storageState}:saved?{storageState:saved.storageState}:{})});
     session.context=context;registerResourceSession(session);
     if(handoff){
       session.clientHandoff=true;
@@ -442,9 +446,9 @@ async function openProfile(owner,args,handoff=null){
   }catch(error){session.profile=undefined;await closeSession(session);throw error;}
 }
 // Internal adapter entrypoint: fresh ephemeral context, no profile on disk.
-export async function openHandoff(owner,args,storageState,mode='dom'){
+export async function openHandoff(owner,args,storageState,mode='dom',environment){
  if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
- return openProfile(owner,{url:args.url,...(args.service?{service:args.service}:{})},{storageState,mode});
+ return openProfile(owner,{url:args.url,...(args.service?{service:args.service}:{})},{storageState,mode,environment});
 }
 // Serialize the inverse handoff behind already submitted browser actions.
 // Never issue the client capability until the server context has closed.
