@@ -10,8 +10,7 @@ import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engi
 import {createLiveView} from '../../engine/live-view.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {serveResource} from '../../engine/resources/runtime.mjs';
-import {open,act,shutdown} from '../../engine/browser.mjs';
-import {saveProfile} from '../../engine/profile-store.mjs';
+import {openHandoff,act,shutdown} from '../../engine/browser.mjs';
 import {toStorageState} from './handoff.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
@@ -22,7 +21,7 @@ const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
-const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror});
+const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true});
 const sessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
@@ -92,26 +91,26 @@ async function transport(req,res,s){
 }
 async function handoff(req,res,s){
  if(!handoffEnabled)return json(res,503,{error:'Server handoff is not enabled yet'});
+ if(s.phase==='transferred')return json(res,200,{viewer_url:s.viewerURL});
  if(s.phase!=='client'||s.writes)return json(res,409,{error:'Client still has active writes'});
  s.phase='transferring';s.handoff=true;
  for(const ctl of s.reads)ctl.abort();
+ let opened;
  try{
   const state=await body(req);
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
-  const profile='client-'+randomBytes(12).toString('hex');
   const storageState=toStorageState(state,url.origin);
-  saveProfile(owner,profile,'public',{storageState,tabs:[url.href],active:0});
-  let opened;
-  for(let attempt=0;attempt<2;attempt++){
-   try{opened=await open(owner,{url:url.href,profile});break}
-   catch(e){if(attempt||!/Timeout.*exceeded/i.test(e.message))throw e}
-  }
-  if(mode==='pixels')await act(owner,{session_id:opened.session_id,action:'display',value:'pixels'});
-  s.phase='transferred';s.viewerURL=live.link(opened.session_id);
+  opened=await openHandoff(owner,{url:url.href},storageState,mode);
+  if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff committed',new URL(opened.url).hostname);
+  s.viewerURL=live.link(opened.session_id);s.phase='transferred';
   return json(res,200,{viewer_url:s.viewerURL});
- }catch(e){s.phase='failed';if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff failed:',String(e.message).slice(0,200));return json(res,502,{error:'Server browser handoff failed'})}
- finally{s.handoff=false}
+ }catch(e){
+  if(opened)await act(owner,{session_id:opened.session_id,action:'close'}).catch(()=>{});
+  s.phase='client';
+  if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff failed:',String(e.message).slice(0,200));
+  return json(res,502,{error:'Server browser handoff failed'});
+ }finally{s.handoff=false}
 }
 const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
  try{
@@ -136,10 +135,10 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
   if(path==='/hello'){
-   if(s.phase==='transferred')return json(res,409,{error:'This link was already handed to the server'});
-   if(s.inFlight||s.handoff)return json(res,409,{error:'Previous client is still busy'});
+   if(s.phase==='transferred')return json(res,200,{phase:s.phase,viewer_url:s.viewerURL});
+   if(s.handoff||(s.instance!==instance&&s.inFlight))return json(res,409,{error:'Previous client is still busy'});
    s.phase='client';s.instance=instance;
-   return json(res,200,{url:s.url,handoff:handoffEnabled});
+   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled});
   }
   if(s.instance!==instance)return json(res,409,{error:'A newer client opened this link'});
   if(path==='/transport')return transport(req,res,s);

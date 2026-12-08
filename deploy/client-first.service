@@ -11,7 +11,7 @@ ExecStart=/usr/local/bin/node viewer-server.mjs
 Environment=PORT=37865
 Environment=CLIENT_FIRST_ORIGIN=https://dombrowser.bezrabotnyi.com
 Environment=CLIENT_FIRST_MIRROR_ORIGIN=https://mirror.dombrowser.bezrabotnyi.com
-Environment=CLIENT_FIRST_HANDOFF=0
+Environment=CLIENT_FIRST_HANDOFF=1
 Environment=CLIENT_FIRST_SOCKET=/run/dombrowser-client-first/control.sock
 Environment=DOM_MIRROR_PROFILE_DIR=/var/lib/dombrowser-client-first/profiles
 Environment=DOM_MIRROR_RESOURCE_ORIGIN=https://mirror.dombrowser.bezrabotnyi.com

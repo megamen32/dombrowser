@@ -55,3 +55,22 @@ To issue a link on the server:
 Live public test: run `node --test viewer-live.test.mjs` with the engine
 network environment. Set CLIENT_FIRST_SKIP_HANDOFF=1 to test client mode
 alone. The original loopback fixture remains the deterministic handoff test.
+
+## Server handoff and mode icons
+
+The canonical navigation bar offers separate Scramjet (lightning), DOM
+(tree), and Screen (monitor) buttons. A local handoff stops new upstream
+requests, drains existing writes, removes the local frame, and opens an
+ephemeral server context with the current URL, matching cookies, and
+active-origin localStorage. The server acknowledges on navigation commit;
+the initial DOM snapshot is recorded as soon as the parser reaches
+interactive. Screen is the automatic fallback until a DOM frame exists.
+The selected server mode is highlighted only after a frame is presented.
+A failed handoff recovers the local viewer only after the server confirms
+client ownership; repeated successful handoff requests return the same
+viewer URL.
+
+The deployed viewer requires one active tab for handoff. DOM and Screen
+can switch freely once transferred. Reverse transfer to Scramjet is not
+implemented; its icon is disabled in the server viewer. No site POST is
+replayed. Both HTTPS origins must have valid certificates.

@@ -3,6 +3,8 @@
   const state=document.querySelector('#state'),error=document.querySelector('#error');
   const pending=new Map(),bound=new WeakMap();
   const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
+  const threeModes=document.body.hasAttribute('data-three-modes'),domButton=document.querySelector('#mode-dom'),localButton=document.querySelector('#mode-scramjet');
+  if(threeModes){localButton.disabled=true;localButton.title='Scramjet: обратный перенос пока не поддерживается';}
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
   let nativeMedia=false,mediaOrigin='';
   const mediaStates=new WeakMap();
@@ -450,7 +452,8 @@
   function renderDisplayStatus(){
     const busy=Boolean(displayRequest);
     displayButton.disabled=busy;
-    displayButton.setAttribute('aria-busy',String(busy));
+    displayButton.setAttribute('aria-busy',String(busy&&(!threeModes||displayRequest.mode==='pixels')));
+    if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(busy&&displayRequest.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
     displayButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='pixels'));
     if(busy){
       const label=displayRequest.mode==='pixels'?'Переключаю в экран…':'Переключаю в DOM…';
@@ -482,9 +485,10 @@
     if(!displayRequest)state.textContent=label;
     reconcileDisplay();renderDisplayStatus();
   }
-  async function toggleDisplay(){
+  async function toggleDisplay(requested){
     if(!session||displayRequest||disposed)return;
-    const id=session,mode=lastDisplayFrame?.mode==='pixels'?'dom':'pixels';
+    const id=session,mode=requested||(lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
+    if(requested&&lastDisplayFrame?.mode===mode)return;
     displayError='';error.textContent='';
     const request={mode,revision:null,timer:null};
     displayRequest=request;
@@ -514,7 +518,7 @@
       drawPixels(document,root,lastPixels,true);cursor=batch.cursor;generation=batch.generation;
       if(document.activeElement!==address)address.value=batch.url;
       if(!displayError)error.textContent='';
-      const label=batch.fallback_reason==='manual'?'Графический режим (вручную) · кнопка справа вернёт DOM':'Графический режим (авто: страница слишком тяжёлая для DOM) · кнопка справа повторит DOM';
+      const label=batch.fallback_reason==='manual'?'Графический режим (вручную)':'Графический режим (авто: DOM ещё недоступен)';
       const img=root.querySelector('[data-dom-mirror-pixel]');
       const ready=()=>{if(!disposed&&pixelMode&&img?.isConnected&&img.complete&&img.naturalWidth>0)presented(batch,label,'pixels');};
       if(img?.complete&&img.naturalWidth>0)ready();else img?.addEventListener('load',ready,{once:true});return;
@@ -567,7 +571,8 @@
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session)action({action:name});});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
-  displayButton.addEventListener('click',()=>{void toggleDisplay();});
+  displayButton.addEventListener('click',()=>{void toggleDisplay(threeModes?'pixels':undefined);});
+  if(threeModes)domButton.addEventListener('click',()=>{void toggleDisplay('dom');});
   if(localTransport){installInspectActions();setTransport('push');localTransport.start();}
   else rpc('ui/initialize',{appInfo:{name:'DOM Mirror',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'})
     .then(result=>{if(result?.hostCapabilities?.domBrowserStream)setTransport('push');outbound({method:'ui/notifications/initialized',params:{}});}).catch(fail);
