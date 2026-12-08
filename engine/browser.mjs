@@ -1,3 +1,5 @@
+import {capability} from './pool-worker.mjs';
+import {browserCapacity} from './admission.mjs';
 import {createIdleBrowser,duration,idleReturnEligible,storageCanReturn,pageCanReturn,withDeadline,rememberOrigin} from './session-lifecycle.mjs';
 import {appendHistory,readEvent,resetHistory,HISTORY_LIMIT} from './mirror-history.mjs';
 import {mirrorIdentity,sameMirror} from './mirror-dedup.mjs';
@@ -377,10 +379,10 @@ async function openProfile(owner,args,handoff=null){
       return summarize(existing);
     });
   }
-  if(sessions.size>=16||[...sessions.values()].filter(s=>s.owner===owner).length>=5)throw Error('Browser session limit reached. Close an unused session.');
+  if(!browserCapacity(sessions,owner).availableSlots)throw Error('Browser session capacity reached. Close an unused session or remain in local mode.');
   const saved=profile?loadProfile(owner,profile,name):null;
   const session={
-    id:randomBytes(24).toString('base64url'),owner,name,site,profile,profileKey:key,
+    id:capability(24),owner,name,site,profile,profileKey:key,opening:true,
     created:Date.now(),used:Date.now(),generation:0,axEpoch:0,sequence:0,events:[],bytes:0,
     queue:Promise.resolve(),waiters:new Set(),tabs:new Map(),activeTab:null,oversize:true
   };
@@ -433,7 +435,7 @@ async function openProfile(owner,args,handoff=null){
       return {session_id:session.id,url:first.page.url(),generation:session.generation,...tabInfo(session)};
     }
     return summarize(session);
-  }catch(error){session.profile=undefined;await closeSession(session);throw error;}
+  }catch(error){session.profile=undefined;await closeSession(session);throw error;}finally{session.opening=false;}
 }
 // Internal adapter entrypoint: fresh ephemeral context, no profile on disk.
 export async function openHandoff(owner,args,storageState,mode='dom',environment){
@@ -668,6 +670,7 @@ function waitForMirror(session,revision,signal,ms){
     if(signal.aborted||session.revision!==revision||session.closing)finish();
   });
 }
+export function capacity(owner){return browserCapacity(sessions,owner);}
 export function validateSession(owner,id){owned(owner,id);}
 export function idleHandoff(owner,id,idleMs){const s=sessions.get(id);return Boolean(s&&s.owner===owner&&idleReturnEligible(s,idleMs));}
 export async function expireHandoff(owner,id){const s=sessions.get(id);if(s&&s.owner===owner&&s.clientHandoff&&!s.returning)await serial(s,()=>closeSession(s));}

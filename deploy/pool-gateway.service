@@ -1,0 +1,20 @@
+[Unit]
+Description=Optional DOMBrowser worker pool gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dombrowser
+Group=dombrowser
+WorkingDirectory=/opt/dombrowser
+EnvironmentFile=/etc/dombrowser/pool.env
+RuntimeDirectory=dombrowser-pool
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/node pool/gateway.mjs
+Restart=on-failure
+MemoryMax=512M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

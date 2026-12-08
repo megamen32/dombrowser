@@ -1,3 +1,4 @@
+import {poolStatus,bindAddress} from './pool-worker.mjs';
 import http from 'node:http';
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -5,7 +6,7 @@ import {join} from 'node:path';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {ListToolsRequestSchema,CallToolRequestSchema,ListResourcesRequestSchema,ReadResourceRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {open,snapshot,act,shutdown} from './browser.mjs';
+import {open,snapshot,act,shutdown,capacity} from './browser.mjs';
 import {buildViewer} from './viewer-bundle.mjs';
 import {agentSpecs,agentToolNames,callAgentTool,compactSnapshot} from './agent-tools.mjs';
 import {createLiveView} from './live-view.mjs';
@@ -104,6 +105,7 @@ export const listener=http.createServer(async(req,res)=>{
     res.writeHead(200,{'Content-Type':'application/json'}).end('{"ready":true}');return;
   }
   const pathname=new URL(req.url,'http://127.0.0.1').pathname;
+  if(poolStatus(req,res,pathname,()=>({kind:'mcp',...capacity(owner)})))return;
   if(resourceOrigin&&serveResource(req,res,pathname))return;
   if(await live.handle(req,res,pathname))return;
   const siteMatch=/^\/sites\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/mcp$/.exec(pathname);
@@ -134,5 +136,5 @@ export const listener=http.createServer(async(req,res)=>{
   }
 });
 live.attach(listener);
-listener.listen(Number(process.env.PORT||37863),'127.0.0.1');
+listener.listen(Number(process.env.PORT||37863),bindAddress);
 process.on('SIGTERM',async()=>{listener.close();await shutdown();process.exit(0);});
