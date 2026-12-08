@@ -31,7 +31,7 @@ func (t *Tab) ClickBackend(id cdp.BackendNodeID) error {
 			q := r.Model.Border
 			x := (q[0] + q[2] + q[4] + q[6]) / 4
 			y := (q[1] + q[3] + q[5] + q[7]) / 4
-			if !validPoint(x, y) {
+			if !t.validPoint(x, y) {
 				return errors.New("element outside viewport")
 			}
 			_, err = chromedp.MouseClickXY(x, y)(ctx, c)

@@ -11,7 +11,7 @@ import (
 )
 
 const mirrorBinding = "__dombrowserRecord"
-const maxHistoryBytes = 4 * 1024 * 1024
+const maxHistoryBytes = 16_000_000
 const maxHistoryEvents = 2048
 const recorderInit = `
 ;(()=>{
@@ -70,14 +70,25 @@ type history struct {
 	events     []json.RawMessage
 	bytes      int
 	ready      bool
+	changed    chan struct{}
+}
+
+func (h *history) notify() {
+	if h.changed != nil {
+		close(h.changed)
+	}
+	h.changed = make(chan struct{})
 }
 
 func (h *history) invalidate() {
+	h.notify()
 	h.generation++
 	h.events = nil
 	h.bytes = 0
 	h.ready = false
 }
+
+func (h *history) drop() { h.mu.Lock(); defer h.mu.Unlock(); h.invalidate(); h.meta = nil }
 
 func (h *history) add(payload string) {
 	if len(payload) > maxHistoryBytes {
@@ -92,6 +103,7 @@ func (h *history) add(payload string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	defer h.notify()
 	switch *head.Type {
 	case 4:
 		h.meta = raw
@@ -132,8 +144,8 @@ func (h *history) read(generation uint64, cursor int) MirrorBatch {
 
 func (t *Tab) Mirror(generation uint64, cursor int) (MirrorBatch, error) {
 	var result MirrorBatch
-	if t.session.public {
-		return result, errors.New("public web preview uses JPEG; DOM resource rewriting is not migrated")
+	if t.session.public && t.session.engine.rewriter == nil {
+		return result, errors.New("public DOM requires the generated resource rewriter")
 	}
 	err := t.withTab(func() error {
 		result = t.mirror.read(generation, cursor)
@@ -148,4 +160,20 @@ func (t *Tab) Mirror(generation uint64, cursor int) (MirrorBatch, error) {
 		return nil
 	})
 	return result, err
+}
+
+func (t *Tab) MirrorSignal() <-chan struct{} {
+	h := &t.mirror
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.changed == nil {
+		h.changed = make(chan struct{})
+	}
+	return h.changed
+}
+func (t *Tab) MirrorGeneration() uint64 {
+	h := &t.mirror
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.generation
 }

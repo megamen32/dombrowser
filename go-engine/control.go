@@ -12,29 +12,29 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-func validPoint(x, y float64) bool {
-	return !math.IsNaN(x) && !math.IsNaN(y) && x >= 0 && x < 920 && y >= 0 && y < 650
+func (t *Tab) validPoint(x, y float64) bool {
+	return !math.IsNaN(x) && !math.IsNaN(y) && x >= 0 && y >= 0 && x < float64(t.width) && y < float64(t.height)
 }
 
 func (t *Tab) ClickAt(x, y float64) error {
-	if !validPoint(x, y) {
-		return errors.New("point outside viewport")
-	}
-	return t.withTab(func() error { return t.run(chromedp.MouseClickXY(x, y)) })
-}
-
-func (t *Tab) ScrollAt(x, y, dx, dy float64) error {
-	if !validPoint(x, y) || math.IsNaN(dx) || math.IsNaN(dy) || math.Abs(dx) > 3000 || math.Abs(dy) > 3000 {
-		return errors.New("invalid scroll")
-	}
 	return t.withTab(func() error {
+		if !t.validPoint(x, y) {
+			return errors.New("point outside viewport")
+		}
+		return t.run(chromedp.MouseClickXY(x, y))
+	})
+}
+func (t *Tab) ScrollAt(x, y, dx, dy float64) error {
+	return t.withTab(func() error {
+		if !t.validPoint(x, y) || math.IsNaN(dx) || math.IsNaN(dy) || math.Abs(dx) > 3000 || math.Abs(dy) > 3000 {
+			return errors.New("invalid scroll")
+		}
 		return t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
 			_, err := cdp.Call(ctx, c, input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: input.DispatchMouseEventTypeMouseWheel, X: x, Y: y, DeltaX: dx, DeltaY: dy})
 			return err
 		}))
 	})
 }
-
 func (t *Tab) InsertText(text string) error {
 	if len(text) > 8192 {
 		return errors.New("input too large")

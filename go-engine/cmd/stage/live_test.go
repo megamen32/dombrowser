@@ -41,7 +41,7 @@ func liveStage(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close)
-	st := &stage{engine: e, sessions: map[string]*session{}, bundle: bundle, sockets: make(chan struct{}, 8)}
+	st := &stage{engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, 8)}
 	st.mcpHandler, err = st.newMCP("fixture-test-only-credential-00000000")
 	if err != nil {
 		t.Fatal(err)

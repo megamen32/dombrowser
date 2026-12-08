@@ -26,17 +26,21 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
-	mu          sync.Mutex
-	root        context.Context
-	stop        func()
-	closed      bool
-	sessions    map[*Session]struct{}
-	maxSessions int
-	maxTabs     int
-	fixtures    map[string][]byte
-	recorder    string
-	allowPublic bool
-	webProxy    *publicProxy
+	mu             sync.Mutex
+	root           context.Context
+	stop           func()
+	closed         bool
+	sessions       map[*Session]struct{}
+	maxSessions    int
+	maxTabs        int
+	fixtures       map[string][]byte
+	recorder       string
+	allowPublic    bool
+	webProxy       *publicProxy
+	rewriter       *resourceRewriter
+	rewriteSource  []byte
+	resourceOrigin string
+	assets         *resourceCache
 }
 
 type Session struct {
@@ -51,11 +55,15 @@ type Session struct {
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
-	session     *Session
-	ctx         context.Context
-	cancel      func()
-	mirror      history
-	lastRefresh time.Time
+	session       *Session
+	ctx           context.Context
+	cancel        func()
+	mirror        history
+	lastRefresh   time.Time
+	recorderQueue *recorderQueue
+	resourceToken string
+	assetSlots    chan struct{}
+	width, height int64
 }
 
 type Snapshot struct {
@@ -104,6 +112,15 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 		return nil, fmt.Errorf("start Chrome: %w", err)
 	}
 	e.root, e.stop = root, stop
+	if len(e.rewriteSource) > 0 {
+		var err error
+		e.rewriter, err = newResourceRewriter(root, e.rewriteSource)
+		if err != nil {
+			e.Close()
+			return nil, fmt.Errorf("load shared resource parser: %w", err)
+		}
+		e.rewriteSource = nil
+	}
 	if err := e.startTargetGuard(); err != nil {
 		e.Close()
 		return nil, err
@@ -155,7 +172,17 @@ func (s *Session) NewTab() (*Tab, error) {
 		return nil, errors.New("tab limit reached")
 	}
 	ctx, cancel := chromedp.NewContext(s.engine.root, chromedp.WithExistingBrowserContext(s.id))
-	t := &Tab{session: s, ctx: ctx, cancel: cancel}
+	t := &Tab{session: s, ctx: ctx, cancel: cancel, width: 920, height: 650}
+	if s.public && s.engine.rewriter != nil {
+		tok, err := assetToken()
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		t.resourceToken = tok
+		t.assetSlots = make(chan struct{}, 8)
+		t.recorderQueue = &recorderQueue{wake: make(chan struct{}, 1)}
+	}
 	// A paused request must be answered outside the synchronous listener.
 	// Only the registered in-memory fixture is served. Never continue a request.
 	if err := chromedp.Do(ctx); err != nil {
@@ -168,7 +195,7 @@ func (s *Session) NewTab() (*Tab, error) {
 			go t.answer(p)
 		case *runtime.EventBindingCalled:
 			if p.Name == mirrorBinding {
-				t.mirror.add(p.Payload)
+				t.enqueueMirror(p.Payload)
 			}
 		}
 	}); err != nil {
@@ -176,12 +203,14 @@ func (s *Session) NewTab() (*Tab, error) {
 		return nil, err
 	}
 	err := t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
-		if s.public {
+		var err error
+		if !s.public {
+			_, err = cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
+			if err != nil {
+				return err
+			}
+		} else if s.engine.rewriter == nil {
 			return nil
-		}
-		_, err := cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
-		if err != nil {
-			return err
 		}
 		if s.engine.recorder != "" {
 			if _, err = cdp.Call(ctx, client, runtime.AddBinding, runtime.AddBindingParams{Name: mirrorBinding}); err != nil {
@@ -196,6 +225,10 @@ func (s *Session) NewTab() (*Tab, error) {
 		return nil, err
 	}
 	s.tabs[t] = struct{}{}
+	if t.recorderQueue != nil {
+		s.engine.assets.register(t.resourceToken)
+		go t.processMirror()
+	}
 	return t, nil
 }
 
@@ -241,6 +274,9 @@ func (t *Tab) withTab(fn func() error) error {
 
 func (t *Tab) Navigate(url string) error {
 	if t.session.public {
+		if url == "about:blank" {
+			return t.withTab(func() error { return t.run(chromedp.Navigate(url)) })
+		}
 		u, err := parsePublicURL(url)
 		if err != nil {
 			return err
@@ -299,6 +335,7 @@ func (t *Tab) Close() {
 	defer s.mu.Unlock()
 	if _, ok := s.tabs[t]; ok {
 		t.cancel()
+		t.releaseAssets()
 		delete(s.tabs, t)
 	}
 }
@@ -321,6 +358,7 @@ func (s *Session) closeLocked() error {
 	s.closed = true
 	for t := range s.tabs {
 		t.cancel()
+		t.releaseAssets()
 		delete(s.tabs, t)
 	}
 	ctx, cancel := context.WithTimeout(s.engine.root, timeout)
@@ -345,6 +383,7 @@ func (e *Engine) Close() {
 		s.closed = true
 		for t := range s.tabs {
 			t.cancel()
+			t.releaseAssets()
 			delete(s.tabs, t)
 		}
 		s.mu.Unlock()
