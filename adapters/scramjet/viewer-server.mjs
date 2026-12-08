@@ -11,7 +11,8 @@ import {createLiveView} from '../../engine/live-view.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {recentSites} from '../../engine/home.mjs';
 import {serveResource} from '../../engine/resources/runtime.mjs';
-import {openHandoff,returnHandoff,act,shutdown} from '../../engine/browser.mjs';
+import {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown} from '../../engine/browser.mjs';
+import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState} from './handoff.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
@@ -22,7 +23,7 @@ const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
-const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>({recent:serverSessions.get(id)?.recent||[],chrome:serverSessions.get(id)?.chrome})});
+const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.autoReturned&&s.returnURL?{return_url:s.returnURL}:{})}:{};}});
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
@@ -54,10 +55,23 @@ function auth(req){
  if(!s||s.expires<=Date.now())return null;
  return s;
 }
+const idleReturnMs=duration(process.env.CLIENT_FIRST_IDLE_RETURN_MS,300_000);
+const sweepMs=duration(process.env.CLIENT_FIRST_SWEEP_MS,15_000,{min:100,max:60_000});
 function sweep(){
- for(const [key,s] of sessions)if(s.expires<=Date.now()&&!s.inFlight&&!s.handoff){sessions.delete(key);if(s.serverId)serverSessions.delete(s.serverId);}
+ const now=Date.now();
+ for(const [key,s] of sessions){
+  if(s.inFlight||s.handoff)continue;
+  if(s.expires<=now){
+   sessions.delete(key);
+   if(s.serverId){serverSessions.delete(s.serverId);void expireHandoff(owner,s.serverId).catch(()=>{});}
+   continue;
+  }
+  if(s.phase!=='transferred'||!s.serverId||now<(s.nextIdleCheck||0)||!idleHandoff(owner,s.serverId,idleReturnMs))continue;
+  s.nextIdleCheck=now+Math.max(60_000,idleReturnMs);
+  void returnClient(s.serverId,{},idleReturnMs).catch(()=>{});
+ }
 }
-const timer=setInterval(sweep,60_000);timer.unref();
+const timer=setInterval(sweep,sweepMs);timer.unref();
 const excluded=new Set(['host','connection','proxy-connection','proxy-authorization','transfer-encoding','content-length','content-encoding','accept-encoding','upgrade','te','trailer','keep-alive']);
 async function transport(req,res,s){
  if(s.phase!=='client')return json(res,409,{error:'Browser ownership was transferred'});
@@ -95,7 +109,7 @@ function chromePreferences(p){
  const coord=n=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):1;
  return {tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
 }
-async function returnClient(id,data={}){
+async function returnClient(id,data={},idleMs=0){
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
@@ -108,12 +122,12 @@ async function returnClient(id,data={}){
    const result=fromStorageState(url,storage);
    if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
    return result;
-  });
+  },{idleMs});
   // Rotate the client capability; the old local executor cannot resume.
   sessions.delete(s.token);
   s.token=randomBytes(32).toString('base64url');
   s.phase='new';s.instance=undefined;s.url=state.url;s.bootstrap=state;
-  s.viewerURL=undefined;s.returnURL=base+'/#'+s.token;
+  s.viewerURL=undefined;s.returnURL=base+'/#'+s.token;s.autoReturned=Boolean(idleMs);
   sessions.set(s.token,s);
   return {viewer_url:s.returnURL};
  }finally{s.handoff=false}
@@ -135,7 +149,7 @@ async function handoff(req,res,s){
   opened=await openHandoff(owner,{url:url.href},storageState,mode,state.environment);
   if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff committed',new URL(opened.url).hostname);
   if(s.serverId)serverSessions.delete(s.serverId);
-  s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;
+  s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;s.autoReturned=false;s.nextIdleCheck=0;
   serverSessions.set(s.serverId,s);
   s.viewerURL=live.link(opened.session_id);s.phase='transferred';
   return json(res,200,{viewer_url:s.viewerURL});

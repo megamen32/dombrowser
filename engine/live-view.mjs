@@ -54,8 +54,9 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
         return true;
       }
       if(pathname==='/view-api/hello'){
-        validateSession(owner,claims.session_id);
-        json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:'',...(onHello&&claims.mode==='control'?onHello(claims.session_id):{})},content:[]});return true;
+        const extra=onHello&&claims.mode==='control'?onHello(claims.session_id):{};
+        if(!extra?.return_url)validateSession(owner,claims.session_id);
+        json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:'',...extra},content:[]});return true;
       }
       if(pathname==='/view-api/rpc'){
         const args=data.arguments||{};

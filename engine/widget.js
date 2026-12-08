@@ -639,6 +639,7 @@
   }
   async function poll(id){
     if(disposed||id!==session||pushMode)return;
+    if(localTransport&&document.hidden){timer=setTimeout(()=>poll(id),1000);return;}
     const epoch=transportEpoch;let delay=80;
     try{
       const result=await call('browser_snapshot',{session_id:id,view:'dom',...(cursor!==undefined?{after:cursor}:{})});
