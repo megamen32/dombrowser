@@ -133,5 +133,6 @@ export const listener=http.createServer(async(req,res)=>{
     res.end();
   }
 });
+live.attach(listener);
 listener.listen(Number(process.env.PORT||37863),'127.0.0.1');
 process.on('SIGTERM',async()=>{listener.close();await shutdown();process.exit(0);});

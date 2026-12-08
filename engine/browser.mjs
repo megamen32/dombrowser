@@ -1,3 +1,5 @@
+import {appendHistory,readEvent,resetHistory,HISTORY_LIMIT} from './mirror-history.mjs';
+import {mirrorIdentity,sameMirror} from './mirror-dedup.mjs';
 import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -21,8 +23,7 @@ const fixtures = new Map([
 // Uncompressed sizes; the wire is gzip-packed at the edges (mirror-wire.mjs).
 // A heavy page (Google Trends) has a ~0.7 MB full snapshot.
 const maxWireSize = 3_000_000;   // one batch, a single larger event goes alone
-const maxEventSize = 8_000_000;  // one rrweb event; beyond it -> pixel fallback
-const maxEventBytes = 16_000_000; // buffered history before a fresh snapshot
+const maxEventBytes = HISTORY_LIMIT; // logical JSON budget before fresh snapshot
 const maxResourceSize = 5_000_000;
 const idleTimeout = 30 * 60 * 1000;
 const lifetime = 3 * 60 * 60 * 1000;
@@ -164,30 +165,22 @@ function onEvent(session,e) {
   if (e.type === 2) {
     resetNativeMedia(session.activeTab);
     session.generation++;
-    session.snapshotPending = false;
-    session.events = [];
-    session.bytes = 0;
+    resetHistory(session);
     session.oversize = false;
     if (session.meta) append(session, session.meta);
   }
   if (session.generation && !session.oversize) append(session,rewriteEvent(session,e));
   wake(session);
-  if (session.bytes > maxEventBytes && !session.snapshotPending) {
+  if (session.bytes > maxEventBytes && !session.snapshotPending && Date.now()>=(session.snapshotRetryAt||0)) {
     session.snapshotPending = true;
-    session.page.evaluate(() => rrweb.record.takeFullSnapshot()).catch(() => {});
+    const generation=session.generation;
+    session.page.evaluate(() => rrweb.record.takeFullSnapshot()).catch(() => {
+      if(session.generation===generation){session.snapshotPending=false;session.snapshotRetryAt=Date.now()+1000;}
+    });
   }
 }
 
-function append(session,event) {
-  const bytes = Buffer.byteLength(JSON.stringify(event));
-  if (bytes > maxEventSize) {
-    session.oversize = true;
-    session.events = [];
-    return;
-  }
-  session.events.push({seq:++session.sequence, event, bytes});
-  session.bytes += bytes;
-}
+function append(session,event) {appendHistory(session,event);}
 
 function tabInfo(session){
   return {active_tab:session.activeTab?.id,tabs:[...session.tabs.values()].map(t=>({id:t.id,url:t.page.url(),title:t.title||'',active:t===session.activeTab,can_back:!!t.canBack,can_forward:!!t.canForward})),...(session.profile?{profile:session.profile}:{})};
@@ -283,7 +276,7 @@ function registerTab(session,page){
     if(session.activeTab===tab){
       session.axEpoch++;
       session.generation++;
-      session.events=[];session.bytes=0;session.meta=undefined;
+      resetHistory(session);session.meta=undefined;
       session.oversize=true;session.sequence++;wake(session);
       const gen=session.generation;
       const timer=setTimeout(()=>{
@@ -320,7 +313,7 @@ async function activateTab(session,tab){
   const previous=session.page?.viewportSize();
   session.activeTab=tab;session.page=tab.page;session.cdp=cdp;
   session.axEpoch++;session.generation++;session.sequence++;
-  session.events=[];session.bytes=0;session.meta=undefined;session.oversize=true;
+  resetHistory(session);session.meta=undefined;session.oversize=true;
   session.wasPixelFallback=false;session.hasPixels=false;session.snapshotPending=false;
   await tab.page.bringToFront().catch(()=>{});
   if(previous){const current=tab.page.viewportSize();if(current&&(current.width!==previous.width||current.height!==previous.height))await tab.page.setViewportSize(previous);}
@@ -614,9 +607,10 @@ function changes(session,after) {
   const batch=[];
   let bytes=0;
   let cursor=reset?0:after;
-  if(start>=0)for(const entry of events.slice(start)){
+  if(start>=0)for(let i=start;i<events.length;i++){
+    const entry=events[i];
     if(batch.length && bytes+entry.bytes>maxWireSize)break;
-    batch.push(entry.event);bytes+=entry.bytes;cursor=entry.seq;
+    batch.push(readEvent(entry));bytes+=entry.bytes;cursor=entry.seq;
   }
   return {session_id:session.id, generation:session.generation, url:session.page.url(),
     cursor,reset,more:cursor<session.sequence,events:batch};
@@ -675,15 +669,15 @@ function waitForMirror(session,revision,signal,ms){
 export function validateSession(owner,id){owned(owner,id);}
 export async function observeMirror(owner,id,after,signal,send){
   const session=owned(owner,id);
-  let cursor=after,previous='',lastWrite=Date.now();
+  let cursor=after,previous=null,lastWrite=Date.now();
   while(!signal.aborted){
     owned(owner,id);
     const revision=session.revision;
     const result=await snapshot(owner,{session_id:id,view:'dom',after:cursor,immediate:true});
     const frame=result.meta.mirror;
     cursor=frame.cursor;
-    const value=JSON.stringify(frame);
-    if(value!==previous){await send('mirror',id+':'+cursor,frame);previous=value;lastWrite=Date.now();}
+    const value=mirrorIdentity(frame);
+    if(!sameMirror(value,previous)){await send('mirror',id+':'+cursor,frame);previous=value;lastWrite=Date.now();}
     else if(Date.now()-lastWrite>=10000){await send('heartbeat','',{});lastWrite=Date.now();}
     if(frame.more)continue;
     await waitForMirror(session,revision,signal,session.hasPixels||session.forcePixels||session.oversize?180:10000);

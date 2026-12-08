@@ -2,7 +2,8 @@
 // per-session capability token from view-token.mjs, independent of the MCP
 // bearer, so a link can be shown to a human without granting MCP access.
 import {createHash} from 'node:crypto';
-import {once} from 'node:events';
+import {waitForDrain} from './stream-drain.mjs';
+import {attachViewerSocket} from './viewer-socket.mjs';
 import {snapshot,act,observeMirror,validateSession} from './browser.mjs';
 import {buildLiveViewer} from './viewer-bundle.mjs';
 import {resourceOrigin} from './resources/runtime.mjs';
@@ -73,7 +74,7 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
           const send=async(event,id,value)=>{
             if(ctl.signal.aborted)return;
             const line=(id?'id: '+id+'\n':'')+'event: '+event+'\ndata: '+JSON.stringify(value)+'\n\n';
-            if(!res.write(line))await Promise.race([once(res,'drain'),once(res,'close')]);
+            if(!res.write(line))await waitForDrain(res,ctl.signal);
           };
           try{await observeMirror(owner,claims.session_id,undefined,ctl.signal,packingSend(send));}
           catch(e){if(!ctl.signal.aborted)await send('browser-error','',{message:String(e.message).slice(0,600)});}
@@ -86,5 +87,10 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
       return true;
     }
   }
-  return {link,handle};
+  const attach=(server,host)=>attachViewerSocket(server,{
+    claimsOf:token=>verifyViewToken(key,token,now()),validate:id=>validateSession(owner,id),
+    observe:(id,signal,send)=>observeMirror(owner,id,undefined,signal,send),
+    acquire:()=>{if(streams>=MAX_STREAMS)return false;streams++;return true;},release:()=>{streams--;},publicBase,host,now
+  });
+  return {link,handle,attach};
 }
