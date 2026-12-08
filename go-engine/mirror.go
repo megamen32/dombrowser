@@ -132,6 +132,9 @@ func (h *history) read(generation uint64, cursor int) MirrorBatch {
 
 func (t *Tab) Mirror(generation uint64, cursor int) (MirrorBatch, error) {
 	var result MirrorBatch
+	if t.session.public {
+		return result, errors.New("public web preview uses JPEG; DOM resource rewriting is not migrated")
+	}
 	err := t.withTab(func() error {
 		result = t.mirror.read(generation, cursor)
 		if !result.Ready && t.session.engine.recorder != "" && time.Since(t.lastRefresh) > time.Second {

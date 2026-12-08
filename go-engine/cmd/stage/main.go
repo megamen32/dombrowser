@@ -1,4 +1,4 @@
-// The preview is intentionally fixture-only; no public-site browsing or MCP.
+// The preview is intentionally fixture-only; public-site browsing is not enabled by default.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -31,18 +32,23 @@ const maxTabs = 3
 const cookie = "dombrowser_go_stage"
 
 type session struct {
-	mu      sync.Mutex
-	browser *engine.Session
-	tabs    map[string]*engine.Tab
-	order   []string
-	last    time.Time
-	closed  bool
+	mu       sync.Mutex
+	browser  *engine.Session
+	tabs     map[string]*engine.Tab
+	order    []string
+	last     time.Time
+	closed   bool
+	mcpOwned bool
+	active   string
+	observed map[string][]axLine
 }
 type stage struct {
-	mu       sync.Mutex
-	engine   *engine.Engine
-	sessions map[string]*session
-	bundle   []byte
+	mu         sync.Mutex
+	engine     *engine.Engine
+	sessions   map[string]*session
+	bundle     []byte
+	mcpHandler http.Handler
+	sockets    chan struct{}
 }
 type action struct {
 	Kind string  `json:"kind"`
@@ -78,9 +84,19 @@ func (s *stage) get(r *http.Request) (string, *session) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return c.Value, s.sessions[c.Value]
+	st := s.sessions[c.Value]
+	if st != nil && st.mcpOwned {
+		return "", nil
+	}
+	return c.Value, st
 }
 func (s *session) add() (string, error) {
+	if s.browser.Public() {
+		return s.addURL("https://example.com/")
+	}
+	return s.addURL(engine.FixtureURL)
+}
+func (s *session) addURL(url string) (string, error) {
 	if len(s.tabs) >= maxTabs {
 		return "", errors.New("tab limit reached")
 	}
@@ -88,7 +104,7 @@ func (s *session) add() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = t.Navigate(engine.FixtureURL); err != nil {
+	if err = t.Navigate(url); err != nil {
 		t.Close()
 		return "", err
 	}
@@ -98,42 +114,101 @@ func (s *session) add() (string, error) {
 	return id, nil
 }
 func (s *session) state(active string) any {
-	return map[string]any{"tabs": s.order, "active": active}
+	u := ""
+	if tab := s.tabs[active]; tab != nil {
+		u, _ = tab.URL()
+	}
+	return map[string]any{"tabs": s.order, "active": active, "public": s.browser.Public(), "url": u}
+}
+
+type openRequest struct {
+	URL     string `json:"url"`
+	Replace bool   `json:"replace"`
+}
+
+func fixtureURL(url string) bool {
+	return url == engine.FixtureURL || url == engine.NextURL || url == "about:blank"
 }
 func (s *stage) open(w http.ResponseWriter, r *http.Request) {
-	if _, old := s.get(r); old != nil {
+	var a openRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&a); err != nil && err != io.EOF {
+		problem(w, 400, errors.New("invalid open request"))
+		return
+	}
+	if a.URL != "" && !fixtureURL(a.URL) {
+		if err := engine.ValidatePublicURL(a.URL); err != nil {
+			problem(w, 400, err)
+			return
+		}
+	}
+	if oldID, old := s.get(r); old != nil {
 		old.mu.Lock()
 		if !old.closed {
-			old.last = time.Now()
-			writeJSON(w, old.state(old.order[0]))
-			old.mu.Unlock()
-			return
+			if a.URL == "" {
+				old.last = time.Now()
+				writeJSON(w, old.state(old.active))
+				old.mu.Unlock()
+				return
+			}
+			if !a.Replace {
+				old.mu.Unlock()
+				problem(w, 409, errors.New("explicit replace is required to switch browser contexts"))
+				return
+			}
+			s.expire(oldID, old)
+			if !old.closed {
+				old.mu.Unlock()
+				problem(w, 503, errors.New("old session could not be closed"))
+				return
+			}
 		}
 		old.mu.Unlock()
 	}
+	if a.URL == "" {
+		a.URL = engine.FixtureURL
+	}
+	id, st, err := s.createSession(false, a.URL)
+	if err != nil {
+		problem(w, 503, err)
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 86400})
+	writeJSON(w, st.state(st.active))
+}
+
+// New sessions share the engine's capacity but not each other's ownership.
+func (s *stage) createSession(mcpOwned bool, url string) (string, *session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.sessions) >= maxSessions {
-		problem(w, 429, errors.New("preview session limit; close a session or retry after idle expiry"))
-		return
+		return "", nil, errors.New("preview session limit; close a session or retry after idle expiry")
 	}
-	b, err := s.engine.Open()
+	var b *engine.Session
+	var err error
+	if fixtureURL(url) {
+		b, err = s.engine.Open()
+	} else {
+		b, err = s.engine.OpenPublic()
+	}
 	if err != nil {
-		problem(w, 503, err)
-		return
+		return "", nil, err
 	}
-	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now()}
-	active, err := st.add()
+	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), mcpOwned: mcpOwned}
+	active, err := st.addURL(url)
 	if err != nil {
 		_ = b.Close()
-		problem(w, 503, err)
-		return
+		return "", nil, err
 	}
+	st.active = active
 	id := token()
 	s.sessions[id] = st
-	http.SetCookie(w, &http.Cookie{Name: cookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 86400})
-	writeJSON(w, st.state(active))
+	return id, st, nil
 }
+
 func (s *stage) expire(id string, st *session) {
 	if !st.closed {
 		if err := st.browser.Close(); err != nil {
@@ -177,6 +252,18 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.URL.Path == "/mcp" {
+		if s.mcpHandler == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.mcpHandler.ServeHTTP(w, r)
+		return
+	}
+	if r.URL.Path == "/api/ws" {
+		s.serveWS(w, r)
+		return
+	}
 	switch r.URL.Path {
 	case "/", "/app.js", "/style.css":
 		if r.Method != "GET" {
@@ -247,6 +334,7 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				problem(w, 400, err)
 				return
 			}
+			st.active = tab
 			writeJSON(w, st.state(tab))
 			return
 		}
@@ -270,7 +358,8 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
-			writeJSON(w, st.state(st.order[0]))
+			st.active = st.order[0]
+			writeJSON(w, st.state(st.active))
 			return
 		case "goto":
 			err = tab.Navigate(a.URL)
@@ -336,6 +425,8 @@ func main() {
 	fixture := flag.String("fixture", "../engine/fixture.html", "fixture")
 	next := flag.String("next", "../engine/next.html", "next fixture")
 	rrweb := flag.String("rrweb", "../engine/node_modules/rrweb/dist/rrweb.umd.min.cjs", "rrweb 2.2.2 UMD bundle")
+	publicWeb := flag.Bool("public-web", false, "enable guarded public HTTP(S) browsing in JPEG mode")
+	mcpTokenFile := flag.String("mcp-token-file", "", "optional dedicated MCP bearer credential file")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
@@ -351,12 +442,23 @@ func main() {
 	bundle := read(*rrweb)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	e, err := engine.New(ctx, *chrome, read(*fixture), maxSessions, maxTabs, engine.WithRecorder(bundle), engine.WithNextFixture(read(*next)))
+	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(read(*next))}
+	if *publicWeb {
+		opts = append(opts, engine.WithPublicWeb())
+	}
+	e, err := engine.New(ctx, *chrome, read(*fixture), maxSessions, maxTabs, opts...)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer e.Close()
-	st := &stage{engine: e, sessions: map[string]*session{}, bundle: bundle}
+	st := &stage{engine: e, sessions: map[string]*session{}, bundle: bundle, sockets: make(chan struct{}, 8)}
+	if *mcpTokenFile != "" {
+		handler, err := st.newMCP(string(read(*mcpTokenFile)))
+		if err != nil {
+			log.Fatal(err)
+		}
+		st.mcpHandler = handler
+	}
 	go st.reap(ctx)
 	server := &http.Server{Addr: *listen, Handler: st, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go func() {

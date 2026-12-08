@@ -1,5 +1,4 @@
-// Package engine implements the first, fixture-only Chromedp migration slice.
-// It is not a public HTTP/MCP service or a replacement for the production proxy.
+// Package engine implements isolated Chromedp browser contexts and a bounded preview.
 package engine
 
 import (
@@ -36,6 +35,8 @@ type Engine struct {
 	maxTabs     int
 	fixtures    map[string][]byte
 	recorder    string
+	allowPublic bool
+	webProxy    *publicProxy
 }
 
 type Session struct {
@@ -44,7 +45,10 @@ type Session struct {
 	id     cdp.BrowserContextID
 	tabs   map[*Tab]struct{}
 	closed bool
+	public bool
 }
+
+func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
 	session     *Session
@@ -62,7 +66,7 @@ type Snapshot struct {
 }
 
 // New owns exactly one sandboxed Chrome process tree. Each session gets an
-// independent incognito BrowserContext. Arbitrary network access is NOT supported.
+// independent incognito BrowserContext. Public browsing requires WithPublicWeb.
 func New(parent context.Context, chrome string, fixture []byte, maxSessions, maxTabs int, options ...Option) (*Engine, error) {
 	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
 		return nil, errors.New("invalid engine configuration")
@@ -73,9 +77,17 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 			return nil, err
 		}
 	}
+	if e.allowPublic {
+		var err error
+		e.webProxy, err = startPublicProxy()
+		if err != nil {
+			return nil, err
+		}
+	}
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(chrome),
 		chromedp.Flag("no-sandbox", false),
+		chromedp.Flag("disable-popup-blocking", false),
 		chromedp.Flag("proxy-server", proxy),
 		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
 		chromedp.Flag("disable-quic", true),
@@ -86,13 +98,23 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 	// The initial Run must use the long-lived context, not an action timeout.
 	if err := chromedp.Do(root); err != nil {
 		stop()
+		if e.webProxy != nil {
+			e.webProxy.Close()
+		}
 		return nil, fmt.Errorf("start Chrome: %w", err)
 	}
 	e.root, e.stop = root, stop
+	if err := e.startTargetGuard(); err != nil {
+		e.Close()
+		return nil, err
+	}
 	return e, nil
 }
 
-func (e *Engine) Open() (*Session, error) {
+func (e *Engine) Open() (*Session, error)       { return e.open(false) }
+func (e *Engine) OpenPublic() (*Session, error) { return e.open(true) }
+func WithPublicWeb() Option                     { return func(e *Engine) error { e.allowPublic = true; return nil } }
+func (e *Engine) open(public bool) (*Session, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed || e.root.Err() != nil {
@@ -105,13 +127,20 @@ func (e *Engine) Open() (*Session, error) {
 	defer cancel()
 	browser := chromedp.FromContext(e.root).Browser
 	dispose := true
+	proxyURL := proxy
+	if public {
+		if e.webProxy == nil {
+			return nil, errors.New("public web is not enabled")
+		}
+		proxyURL = e.webProxy.addr
+	}
 	r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
-		DisposeOnDetach: &dispose, ProxyServer: proxy, ProxyBypassList: "<-loopback>",
+		DisposeOnDetach: &dispose, ProxyServer: proxyURL, ProxyBypassList: "<-loopback>",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create browser context: %w", err)
 	}
-	s := &Session{engine: e, id: r.BrowserContextID, tabs: make(map[*Tab]struct{})}
+	s := &Session{engine: e, id: r.BrowserContextID, tabs: make(map[*Tab]struct{}), public: public}
 	e.sessions[s] = struct{}{}
 	return s, nil
 }
@@ -147,6 +176,9 @@ func (s *Session) NewTab() (*Tab, error) {
 		return nil, err
 	}
 	err := t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+		if s.public {
+			return nil
+		}
 		_, err := cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
 		if err != nil {
 			return err
@@ -208,6 +240,20 @@ func (t *Tab) withTab(fn func() error) error {
 }
 
 func (t *Tab) Navigate(url string) error {
+	if t.session.public {
+		u, err := parsePublicURL(url)
+		if err != nil {
+			return err
+		}
+		return t.withTab(func() error {
+			ctx, cancel := context.WithTimeout(t.ctx, 8*time.Second)
+			defer cancel()
+			if _, err := t.session.engine.webProxy.resolve(ctx, u.Hostname()); err != nil {
+				return err
+			}
+			return t.run(chromedp.Navigate(u.String()))
+		})
+	}
 	if _, ok := t.session.engine.fixtures[url]; !ok && url != "about:blank" {
 		return errors.New("fixture-only engine: address not allowed")
 	}
@@ -304,5 +350,8 @@ func (e *Engine) Close() {
 		s.mu.Unlock()
 	}
 	e.stop()
+	if e.webProxy != nil {
+		e.webProxy.Close()
+	}
 	clear(e.sessions)
 }
