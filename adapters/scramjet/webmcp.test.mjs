@@ -77,9 +77,10 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   const typed=await invoke(page,'browser_type',{tabId,selector:'#input',text:'local text',clear:true});assert.equal(typed.ok,true,JSON.stringify(typed));
   await page.frameLocator('#page').locator('#typed').filter({hasText:'local text'}).waitFor({timeout:8000});
   console.log('PASS native WebMCP: seven tools, Scramjet snapshot, click, type');
+  await page.locator('#mode-toggle').click();
   await page.locator('#mode-dom').click();
   await page.waitForURL(u=>u.origin===mirror,{timeout:35000});
-  await page.locator('#mode-dom[aria-pressed=true][aria-busy=false]').waitFor({timeout:20000});
+  await page.locator('#mode-toggle[data-mode=dom][aria-busy=false]').waitFor({timeout:20000});
   assert.deepEqual(await tools(page),names);
   const remote=await invoke(page,'browser_tabs'),id=remote.find(t=>t.active).tabId;
   const snap=await invoke(page,'browser_snapshot',{tabId:id});
@@ -94,8 +95,10 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   await page.frameLocator('#surface iframe').locator('#committed').filter({hasText:'saved'}).waitFor({timeout:10000});
   assert.equal(commits,1);
   // Both server display modes belong to the same executor. Return from Screen.
+  await page.locator('#mode-toggle').click();
   await page.locator('#display').click();
-  await page.locator('#display[aria-pressed=true][aria-busy=false]').waitFor({timeout:15000});
+  await page.locator('#mode-toggle[data-mode=pixels][aria-busy=false]').waitFor({timeout:15000});
+  await page.locator('#mode-toggle').click();
   await page.locator('#mode-scramjet').click();
   await page.waitForURL(u=>u.origin===origin,{timeout:25000});
   await page.locator('body[data-phase=client]').waitFor({timeout:20000});

@@ -10,13 +10,14 @@ function modeShell(html,bodyAttrs){
   .replace(/(<button[^>]+id="mode-(?:scramjet|dom)"[^>]+) hidden>/g,'$1>')
   .replace('title="DOM / экран" aria-label="Переключить DOM и изображение"','title="Экран" aria-label="Экран"');
 }
+const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script>';
 const webmcpScript=()=>'<script>'+escapeScript(read('vendor/bezbrowser-webmcp.js'))+'</script>';
 function assemble(host,threeModes=false){
  return (threeModes?modeShell(read('widget.html'),'data-server-viewer'):read('widget.html'))
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
- .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> (threeModes?webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
+ .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> (threeModes?modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
  .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
 }
 export function buildViewer(){return assemble('');}
@@ -28,7 +29,7 @@ export function buildClientViewer(){
   .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/scramjet/scramjet.js"></script><script src="/controller/controller.api.js"></script>')
   .replace('<script>/* DOM_INPUT_SYNC */</script>','')
   .replace('<script>/* DOM_LIVE_HOST */</script>','')
-  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>webmcpScript()+'<script src="/viewer.js"></script>');
+  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>modePickerScript()+webmcpScript()+'<script src="/viewer.js"></script>');
 }
 
 // The standalone /view page: same viewer, plus the live HTTP/SSE transport

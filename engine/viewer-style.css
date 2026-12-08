@@ -22,5 +22,20 @@ body[data-client-first] #surface>iframe{width:100%;height:100%;position:absolute
 body[data-client-first] #surface>iframe[hidden]{display:none}
 #nav button[hidden]{display:none}
 #nav button[aria-busy=true]{color:#f5c451;background:#f5c45126;cursor:progress}
-body[data-three-modes] #nav{width:752px}
-@media(max-width:480px){body[data-three-modes] #nav{gap:0}body[data-three-modes] #nav button{flex-basis:28px;height:32px}body[data-three-modes] #nav input{padding:0 6px}}
+/* One mode control, with a compact popover anchored above it. */
+#mode-picker{position:relative;flex:0 0 auto;display:flex}
+#nav #mode-toggle{width:36px}
+#nav #mode-toggle.mode-active{color:#44d07b;background:#44d07b19}
+#nav #mode-toggle[aria-busy=true]{color:#f5c451;background:#f5c45126;cursor:progress}
+#mode-menu{position:absolute;bottom:calc(100% + 12px);right:0;width:min(264px,calc(100vw - 24px));padding:6px;color:#f6f6f7;background:rgba(28,30,34,.98);border:1px solid #ffffff25;border-radius:16px;box-shadow:0 5px 20px #0005}
+#mode-menu[hidden]{display:none}
+.mode-heading{padding:6px 10px;color:#b6b8bd;font-size:11px;font-weight:600}
+#nav #mode-menu button{display:flex;width:100%;height:auto;min-height:48px;gap:10px;justify-content:flex-start;padding:7px 10px;border-radius:10px;text-align:left;flex:none}
+#mode-menu button>svg{flex:none;width:19px;height:19px}
+.mode-label{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px;font:14px system-ui,sans-serif}
+.mode-label small{font-size:11px;font-weight:400;color:#aeb0b3}
+#mode-menu button:disabled .mode-label small{color:#85878b}
+.mode-check{visibility:hidden;font-size:17px;font-weight:600}
+#mode-menu button[aria-checked=true] .mode-check{visibility:visible}
+body:has(#mode-toggle[aria-busy=true]) .foot #state{color:#f5c451}
+@media(max-width:480px){body[data-three-modes] #nav{gap:0}body[data-three-modes] #nav>button{flex-basis:28px;height:32px}body[data-three-modes] #nav #mode-toggle{width:32px;height:32px;flex-basis:32px}body[data-three-modes] #nav input{padding:0 6px}}
