@@ -166,7 +166,7 @@ function installWebMCP(){
 }
 async function start(){
  if(!token)throw Error('Открой персональную ссылку запуска, а не только адрес домена.');
- const {url,handoff:available,viewer_url}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;
+ const {url,handoff:available,viewer_url,bootstrap}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;
  for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  await navigator.serviceWorker.register('/sw.js',{scope:'/'});
@@ -176,7 +176,17 @@ async function start(){
   navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);resolve()},{once:true});
  });
  controller=new $scramjetController.Controller({serviceworker:navigator.serviceWorker.controller,transport});
- await controller.wait();controller.cookieJar.clear();await controller.persistCookies();
+ await controller.wait();controller.cookieJar.clear();
+ if(bootstrap){
+  // Scramjet 2.1 virtualizes Storage using host + '@' + key.
+  // Seed the active site's storage BEFORE its first script runs.
+  if(new URL(bootstrap.url).origin!==new URL(url).origin)throw Error('Handoff origin mismatch');
+  const prefix=new URL(url).host+'@';
+  for(const key of Object.keys(localStorage))if(key.startsWith(prefix))localStorage.removeItem(key);
+  for(const [key,value] of bootstrap.storage)localStorage.setItem(prefix+key,value);
+  controller.cookieJar.load(JSON.stringify(bootstrap.cookies));
+ }
+ await controller.persistCookies();
  setPhase('client','Клиент управляет браузером');newTab(url);installWebMCP();
 }
 start().catch(e=>{setPhase('failed',e.message);say(e.message,true)});

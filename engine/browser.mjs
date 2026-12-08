@@ -384,6 +384,13 @@ async function openProfile(owner,args,handoff=null){
     const identity=desktopIdentity(browser.version());
     const context=await browser.newContext({viewport:{width:920,height:650},userAgent:identity.userAgent,locale:'en-US',serviceWorkers:site.publicWeb?'allow':'block',acceptDownloads:false,...(proxy?{proxy}:{}),...(handoff?{storageState:handoff.storageState}:saved?{storageState:saved.storageState}:{})});
     session.context=context;registerResourceSession(session);
+    if(handoff){
+      session.clientHandoff=true;
+      session.pendingWrites=new Set();
+      context.on('request',request=>{if(!['GET','HEAD','OPTIONS'].includes(request.method()))session.pendingWrites.add(request)});
+      for(const event of ['requestfinished','requestfailed'])context.on(event,request=>session.pendingWrites.delete(request));
+    }
+
     if(!site.publicWeb){
       await context.route('**/*',route=>fetchRoute(route,site));
       await context.routeWebSocket('**/*',route=>route.close());
@@ -422,6 +429,37 @@ async function openProfile(owner,args,handoff=null){
 export async function openHandoff(owner,args,storageState,mode='dom'){
  if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
  return openProfile(owner,{url:args.url,...(args.service?{service:args.service}:{})},{storageState,mode});
+}
+// Serialize the inverse handoff behind already submitted browser actions.
+// Never issue the client capability until the server context has closed.
+export async function returnHandoff(owner,id,prepare){
+  const session=owned(owner,id);
+  if(!session.clientHandoff||session.profile)throw Error('Not a client-first session');
+  if(session.returning)throw Error('Browser transfer is already in progress');
+  session.returning=true;
+  try{
+    return await serial(session,async()=>{
+      if(session.closing||sessions.get(id)!==session)throw Error('Browser session is closed');
+      if(session.tabs.size!==1)throw Error('Перед возвратом оставь одну вкладку.');
+      const until=Date.now()+8000;
+      while(session.pendingWrites.size&&Date.now()<until)await new Promise(r=>setTimeout(r,100));
+      if(session.pendingWrites.size)throw Error('Сайт ещё завершает отправку данных. Повтори переключение.');
+      const url=session.page.url();
+      const state=await session.context.storageState();
+      if(session.page.url()!==url||session.tabs.size!==1||session.pendingWrites.size)throw Error('Страница изменилась при передаче. Повтори переключение.');
+      // Validate the bounded state before relinquishing ownership.
+      const payload=prepare(url,state);
+      // Mark closing first so closing a page cannot schedule another tab.
+      session.closing=true;
+      try{await session.context.close()}
+      catch(e){
+        session.closing=false;
+        throw e;
+      }
+      await closeSession(session);
+      return payload;
+    });
+  }finally{session.returning=false}
 }
 export async function open(owner,args){
   const profile=validateProfile(args.profile);
@@ -633,6 +671,7 @@ export async function observeMirror(owner,id,after,signal,send){
 }
 export async function act(owner,args,siteName) {
   const session=owned(owner,args.session_id,siteName);
+  if(session.returning)throw Error('Browser ownership is being transferred');
   // The viewer already receives the authoritative DOM stream. Its input
   // receipt must not rebuild the accessibility tree on every pointer event.
   // Preserve full summaries for existing consumers unless they opt in.

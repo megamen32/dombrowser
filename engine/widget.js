@@ -4,7 +4,8 @@
   const pending=new Map(),bound=new WeakMap();
   const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
   const threeModes=document.body.hasAttribute('data-three-modes'),domButton=document.querySelector('#mode-dom'),localButton=document.querySelector('#mode-scramjet');
-  if(threeModes){localButton.disabled=true;localButton.title='Scramjet: обратный перенос пока не поддерживается';}
+  if(threeModes){localButton.disabled=true;localButton.title='Scramjet: вернуть управление клиенту';}
+  let returningClient=false;
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
   let nativeMedia=false,mediaOrigin='';
   const mediaStates=new WeakMap();
@@ -16,6 +17,7 @@
   // focus or actual ResizeObserver changes; incoming frames cannot cause a loop.
   let resizeTimer,resizeBusy=false,lastSize='',resizeEpoch=0;
   function scheduleResize(){
+    if(returningClient)return;
     if(!session||disposed||document.hidden)return;
     clearTimeout(resizeTimer);resizeTimer=setTimeout(resizeViewport,80);
   }
@@ -34,7 +36,7 @@
   window.addEventListener('focus',()=>{lastSize='';scheduleResize();});
   // Ordinary DOM scrolls locally. Graphics-only surfaces send coalesced
   // wheel input through the same optimistic state queue as text.
-  function action(params){void inputSync.action(params).catch(()=>{});}
+  function action(params){if(!returningClient)void inputSync.action(params).catch(()=>{});}
   function wheelFallback(e,point){
     const mult=e.deltaMode===1?16:e.deltaMode===2?root.clientHeight:1;
     inputSync.wheel(point,e.deltaX*mult,e.deltaY*mult);
@@ -175,7 +177,7 @@
   function installWebMCP(){
     const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
     if(!threeModes||!api||!context||webRegistration||webRegistering||document.body.hasAttribute('data-readonly'))return;
-    const ready=()=>{if(!session||disposed||document.body.hasAttribute('data-readonly'))throw Error('Browser session is unavailable')};
+    const ready=()=>{if(!session||disposed||returningClient||document.body.hasAttribute('data-readonly'))throw Error('Browser session is unavailable')};
     const find=id=>{ready();const t=webTabs.find(t=>t.tabId===id);if(!t)throw Error('Unknown tab');return t};
     const list=()=>{ready();return webTabs.map(({id,...t})=>t)};
     const send=async params=>{
@@ -513,12 +515,17 @@
     renderDisplayStatus();
   }
   function renderDisplayStatus(){
-    const busy=Boolean(displayRequest);
+    const busy=Boolean(displayRequest)||returningClient;
     displayButton.disabled=busy;
-    displayButton.setAttribute('aria-busy',String(busy&&(!threeModes||displayRequest.mode==='pixels')));
-    if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(busy&&displayRequest.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
+    displayButton.setAttribute('aria-busy',String(Boolean(displayRequest)&&(!threeModes||displayRequest.mode==='pixels')));
+    if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
+    if(threeModes){
+      localButton.disabled=busy||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly');
+      localButton.setAttribute('aria-busy',String(returningClient));
+    }
     displayButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='pixels'));
-    if(busy){
+    if(returningClient){if(state.textContent!=='Возвращаю в Scramjet…')state.textContent='Возвращаю в Scramjet…';}
+    else if(displayRequest){
       const label=displayRequest.mode==='pixels'?'Переключаю в экран…':'Переключаю в DOM…';
       if(state.textContent!==label)state.textContent=label;
     }
@@ -549,7 +556,7 @@
     reconcileDisplay();renderDisplayStatus();
   }
   async function toggleDisplay(requested){
-    if(!session||displayRequest||disposed)return;
+    if(!session||displayRequest||disposed||returningClient)return;
     const id=session,mode=requested||(lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
     if(requested&&lastDisplayFrame?.mode===mode)return;
     displayError='';error.textContent='';
@@ -634,6 +641,22 @@
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session)action({action:name});});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
+  async function returnToClient(){
+    if(returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
+    returningClient=true;root.inert=true;
+    document.querySelector('#tabbar').inert=true;address.disabled=true;error.textContent='';renderDisplayStatus();
+    try{
+      const result=await inputSync.barrier(()=>localTransport.returnClient());
+      if(!result?.viewer_url)throw Error('Сессия изменилась');
+      location.replace(result.viewer_url);
+    }catch(e){
+      returningClient=false;root.inert=false;
+      document.querySelector('#tabbar').inert=false;address.disabled=false;
+      state.textContent=lastDisplayFrame?.label||'Подключено';
+      error.textContent=' '+e.message;renderDisplayStatus();
+    }
+  }
+  if(threeModes)localButton.addEventListener('click',()=>{void returnToClient();});
   displayButton.addEventListener('click',()=>{void toggleDisplay(threeModes?'pixels':undefined);});
   if(threeModes)domButton.addEventListener('click',()=>{void toggleDisplay('dom');});
   if(localTransport){installInspectActions();setTransport('push');localTransport.start();}
