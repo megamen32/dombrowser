@@ -49,7 +49,7 @@
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
   async returnClient(){
-   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify({recent:globalThis.DOMBrowserHome?.entries()||[]}),cache:'no-store'});
+   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify({recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()}),cache:'no-store'});
    const result=await r.json();
    if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
    stop();return result;

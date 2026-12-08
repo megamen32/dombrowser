@@ -34,7 +34,7 @@ async function invoke(page,name,args={}){
   return typeof result==='string'?JSON.parse(result):result;
  },{name,args});
 }
-test('native Chrome WebMCP and roundtrip handoff restore cookies and storage without repeating POST',{timeout:150000},async()=>{
+test('native Chrome WebMCP and roundtrip handoff restore cookies and storage without repeating POST',{timeout:210000},async()=>{
  let upstream,browser,child,dir;
  const diagnostics=[];let commits=0;
  try{
@@ -73,7 +73,16 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   await page.locator('.home-site').filter({hasText:'127.0.0.1'}).waitFor({timeout:8000});
   await page.locator('#back').click();
   assert.equal(await page.locator('#browser-home').isVisible(),false);
-  console.log('PASS start page default, navigation, local history and Home');
+  assert.equal(await page.locator('#forward').isVisible(),false);
+  await page.locator('#address').fill(upstream.url+'/?step=2');
+  await page.locator('#address').press('Enter');
+  await page.frameLocator('#page').locator('#toggle').waitFor({timeout:15000});
+  await page.waitForFunction(()=>!document.querySelector('#back').hidden,{},{timeout:8000});
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>!document.querySelector('#forward').hidden,{},{timeout:8000});
+  await page.locator('#forward').click();
+  await page.waitForFunction(()=>document.querySelector('#forward').hidden,{},{timeout:8000});
+  console.log('PASS start page, Home and real Scramjet history availability');
   assert.deepEqual(await tools(page),names);
   // The upstream document is not a tool consumer of our browser chrome.
   assert.equal(await page.locator('#page').getAttribute('allow'),"tools 'none'");
@@ -87,10 +96,27 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   const typed=await invoke(page,'browser_type',{tabId,selector:'#input',text:'local text',clear:true});assert.equal(typed.ok,true,JSON.stringify(typed));
   await page.frameLocator('#page').locator('#typed').filter({hasText:'local text'}).waitFor({timeout:8000});
   console.log('PASS native WebMCP: seven tools, Scramjet snapshot, click, type');
+  await page.locator('#tabs-hide').click();
+  assert.equal(await page.locator('#tabbar').isVisible(),false);
   await page.locator('#mode-toggle').click();
+  await page.locator('#settings-view-mode').click();
   await page.locator('#mode-dom').click();
   await page.waitForURL(u=>u.origin===mirror,{timeout:35000});
   await page.locator('#mode-toggle[data-mode=dom][aria-busy=false]').waitFor({timeout:20000});
+  assert.equal(await page.locator('#tabbar').isVisible(),false,'tab visibility follows handoff');
+  assert.equal(await page.locator('#forward').isVisible(),false);
+  await page.waitForFunction(()=>document.querySelector('#surface iframe')?.contentDocument?.querySelector('#toggle'),{},{timeout:12000});
+  await page.locator('#address').fill(upstream.url+'/?server=2');
+  await page.locator('#address').press('Enter');
+  await page.waitForFunction(async()=>{
+   try{const c=document.modelContext,t=(await c.getTools()).find(t=>t.name==='browser_tabs');const list=JSON.parse(await c.executeTool(t,'{}'));return list.some(tab=>tab.active&&tab.url.includes('server=2'))}catch{return false}
+  },{},{timeout:12000});
+  await page.waitForFunction(()=>!document.querySelector('#back').hidden,{},{timeout:12000});
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>!document.querySelector('#forward').hidden,{},{timeout:12000});
+  await page.locator('#forward').click();
+  await page.waitForFunction(()=>document.querySelector('#forward').hidden,{},{timeout:12000});
+  await page.frameLocator('#surface iframe').locator('#toggle').waitFor({timeout:10000});
   await page.locator('#demo').click();
   await page.locator('.home-site').filter({hasText:'127.0.0.1'}).waitFor({timeout:8000});
   await page.locator('#back').click();
@@ -110,9 +136,11 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   assert.equal(commits,1);
   // Both server display modes belong to the same executor. Return from Screen.
   await page.locator('#mode-toggle').click();
+  await page.locator('#settings-view-mode').click();
   await page.locator('#display').click();
   await page.locator('#mode-toggle[data-mode=pixels][aria-busy=false]').waitFor({timeout:15000});
   await page.locator('#mode-toggle').click();
+  await page.locator('#settings-view-mode').click();
   await page.locator('#mode-scramjet').click();
   await page.waitForURL(u=>u.origin===origin,{timeout:25000});
   await page.locator('body[data-phase=client]').waitFor({timeout:20000});
@@ -121,6 +149,7 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   await local.locator('#storage-state').filter({hasText:'server saved'}).waitFor({timeout:15000});
   assert.equal(commits,1,'reverse handoff must not replay POST');
   assert.equal(await page.locator('#mode-scramjet').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#tabbar').isVisible(),false,'tab visibility survives return');
   assert.deepEqual(await tools(page),names);
   const returned=await invoke(page,'browser_click',{selector:'#toggle'});
   assert.equal(returned.ok,true,JSON.stringify(returned));

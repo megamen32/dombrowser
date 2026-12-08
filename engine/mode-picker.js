@@ -1,15 +1,31 @@
-// Presentation only: the existing mode buttons remain the executors.
-// Both viewers use this picker and derive state from acknowledged modes.
+// Shared presentation-only browser chrome; existing mode actions are retained.
 (()=>{
- const nav=document.querySelector('#nav'),items=[...nav.querySelectorAll('button[data-mode]')];
+ const nav=document.querySelector('#nav'),tabbar=document.querySelector('#tabbar'),foot=document.querySelector('.foot');
+ const items=[...nav.querySelectorAll('button[data-mode]')];
  if(items.length!==3||!document.body.hasAttribute('data-three-modes'))return;
- const labels={scramjet:['Scramjet','Локальный браузер'],dom:['DOM','Серверный браузер'],pixels:['Экран','Изображение с сервера']};
+ const body=document.body,labels={scramjet:['Локально','Scramjet'],dom:['DOM','Серверный браузер'],pixels:['Стрим','Изображение с сервера']};
+ const svg=paths=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+paths+'</svg>';
+ const gear=svg('<path d="M9.8 3h4.4l.7 2.4 2 .9 2.2-1.1 2.2 3.8-1.8 1.7v2.3l1.8 1.7-2.2 3.8-2.2-1.1-2 .9-.7 2.4H9.8l-.7-2.4-2-.9-2.2 1.1-2.2-3.8 1.8-1.7v-2.3L2.7 9l2.2-3.8 2.2 1.1 2-.9z"/><circle cx="12" cy="12" r="3"/>');
+ function button(id,label,markup){
+  const el=document.createElement('button');el.type='button';el.id=id;el.title=label;el.setAttribute('aria-label',label);el.innerHTML=markup;return el;
+ }
  const picker=document.createElement('div');picker.id='mode-picker';
- const toggle=document.createElement('button');toggle.type='button';toggle.id='mode-toggle';
+ const toggle=button('mode-toggle','Настройки',gear);toggle.id='mode-toggle';
  toggle.setAttribute('aria-haspopup','menu');toggle.setAttribute('aria-controls','mode-menu');toggle.setAttribute('aria-expanded','false');
- const menu=document.createElement('div');menu.id='mode-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','Режим браузера');
- const heading=document.createElement('div');heading.className='mode-heading';heading.textContent='Режим браузера';menu.append(heading);
- nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
+ const menu=document.createElement('div');menu.id='mode-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','Настройки браузера');
+ const heading=document.createElement('div');heading.className='mode-heading';
+ const settings=document.createElement('div'),modes=document.createElement('div');
+ const view=button('settings-view-mode','Режим просмотра','<span class="mode-label"><span>Режим просмотра</span><small id="settings-current-mode"></small></span><span aria-hidden="true">›</span>');
+ view.setAttribute('role','menuitem');view.setAttribute('aria-haspopup','menu');
+ const tabs=button('settings-tabs','Показывать вкладки','<span class="mode-label">Показывать вкладки</span><span class="settings-switch" aria-hidden="true"></span>');
+ tabs.setAttribute('role','menuitemcheckbox');
+ const auto=button('settings-auto-fade','Автопрозрачность','<span class="mode-label"><span>Автопрозрачность</span><small>Через 10 секунд</small></span><span class="settings-switch" aria-hidden="true"></span>');
+ auto.setAttribute('role','menuitemcheckbox');
+ settings.append(view,tabs,auto);
+ const up=button('settings-back','Назад в настройки','<span aria-hidden="true">‹</span><span class="mode-label">Настройки</span>');up.setAttribute('role','menuitem');modes.append(up);
+ menu.append(heading,settings,modes);
+ const hideButton=button('chrome-hide','Скрыть интерфейс',svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
+ nav.insertBefore(hideButton,items[0]);nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
  for(const item of items){
   const [name,description]=labels[item.dataset.mode];
   item.setAttribute('role','menuitemradio');item.setAttribute('aria-label',name);item.tabIndex=-1;
@@ -17,50 +33,122 @@
   const title=document.createElement('span');title.textContent=name;
   const subtitle=document.createElement('small');subtitle.textContent=description;
   const check=document.createElement('span');check.className='mode-check';check.setAttribute('aria-hidden','true');check.textContent='✓';
-  text.append(title,subtitle);item.append(text,check);menu.append(item);
+  text.append(title,subtitle);item.append(text,check);modes.append(item);
  }
- let iconMode;
- function close(focus=false){menu.hidden=true;toggle.setAttribute('aria-expanded','false');if(focus&&!toggle.disabled)toggle.focus()}
- const available=()=>items.filter(item=>!item.disabled);
- function open(last=false){
-  if(toggle.disabled)return;
-  menu.hidden=false;toggle.setAttribute('aria-expanded','true');
-  const options=available();(last?options.at(-1):options.find(i=>i.getAttribute('aria-pressed')==='true')||options[0])?.focus();
+ const restore=button('chrome-restore','Показать интерфейс',svg('<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M7 15h10M9 8h6"/>'));
+ restore.hidden=true;body.append(restore);
+ const hideTabs=button('tabs-hide','Скрыть вкладки',svg('<path d="m7 14 5-5 5 5"/>'));tabbar.append(hideTabs);
+ const storageKey='dombrowser:chrome:v1';
+ let prefs={tabs:true,fade:true,collapsed:false,x:1,y:1};
+ function normalized(p){
+  const coord=(n,d)=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):d;
+  return {tabs:p?.tabs!==false,fade:p?.fade!==false,collapsed:p?.collapsed===true,x:coord(p?.x,1),y:coord(p?.y,1)};
  }
+ try{prefs=normalized(JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{}
+ function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
+ let timer,busy=false,submenu=false,navState={back:false,forward:false,hasPage:false};
+ function place(){
+  const w=restore.offsetWidth||40,h=restore.offsetHeight||40,margin=10;
+  restore.style.left=(margin+prefs.x*Math.max(0,innerWidth-w-2*margin))+'px';
+  restore.style.top=(margin+prefs.y*Math.max(0,innerHeight-h-2*margin))+'px';
+ }
+ function wake(){
+  delete body.dataset.chromeIdle;clearTimeout(timer);
+  if(!prefs.fade||busy||!menu.hidden||prefs.collapsed)return;
+  timer=setTimeout(()=>{if(!busy&&menu.hidden&&prefs.fade&&!prefs.collapsed){
+   const el=document.activeElement;
+   if(el?.matches('#address,#tabs,#home-search')){wake();return}
+   body.dataset.chromeIdle='';
+  }},10000);
+ }
+ function apply(){
+  body.toggleAttribute('data-tabs-hidden',!prefs.tabs);
+  body.toggleAttribute('data-chrome-collapsed',prefs.collapsed);
+  tabs.setAttribute('aria-checked',String(prefs.tabs));auto.setAttribute('aria-checked',String(prefs.fade));
+  restore.hidden=!prefs.collapsed;
+  if(prefs.collapsed){menu.hidden=true;toggle.setAttribute('aria-expanded','false');place()}
+  wake();
+ }
+ const change=(patch)=>{prefs=normalized({...prefs,...patch});save();apply()};
+ function close(focus=false){menu.hidden=true;toggle.setAttribute('aria-expanded','false');if(focus&&!toggle.disabled)toggle.focus();wake()}
+ function page(nested,focus=true){
+  submenu=nested;settings.hidden=nested;modes.hidden=!nested;
+  heading.textContent=nested?'Режим просмотра':'Настройки';
+  if(focus)(nested?items.find(i=>!i.disabled&&i.getAttribute('aria-pressed')==='true')||items.find(i=>!i.disabled)||up:view)?.focus();
+ }
+ function open(){if(toggle.disabled)return;menu.hidden=false;toggle.setAttribute('aria-expanded','true');page(false);wake()}
  function sync(){
-  const current=items.find(item=>item.getAttribute('aria-pressed')==='true');
-  const busy=items.find(item=>item.getAttribute('aria-busy')==='true');
-  const selected=current||items[0],mode=selected.dataset.mode;
-  if(iconMode!==mode){iconMode=mode;toggle.replaceChildren(selected.querySelector('svg').cloneNode(true));}
-  toggle.dataset.mode=mode;
-  toggle.classList.toggle('mode-active',!!current);
-  toggle.setAttribute('aria-label','Режим браузера: '+labels[mode][0]);
-  toggle.title='Режим браузера: '+labels[mode][0];
-  toggle.setAttribute('aria-busy',String(!!busy));
-  toggle.disabled=!!busy||!available().length;
-  if(toggle.disabled)close();
+  const current=items.find(i=>i.getAttribute('aria-pressed')==='true');
+  const pending=items.some(i=>i.getAttribute('aria-busy')==='true'),changed=pending!==busy;
+  busy=pending;
+  const mode=(current||items[0]).dataset.mode;
+  toggle.dataset.mode=mode;toggle.classList.toggle('mode-active',!!current);
+  toggle.title='Настройки · '+labels[mode][0];
+  toggle.setAttribute('aria-busy',String(busy));toggle.disabled=busy;
+  document.querySelector('#settings-current-mode').textContent=labels[mode][0];
   for(const item of items){
    item.setAttribute('aria-checked',String(item===current));
-   const subtitle=item.querySelector('small');
-   subtitle.textContent=item.disabled&&!busy&&item!==current?'Сейчас недоступен':labels[item.dataset.mode][1];
+   item.querySelector('small').textContent=item.disabled&&!busy&&item!==current?'Сейчас недоступен':labels[item.dataset.mode][1];
+  }
+  if(busy&&!menu.hidden)close();
+  if(changed)wake();
+ }
+ function setNavigation(back,forward,hasPage=true){
+  navState={back:!!back,forward:!!forward,hasPage:!!hasPage};
+  const home=body.hasAttribute('data-home-open');
+  for(const [id,allowed] of [['back',home?navState.hasPage:navState.back],['forward',!home&&navState.forward]]){
+   const el=document.getElementById(id);el.hidden=!allowed;el.disabled=!allowed;
   }
  }
- toggle.addEventListener('click',()=>{if(menu.hidden)open();else close(true)});
- toggle.addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();open(e.key==='ArrowUp')}});
- menu.addEventListener('click',e=>{if(e.target.closest('button')&&!e.target.closest('button').disabled)close(true)},true);
+ toggle.onclick=()=>menu.hidden?open():close(true);
+ toggle.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();open()}};
+ view.onclick=()=>page(true);up.onclick=()=>page(false);
+ tabs.onclick=()=>change({tabs:!prefs.tabs});auto.onclick=()=>change({fade:!prefs.fade});
+ hideTabs.onclick=()=>change({tabs:false});
+ hideButton.onclick=()=>{close();change({collapsed:true});restore.focus()};
+ items.forEach(item=>item.addEventListener('click',()=>{if(!item.disabled)close(true)},true));
  menu.addEventListener('keydown',e=>{
-  if(e.key==='Escape'){e.preventDefault();close(true);return}
+  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(submenu)page(false);else close(true);return}
+  if(e.key==='ArrowLeft'&&submenu){e.preventDefault();page(false);return}
+  if(e.key==='ArrowRight'&&document.activeElement===view){e.preventDefault();page(true);return}
   if(e.key==='Tab'){close();return}
   if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
-  const options=available();if(!options.length)return;
-  e.preventDefault();const i=options.indexOf(document.activeElement);
-  const next=e.key==='Home'?0:e.key==='End'?options.length-1:(i+(e.key==='ArrowUp'?-1:1)+options.length)%options.length;
+  const options=[...(submenu?modes:settings).querySelectorAll('button:not(:disabled)')];if(!options.length)return;
+  e.preventDefault();const i=options.indexOf(document.activeElement),next=e.key==='Home'?0:e.key==='End'?options.length-1:(i+(e.key==='ArrowUp'?-1:1)+options.length)%options.length;
   options[next].focus();
  });
+ let drag=null,dragged=false;
+ restore.addEventListener('pointerdown',e=>{
+  if(e.button!==0)return;
+  dragged=false;drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:restore.offsetLeft,top:restore.offsetTop};
+  body.setAttribute('data-chrome-dragging','');
+  try{restore.setPointerCapture(e.pointerId)}catch{}
+ });
+ function moveDrag(e){
+  if(drag?.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(!dragged&&Math.hypot(dx,dy)<5)return;dragged=true;
+  const margin=10,rangeX=Math.max(0,innerWidth-restore.offsetWidth-2*margin),rangeY=Math.max(0,innerHeight-restore.offsetHeight-2*margin);
+  prefs.x=rangeX?Math.max(0,Math.min(1,(drag.left+dx-margin)/rangeX)):0;
+  prefs.y=rangeY?Math.max(0,Math.min(1,(drag.top+dy-margin)/rangeY)):0;place();
+ }
+ window.addEventListener('pointermove',moveDrag,true);
+ function endDrag(e){
+  if(drag?.id!==e.pointerId)return;
+  if(e.type==='pointerup')moveDrag(e);
+  drag=null;body.removeAttribute('data-chrome-dragging');save();
+ }
+ window.addEventListener('pointerup',endDrag,true);window.addEventListener('pointercancel',endDrag,true);
+ window.addEventListener('blur',()=>{drag=null;body.removeAttribute('data-chrome-dragging')});
+ restore.addEventListener('click',e=>{if(dragged&&e.detail!==0){dragged=false;return}change({collapsed:false});toggle.focus()});
+ window.addEventListener('resize',()=>{if(prefs.collapsed)place()});
+ for(const el of [nav,tabbar,foot])for(const event of ['pointerenter','pointermove','pointerdown','focusin','keydown','input'])el?.addEventListener(event,wake,{passive:true});
  document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!picker.contains(e.target))close()},true);
  window.addEventListener('blur',()=>close());
- document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();close(true)}});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();if(submenu)page(false);else close(true)}});
  const observer=new MutationObserver(sync);
  for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title']});
- sync();
+ new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
+ globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake});
+ page(false,false);setNavigation(false,false,false);sync();apply();
 })();

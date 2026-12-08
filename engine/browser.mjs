@@ -189,9 +189,24 @@ function append(session,event) {
 }
 
 function tabInfo(session){
-  return {active_tab:session.activeTab?.id,tabs:[...session.tabs.values()].map(t=>({id:t.id,url:t.page.url(),title:t.title||'',active:t===session.activeTab})),...(session.profile?{profile:session.profile}:{})};
+  return {active_tab:session.activeTab?.id,tabs:[...session.tabs.values()].map(t=>({id:t.id,url:t.page.url(),title:t.title||'',active:t===session.activeTab,can_back:!!t.canBack,can_forward:!!t.canForward})),...(session.profile?{profile:session.profile}:{})};
 }
 function wake(session){session.revision=(session.revision||0)+1;for(const fn of session.waiters)fn();}
+// Read Chromium's own history, including same-document navigation. Only wake
+// the mirror when the two availability flags change.
+async function refreshNavigation(session,tab){
+  if(!tab?.cdp||session.closing||tab.page.isClosed())return;
+  const revision=tab.navRevision=(tab.navRevision||0)+1;
+  try{
+    const {currentIndex,entries}=await tab.cdp.send('Page.getNavigationHistory');
+    if(tab.navRevision!==revision||session.closing)return;
+    const back=currentIndex>0,forward=currentIndex+1<entries.length;
+    if(back!==tab.canBack||forward!==tab.canForward){
+      tab.canBack=back;tab.canForward=forward;wake(session);
+    }
+  }catch{}
+}
+
 function checkpoint(session){
   if(!session.profile||!session.profileReady||!session.context||!session.tabs.size)return Promise.resolve();
   if(session.checkpoint)return session.checkpoint;
@@ -262,6 +277,7 @@ function registerTab(session,page){
       if(session.activeTab===tab){session.axEpoch++;wake(session);}
       return;
     }
+    void refreshNavigation(session,tab);
     tab.frameMirror?.reset(null);resetNativeMedia(tab);
     if(session.activeTab===tab){
       session.axEpoch++;
@@ -277,7 +293,7 @@ function registerTab(session,page){
     }
     scheduleCheckpoint(session);
   });
-  page.on('domcontentloaded',()=>{void page.title().then(t=>{tab.title=t;wake(session);}).catch(()=>{});});
+  page.on('domcontentloaded',()=>{void refreshNavigation(session,tab);void page.title().then(t=>{tab.title=t;wake(session);}).catch(()=>{});});
   page.on('close',()=>{
     for(const frame of tab.frameTargets?.keys()||[])disposeFrameTarget(tab,frame);
     session.tabs.delete(tab.id);wake(session);scheduleCheckpoint(session);
@@ -291,7 +307,7 @@ function registerTab(session,page){
   tab.ready=session.context.newCDPSession(page).then(async cdp=>{
     tab.cdp=cdp;
     if(session.identity)await cdp.send('Emulation.setUserAgentOverride',{userAgent:session.identity.userAgent,acceptLanguage:'en-US,en;q=0.9',userAgentMetadata:session.identity.metadata});
-    await cdp.send('Accessibility.enable');return cdp;
+    await cdp.send('Accessibility.enable');await refreshNavigation(session,tab);return cdp;
   });
   tab.ready.catch(()=>{});
   wake(session);return tab;
@@ -768,8 +784,10 @@ export async function act(owner,args,siteName) {
       if(args.action==='back')await session.page.goBack(opt);
       else if(args.action==='forward')await session.page.goForward(opt);
       else await session.page.reload(opt);
+      await refreshNavigation(session,session.activeTab);
     }else if(args.action==='navigate'){
       await navigateTab(session,session.activeTab,args.url);
+      await refreshNavigation(session,session.activeTab);
     }else{
       if(/^\d+\.f[\w-]+\.\d+$/.test(args.target||'')){
         const frameTarget=session.axTargets?.get(args.target);

@@ -64,3 +64,24 @@ body[data-home-open] .foot{display:none}
 .home-clear:hover{color:#e8eaed}
 #browser-home :focus-visible{outline:2px solid #44d07b;outline-offset:3px}
 @media(max-width:480px){#browser-home{padding:62px 16px 75px}.home-grid{grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:8px}.home-icon{width:56px;height:56px;border-radius:17px}}
+
+/* Local browser chrome. Never fade or move the page itself. */
+body[data-three-modes] #nav,body[data-three-modes] #tabbar,body[data-three-modes] .foot{transition:opacity .22s ease}
+body[data-chrome-idle] #nav,body[data-chrome-idle] #tabbar,body[data-chrome-idle] .foot{opacity:.08}
+body[data-tabs-hidden] #tabbar,body[data-chrome-collapsed] #tabbar,body[data-chrome-collapsed] #nav,body[data-chrome-collapsed] .foot{display:none}
+#chrome-restore{position:fixed;z-index:10003;width:40px;height:40px;border:1px solid #ffffff30;border-radius:50%;display:grid;place-items:center;background:rgba(28,30,34,.94);color:#e8eaed;box-shadow:0 2px 10px #0004;cursor:grab;touch-action:none;user-select:none}
+#chrome-restore:active{cursor:grabbing}
+#chrome-restore[hidden],body[data-readonly] #chrome-restore{display:none}
+#mode-menu [hidden]{display:none!important}
+#mode-menu button .settings-switch{width:30px;height:18px;border-radius:999px;background:#62656a;position:relative;flex:none}
+#mode-menu .settings-switch::after{content:'';position:absolute;width:12px;height:12px;border-radius:50%;top:3px;left:3px;background:#eee;transition:transform .15s}
+#mode-menu button[aria-checked=true] .settings-switch{background:#32955b}
+#mode-menu button[aria-checked=true] .settings-switch::after{transform:translateX(12px)}
+#nav #mode-toggle.mode-active{color:inherit;background:transparent}
+#nav #mode-toggle[aria-busy=true]{color:#f5c451;background:#f5c45126}
+#mode-menu #settings-back{min-height:35px;color:#aeb0b3}
+#tabbar #tabs-hide svg{width:16px;height:16px}
+@media(prefers-reduced-motion:reduce){body[data-three-modes] #nav,body[data-three-modes] #tabbar,body[data-three-modes] .foot{transition:none}}
+
+#chrome-restore svg{pointer-events:none}
+body[data-chrome-dragging] #surface,body[data-chrome-dragging] #surface *{pointer-events:none!important}

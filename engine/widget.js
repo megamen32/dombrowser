@@ -166,6 +166,8 @@
       inputSync.reset();resizeEpoch++;lastSize='';
     }
     activeTab=batch.active_tab||activeTab;
+    const navigation=batch.tabs.find(t=>t.id===activeTab);
+    globalThis.DOMBrowserChrome?.setNavigation(navigation?.can_back,navigation?.can_forward,!!navigation?.url&&navigation.url!=='about:blank');
     const options=batch.tabs.map((t,i)=>({id:t.id,label:(i+1)+'. '+(t.title||t.url||'Новая вкладка').slice(0,100)}));
     const key=JSON.stringify(options);
     if(select.dataset.options!==key){
@@ -241,6 +243,7 @@
     session=id;cursor=undefined;generation=undefined;updateTabs(result.structuredContent);
     address.value=result.structuredContent.url||'';
     startPage?.merge(result.structuredContent.recent);
+    globalThis.DOMBrowserChrome?.restorePreferences(result.structuredContent.chrome);
     if(startPage&&!document.body.hasAttribute('data-readonly')){
       startPage.configure(url=>{startPage.hide();action({action:'navigate',url})},true);
     }
