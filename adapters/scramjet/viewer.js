@@ -48,15 +48,72 @@ async function rememberTab(tab,url){
   if(icon)startPage.remember(url,icon);
  }catch{}
 }
-function refreshTab(tab){
- try{tab.url=currentURL(tab).href;tab.title=tab.element.contentDocument?.title||tab.url;void rememberTab(tab,tab.url);if(tab===active){if(document.activeElement!==address)address.value=tab.url;say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}}catch{}
- updateTabs();
+// Chromium's Navigation API, when available, is authoritative. Older or
+// rewritten documents expose only joint History.length; don't use that as
+// a per-tab index. Track observed URLs for those documents.
+function recordNavigation(tab,url,traverse=false){
+ const h=tab.history??(tab.history={urls:[],index:-1,pending:null});
+ const pending=h.pending;
+ if(pending&&pending.until<Date.now())h.pending=null;
+ if(h.pending){
+  const target=h.pending.index;
+  if(url!==h.urls[h.index]||url===h.urls[target]){
+   h.index=target;h.urls[target]=url;h.pending=null;
+  }
+ }else if(h.urls[h.index]!==url){
+  const existing=traverse?h.urls.findIndex((u,i)=>u===url&&i!==h.index):-1;
+  if(existing>=0)h.index=existing;
+  else{h.urls.splice(h.index+1);h.urls.push(url);h.index=h.urls.length-1}
+  if(h.urls.length>100){h.urls.shift();h.index--}
+ }
 }
+function refreshNavigation(tab=active){
+ if(tab!==active)return;
+ let back=false,forward=false;
+ try{
+  const n=tab?.element.contentWindow.navigation;
+  if(n&&typeof n.canGoBack==='boolean'){back=n.canGoBack;forward=n.canGoForward}
+  else if(tab?.history&&!tab.history.pending){
+   back=tab.history.index>0;forward=tab.history.index+1<tab.history.urls.length;
+  }
+ }catch{}
+ globalThis.DOMBrowserChrome?.setNavigation(back,forward,!!tab?.url);
+}
+function bindNavigation(tab){
+ try{
+  const win=tab.element.contentWindow,doc=tab.element.contentDocument;
+  if(!doc||tab.navDocument===doc)return;
+  tab.navDocument=doc;
+  win.addEventListener('popstate',()=>{if(tabs.includes(tab))refreshTab(tab,true)});
+  win.addEventListener('hashchange',()=>{if(tabs.includes(tab))refreshTab(tab)});
+  const n=win.navigation;
+  n?.addEventListener('currententrychange',()=>{if(tabs.includes(tab))refreshTab(tab)});
+  n?.addEventListener('navigatesuccess',()=>{if(tabs.includes(tab))refreshNavigation(tab)});
+ }catch{}
+}
+function refreshTab(tab,traverse=false){
+ bindNavigation(tab);
+ try{
+  tab.url=currentURL(tab).href;tab.lastRequested=undefined;recordNavigation(tab,tab.url,traverse);
+  tab.title=tab.element.contentDocument?.title||tab.url;void rememberTab(tab,tab.url);
+  if(tab===active){if(document.activeElement!==address)address.value=tab.url;say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}
+ }catch{}
+ updateTabs();refreshNavigation(tab);
+}
+// Same-document pushState may not emit load or popstate in a rewritten
+// page. Inspect only the active local frame; no network polling.
+setInterval(()=>{
+ if(!active||phase!=='client'||document.hidden)return;
+ try{const url=currentURL(active).href;
+  if(url!==active.history?.urls[active.history?.index]&&url!==active.lastRequested)refreshTab(active);
+  if(active.history?.pending?.until<Date.now()){active.history.pending=null;refreshNavigation(active)}
+ }catch{}
+},500);
 function selectTab(tab){
  if(!tab||!tabs.includes(tab))return;
  active=tab;
  for(const t of tabs){t.element.hidden=t!==tab;if(t===tab)t.element.id='page';else t.element.removeAttribute('id')}
- address.value=tab.url||'';updateTabs();
+ address.value=tab.url||'';updateTabs();refreshNavigation(tab);
  if(tab.home||!tab.url){startPage?.show();}else startPage?.hide();
 }
 function newTab(url=''){
@@ -110,14 +167,24 @@ const transport={ready:true,async init(){},
 };
 function go(raw){
  if(phase!=='client'||!active)return;
- try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;startPage?.hide();active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
+ try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
  catch(e){say(e.message,true)}
 }
 document.querySelector('#nav').onsubmit=e=>{e.preventDefault();go(address.value)};
 document.querySelector('#demo').onclick=()=>{if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');
-for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{if(phase==='client'&&active?.url){if(startPage?.visible()){active.home=false;startPage.hide();if(name==='back')return}active.frame[name]()}};
+for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{
+ if(phase!=='client'||!active?.url)return;
+ if(startPage?.visible()){active.home=false;startPage.hide();if(name==='back')return}
+ const tab=active,h=tab.history;
+ if(name!=='reload'&&!tab.element.contentWindow.navigation&&h){
+  const index=h.index+(name==='back'?-1:1);
+  if(index<0||index>=h.urls.length||h.pending)return;
+  h.pending={index,until:Date.now()+10000};tab.lastRequested=undefined;
+ }
+ tab.frame[name]();refreshNavigation(tab);
+};
 async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
@@ -129,7 +196,7 @@ async function transfer(mode){
  let state;
  try{
   const url=currentURL(),cookies=JSON.parse(controller.cookieJar.dump()),storage=Object.entries(active.element.contentWindow.localStorage);
-  state={url:url.href,cookies,storage,mode,recent:startPage?.entries()||[]};
+  state={url:url.href,cookies,storage,mode,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
  }catch(e){root.style.pointerEvents='';setPhase('client','Scramjet');say(e.message,true);return}
  transferMode=mode;setPhase('transferring',mode==='pixels'?'Переключаю в экран…':'Передаю в DOM…');
  // Remove the local executor before starting the server-side one.
@@ -184,7 +251,7 @@ function installWebMCP(){
 }
 async function start(){
  if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
- const {url,handoff:available,viewer_url,bootstrap,recent}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;startPage?.merge(recent);
+ const {url,handoff:available,viewer_url,bootstrap,recent,chrome}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;startPage?.merge(recent);globalThis.DOMBrowserChrome?.restorePreferences(chrome);
  for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  await navigator.serviceWorker.register('/sw.js',{scope:'/'});

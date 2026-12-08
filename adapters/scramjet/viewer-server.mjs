@@ -22,7 +22,7 @@ const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
-const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>({recent:serverSessions.get(id)?.recent||[]})});
+const live=createLiveView({secret:randomBytes(32).toString('hex'),owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>({recent:serverSessions.get(id)?.recent||[],chrome:serverSessions.get(id)?.chrome})});
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=4;
 const root=new URL('.',import.meta.url);
 const assets=new Map([
@@ -90,6 +90,11 @@ async function transport(req,res,s){
  }catch(e){if(!res.headersSent&&!res.destroyed)json(res,502,{error:'Upstream request failed'});else if(!res.destroyed)res.destroy()}
  finally{clearTimeout(timeout);s.inFlight--;if(write)s.writes--;else s.reads.delete(ctl)}
 }
+function chromePreferences(p){
+ if(!p||typeof p!=='object')return undefined;
+ const coord=n=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):1;
+ return {tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
+}
 async function returnClient(id,data={}){
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
@@ -98,6 +103,7 @@ async function returnClient(id,data={}){
  s.handoff=true;
  try{
   s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);
+  s.chrome=chromePreferences(data.chrome)||s.chrome;
   const state=await returnHandoff(owner,id,(url,storage)=>{
    const result=fromStorageState(url,storage);
    if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
@@ -122,6 +128,7 @@ async function handoff(req,res,s){
  try{
   const state=await body(req);
   s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);
+  s.chrome=chromePreferences(state.chrome)||s.chrome;
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
   const storageState=toStorageState(state,url.origin);
@@ -165,7 +172,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    if(s.phase==='transferred')return json(res,200,{phase:s.phase,viewer_url:s.viewerURL});
    if(s.handoff||(s.instance!==instance&&s.inFlight))return json(res,409,{error:'Previous client is still busy'});
    s.phase='client';s.instance=instance;
-   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,recent:s.recent||[],...(s.bootstrap?{bootstrap:s.bootstrap}:{})});
+   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{})});
   }
   if(s.instance!==instance)return json(res,409,{error:'A newer client opened this link'});
   if(path==='/transport'){if(s.phase==='client')s.bootstrap=undefined;return transport(req,res,s);}

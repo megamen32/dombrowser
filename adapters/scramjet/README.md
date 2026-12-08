@@ -58,7 +58,7 @@ alone. The original loopback fixture remains the deterministic handoff test.
 
 ## Server handoff and mode icons
 
-The canonical navigation bar has one mode button with the active mode icon. It opens a compact menu with Scramjet (lightning), DOM (tree), and Screen (monitor). A local handoff stops new upstream
+The canonical navigation bar has one settings button on the right. Settings > View mode offers Local (Scramjet), DOM, and Stream. A local handoff stops new upstream
 requests, drains existing writes, removes the local frame, and opens an
 ephemeral server context with the current URL, matching cookies, and
 active-origin localStorage. The server acknowledges on navigation commit;
@@ -107,3 +107,7 @@ Chrome 152 acceptance uses --enable-features=WebMCPTesting
 (`chrome://flags/#enable-webmcp-testing` for local manual testing).
 Run `npm run test:webmcp` to verify actual native registration and
 invocation on a loopback fixture in both executors.
+
+### Browser chrome preferences
+
+The shared floating controls fade to 8% opacity after ten seconds of UI inactivity. Hover, movement, focus and input wake them; open settings and mode transfers remain visible. The hide control collapses the chrome into a draggable bottom-right button. Tab visibility and automatic fading can be toggled independently in settings. Preferences and normalized button position are stored locally and carried during authenticated handoffs. Server navigation uses CDP history availability. Scramjet uses the Navigation API where available, otherwise a bounded journal of observed URLs; arbitrary site-managed history is not fully represented by that fallback.
