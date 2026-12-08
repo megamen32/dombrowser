@@ -70,10 +70,18 @@ A failed handoff recovers the local viewer only after the server confirms
 client ownership; repeated successful handoff requests return the same
 viewer URL.
 
-The deployed viewer requires one active tab for handoff. DOM and Screen
-can switch freely once transferred. Reverse transfer to Scramjet is not
-implemented; its icon is disabled in the server viewer. No site POST is
-replayed. Both HTTPS origins must have valid certificates.
+The deployed viewer requires one tab for handoff in either direction.
+DOM and Screen share the same server executor. The lightning button
+returns either server mode to Scramjet: flush pending input, serialize the
+transfer behind server actions, wait for active write requests, export
+the active site's cookies and localStorage, and close the server context
+before issuing a rotated client capability. Scramjet restores this state
+before navigating. A successful transfer can be retrieved again without
+repeating the operation. Both HTTPS origins must have valid certificates.
+
+The handoff reloads the page; arbitrary JavaScript heap state, IndexedDB,
+sessionStorage, unsaved page-only state, and partitioned cookies are not
+migrated. No site POST is replayed by the handoff mechanism.
 
 ## WebMCP (shared BezBrowser adapter)
 

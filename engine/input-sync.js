@@ -110,16 +110,17 @@ globalThis.createDOMInputSync=function({getPlayer,getGeneration,getSession,send,
     else wheelPending={action:'wheel',...point,dx,dy,edit_id:'wheel'};
     scheduleFlush(45);
   }
-  function action(params){
+  function barrier(work){
     const id=getSession(),e=epoch;clearTimeout(flushTimer);flushTimer=undefined;
     const result=queued.then(async()=>{
       if(e!==epoch||id!==getSession()||isDisposed())return;
       await flush(id,e);
       while(e===epoch&&id===getSession()&&dirty())await flush(id,e);
-      if(e===epoch&&id===getSession())return send(id,params);
+      if(e===epoch&&id===getSession())return work(id);
     });
     queued=result.catch(fail);return result;
   }
+  function action(params){return barrier(id=>send(id,params));}
   function bind(d,listener){
     d.addEventListener('input',e=>{if(e.isTrusted&&e.target.matches(textSelector))remember(e.target,Boolean(e.isComposing));},listener);
     d.addEventListener('compositionstart',e=>{if(e.isTrusted&&e.target.matches(textSelector))remember(e.target,true);},listener);
@@ -148,5 +149,5 @@ globalThis.createDOMInputSync=function({getPlayer,getGeneration,getSession,send,
   function reset(){
     epoch++;clearTimeout(flushTimer);flushTimer=undefined;flushQueued=false;drafts.clear();wheelPending=null;queued=Promise.resolve();
   }
-  return {bind,action,reset,restoreDrafts,onReplay,wheel,failed(){return [...drafts.values()].some(d=>d.failed);}};
+  return {bind,action,barrier,reset,restoreDrafts,onReplay,wheel,failed(){return [...drafts.values()].some(d=>d.failed);}};
 };

@@ -10,7 +10,7 @@ import {packMeta,packingSend} from './mirror-wire.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from './view-token.mjs';
 
 const MAX_STREAMS=16;
-export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000),threeModes=false}){
+export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_PUBLIC_URL||'',ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",now=()=>Math.floor(Date.now()/1000),threeModes=false,onReturnClient=null}){
   const key=createHash('sha256').update('dombrowser:view-key:v1\n'+secret).digest();
   const page=buildLiveViewer(threeModes);
   let streams=0;
@@ -46,6 +46,12 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
     const ctl=new AbortController();res.on('close',()=>ctl.abort());
     try{
       const data=await body(req);
+      if(pathname==='/view-api/return-client'&&onReturnClient){
+        if(claims.mode!=='control'){json(res,403,{error:'Control viewer required'});return true;}
+        try{json(res,200,await onReturnClient(claims.session_id));}
+        catch(e){json(res,409,{error:String(e.message).slice(0,300)});}
+        return true;
+      }
       if(pathname==='/view-api/hello'){
         validateSession(owner,claims.session_id);
         json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:''},content:[]});return true;

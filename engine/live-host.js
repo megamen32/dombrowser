@@ -44,6 +44,12 @@
  window.DOMBrowserTransport=Object.freeze({
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
+  async returnClient(){
+   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:'{}',cache:'no-store'});
+   const result=await r.json();
+   if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
+   stop();return result;
+  },
   start(){if(!started){started=true;void boot()}},
  });
  async function boot(){

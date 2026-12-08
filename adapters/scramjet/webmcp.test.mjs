@@ -34,13 +34,22 @@ async function invoke(page,name,args={}){
   return typeof result==='string'?JSON.parse(result):result;
  },{name,args});
 }
-test('native Chrome WebMCP tools drive Scramjet and the same session after handoff',{timeout:110000},async()=>{
+test('native Chrome WebMCP and roundtrip handoff restore cookies and storage without repeating POST',{timeout:150000},async()=>{
  let upstream,browser,child,dir;
- const diagnostics=[];
+ const diagnostics=[];let commits=0;
  try{
   upstream=await listen((q,s)=>{
+   if(q.url==='/commit'&&q.method==='POST'){
+    commits++;
+    return s.writeHead(200,{'Content-Type':'application/json','Set-Cookie':'roundtrip=server; Path=/; HttpOnly; SameSite=Lax'}).end('{"ok":true}');
+   }
    s.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
-   s.end('<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector(\'#state\').textContent=\'Clicked\'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><script>document.querySelector("#input").addEventListener("input",e=>document.querySelector("#typed").textContent=e.target.value)</script>');
+   const restored=(q.headers.cookie||'').includes('roundtrip=server');
+   s.end(`<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector('#state').textContent='Clicked'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><p id="cookie-state">${restored?'restored':'missing'}</p><p id="storage-state"></p><button id="commit">Commit once</button><output id="committed"></output><script>
+    document.querySelector("#input").addEventListener("input",e=>document.querySelector("#typed").textContent=e.target.value);
+    document.querySelector("#storage-state").textContent=localStorage.getItem("roundtrip")||"missing";
+    document.querySelector("#commit").onclick=async()=>{const r=await fetch('/commit',{method:'POST'});if(r.ok){localStorage.setItem("roundtrip","server saved");document.querySelector("#committed").textContent="saved"}};
+   </script>`);
   });
   dir=await mkdtemp(join(tmpdir(),'dombrowser-webmcp-'));
   const portProbe=await listen((q,s)=>s.end());const port=Number(new URL(portProbe.url).port);await portProbe.close();
@@ -80,6 +89,26 @@ test('native Chrome WebMCP tools drive Scramjet and the same session after hando
   const t=await invoke(page,'browser_type',{tabId:id,selector:'#input',text:'server text',clear:true});assert.equal(t.ok,true,JSON.stringify(t));
   await page.frameLocator('#surface iframe').locator('#typed').filter({hasText:'server text'}).waitFor({timeout:10000});
   console.log('PASS native WebMCP: server DOM click and type through original browser');
+  const committed=await invoke(page,'browser_click',{tabId:id,selector:'#commit'});
+  assert.equal(committed.ok,true,JSON.stringify(committed));
+  await page.frameLocator('#surface iframe').locator('#committed').filter({hasText:'saved'}).waitFor({timeout:10000});
+  assert.equal(commits,1);
+  // Both server display modes belong to the same executor. Return from Screen.
+  await page.locator('#display').click();
+  await page.locator('#display[aria-pressed=true][aria-busy=false]').waitFor({timeout:15000});
+  await page.locator('#mode-scramjet').click();
+  await page.waitForURL(u=>u.origin===origin,{timeout:25000});
+  await page.locator('body[data-phase=client]').waitFor({timeout:20000});
+  const local=page.frameLocator('#page');
+  await local.locator('#cookie-state').filter({hasText:'restored'}).waitFor({timeout:15000});
+  await local.locator('#storage-state').filter({hasText:'server saved'}).waitFor({timeout:15000});
+  assert.equal(commits,1,'reverse handoff must not replay POST');
+  assert.equal(await page.locator('#mode-scramjet').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(await tools(page),names);
+  const returned=await invoke(page,'browser_click',{selector:'#toggle'});
+  assert.equal(returned.ok,true,JSON.stringify(returned));
+  await local.locator('#state').filter({hasText:'Clicked'}).waitFor({timeout:8000});
+  console.log('PASS Scramjet -> DOM -> Screen -> Scramjet; HttpOnly cookie and localStorage restored before load; POST executed once');
  }catch(e){console.log(JSON.stringify({diagnostics:diagnostics.slice(-10)}));throw e}
  finally{
   await browser?.close();
