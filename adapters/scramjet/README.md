@@ -74,3 +74,29 @@ The deployed viewer requires one active tab for handoff. DOM and Screen
 can switch freely once transferred. Reverse transfer to Scramjet is not
 implemented; its icon is disabled in the server viewer. No site POST is
 replayed. Both HTTPS origins must have valid certificates.
+
+## WebMCP (shared BezBrowser adapter)
+
+With native WebMCP enabled in Chrome, the authenticated standalone
+Scramjet and server DOM viewers register seven browser tools from the
+BezBrowser tool catalog: browser_tabs, browser_snapshot, browser_navigate,
+browser_click, browser_type, browser_scroll and browser_key.
+
+The pinned, generated `engine/vendor/bezbrowser-webmcp.js` comes from
+megamen32/bezbrowser commit 30fa4347f0b3d8c7cd4e412ee22fc3fc68b4acfc.
+To regenerate from that checkout, run its documented buildPageBundle
+command and update the provenance comment. The existing Chrome-extension
+executor retains its CDP path; the webpage driver uses DOM events locally
+and existing browser_action receipts in server DOM mode. Tools are scoped
+to the authenticated viewer. Select the active tab and DOM mode for
+element operations; the page snapshot is a bounded DOM summary, not an AX
+tree. Chrome profiles, raw CDP, arbitrary JS evaluation and screenshots
+are not part of this page adapter. Chrome without WebMCP continues to
+work normally. Embedded upstream iframes do not get the tools permission
+delegation. Site-provided WebMCP tool discovery is a separate consumer
+feature, not implemented by this adapter.
+
+Chrome 152 acceptance uses --enable-features=WebMCPTesting
+(`chrome://flags/#enable-webmcp-testing` for local manual testing).
+Run `npm run test:webmcp` to verify actual native registration and
+invocation on a loopback fixture in both executors.

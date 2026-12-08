@@ -149,8 +149,14 @@
     pushMode=value;transportEpoch++;clearTimeout(timer);
     if(!pushMode&&session)void poll(session);
   }
+  let webTabs=[],webRegistration=null,webRegistering=false;
+  const webTabIds=new Map();let nextWebTab=0;
   function updateTabs(batch){
     if(!Array.isArray(batch.tabs)||!batch.tabs.length)return;
+    webTabs=batch.tabs.map(t=>{
+      if(!webTabIds.has(t.id))webTabIds.set(t.id,++nextWebTab);
+      return {tabId:webTabIds.get(t.id),id:t.id,url:t.url,title:t.title,active:t.id===(batch.active_tab||activeTab)};
+    });
     const select=document.querySelector('#tabs'),bar=document.querySelector('#tabbar');
     if(!select||!bar)return;
     if(activeTab&&batch.active_tab&&activeTab!==batch.active_tab){
@@ -166,6 +172,63 @@
     if(document.activeElement!==select||select.value!==activeTab)select.value=activeTab;
     bar.hidden=false;
   }
+  function installWebMCP(){
+    const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
+    if(!threeModes||!api||!context||webRegistration||webRegistering||document.body.hasAttribute('data-readonly'))return;
+    const ready=()=>{if(!session||disposed||document.body.hasAttribute('data-readonly'))throw Error('Browser session is unavailable')};
+    const find=id=>{ready();const t=webTabs.find(t=>t.tabId===id);if(!t)throw Error('Unknown tab');return t};
+    const list=()=>{ready();return webTabs.map(({id,...t})=>t)};
+    const send=async params=>{
+      ready();const r=await inputSync.action(params);if(!r)throw Error('Browser session changed');
+      if(r.structuredContent?.tabs)updateTabs(r.structuredContent);
+      return {ok:true,...(r.structuredContent?.tabs?{tabs:list()}:{})};
+    };
+    async function navigate(id,url){
+      const t=find(id);if(t.id!==activeTab)throw Error('Select the tab first');
+      return send({action:'navigate',url});
+    }
+    const driver={tabs:list,navigate,document:id=>{const t=find(id);if(t.id!==activeTab)throw Error('Select the tab first');if(pixelMode)throw Error('Select DOM mode to inspect elements');return root.querySelector('iframe')?.contentDocument},
+      async tabAction(args){
+        ready();const op=args.action||'list';if(op==='list')return list();
+        if(op==='create')return send({action:'tab_new',...(args.url?{url:args.url}:{})});
+        const t=find(args.tabId);
+        if(op==='close')return send({action:'tab_close',tab_id:t.id});
+        if(op==='update'){
+          const u=args.update||{};if(Object.keys(u).some(k=>!['url','active'].includes(k)))throw Error('Unsupported tab update');
+          if(t.id!==activeTab&&(u.active===true||u.url))await send({action:'tab_select',tab_id:t.id});
+          if(u.url)return send({action:'navigate',url:u.url});
+          return {ok:true,tabs:list()};
+        }
+        throw Error('Unsupported tab action');
+      },
+      async action(id,d,op,args,element){
+        const t=find(id);if(t.id!==activeTab||pixelMode||!player)throw Error('DOM changed');
+        const el=element(d,args),node=player.getMirror().getId(el),target=generation+'.d'+node;
+        if(node<=0)throw Error('Stale element, read a new snapshot');
+        if(op==='click'){
+          if(args.button&&args.button!=='left')throw Error('Only left click is supported');
+          return send({action:'click',target});
+        }
+        if(op==='type'){
+          if(typeof args.text!=='string'||args.text.length>4096)throw Error('Invalid text');
+          if(args.clear)await send({action:'fill',target,value:args.text});
+          else{await send({action:'focus',target});await send({action:'type',value:args.text})}
+          if(args.submit)await send({action:'press',target,key:'Enter'});
+          return {ok:true};
+        }
+        if(op==='key')return send({action:'press',target,key:args.key});
+        if(op==='scroll'){
+          el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          const rootId=player?.getMirror().getId(d);
+          if(rootId<=0)throw Error('Stale scroll target');
+          return send({action:'scroll_to',target:generation+'.d'+rootId,x:d.defaultView.scrollX,y:d.defaultView.scrollY});
+        }
+        throw Error('Unsupported action');
+      }};
+    webRegistering=true;
+    void api.register(context,driver).then(reg=>{webRegistration=reg;window.addEventListener('pagehide',()=>reg.dispose(),{once:true})}).catch(e=>console.warn('WebMCP registration failed:',e.message)).finally(()=>{webRegistering=false});
+  }
   function attach(result){
     const id=result?.structuredContent?.session_id;
     if(!id||id===session)return;
@@ -174,7 +237,7 @@
     if(localTransport){if(player)player.destroy();player=null;root.replaceChildren();surfaceKey='';surfaceVersion++;}
     session=id;cursor=undefined;generation=undefined;updateTabs(result.structuredContent);
     address.value=result.structuredContent.url||'';
-    clearTimeout(timer);scheduleResize();if(!pushMode)void poll(id);
+    clearTimeout(timer);scheduleResize();installWebMCP();if(!pushMode)void poll(id);
   }
   function receive(data,e){
     if(!data||data.jsonrpc!=='2.0')return;

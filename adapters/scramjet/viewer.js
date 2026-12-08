@@ -43,7 +43,7 @@ function selectTab(tab){
 }
 function newTab(url=''){
  if(tabs.length>=8)return;
- const element=document.createElement('iframe');element.title='Client-first browser';root.append(element);
+ const element=document.createElement('iframe');element.title='Client-first browser';element.setAttribute('allow',"tools 'none'");root.append(element);
  const tab={id:String(++nextTab),element,frame:controller.createFrame(element),url:'',title:''};
  tabs.push(tab);element.addEventListener('load',()=>{if(phase==='client'&&tabs.includes(tab))refreshTab(tab)});
  selectTab(tab);if(url)go(url);
@@ -134,6 +134,36 @@ async function transfer(mode){
 localButton.onclick=()=>{};
 domButton.onclick=()=>void transfer('dom');
 display.onclick=()=>void transfer('pixels');
+function installWebMCP(){
+ const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
+ if(!api||!context)return;
+ const ready=()=>{if(phase!=='client')throw Error('Client does not own this browser session')};
+ const find=id=>{ready();const tab=tabs.find(t=>Number(t.id)===id);if(!tab)throw Error('Unknown tab');return tab};
+ const list=()=>{ready();return tabs.map(t=>({tabId:Number(t.id),url:t.url||'about:blank',title:t.title,active:t===active}))};
+ function navigate(id,url){
+  const tab=find(id),u=new URL(url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Expected HTTP(S) URL');
+  selectTab(tab);go(u.href);return {ok:true,tabId:id,url:u.href,accepted:true};
+ }
+ const driver={tabs:list,navigate,document:id=>{const tab=find(id);if(tab!==active)throw Error('Select the tab first');return tab.element.contentDocument},
+  tabAction(args){
+   ready();const op=args.action||'list';if(op==='list')return list();
+   if(op==='create'){
+    if(tabs.length>=8)throw Error('Tab limit reached');
+    if(args.url){const u=new URL(args.url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Expected HTTP(S) URL')}
+    const previous=active;newTab(args.url||'');const created=Number(active.id);if(args.active===false&&previous)selectTab(previous);
+    return {ok:true,tabId:created,tabs:list()};
+   }
+   const tab=find(args.tabId);
+   if(op==='close'){selectTab(tab);closeTab();return {ok:true,tabs:list()}}
+   if(op==='update'){
+    const update=args.update||{};if(Object.keys(update).some(k=>!['url','active'].includes(k)))throw Error('Unsupported tab update');
+    if(update.url)navigate(args.tabId,update.url);else if(update.active===true)selectTab(tab);
+    return {ok:true,tabs:list()};
+   }
+   throw Error('Unsupported tab action');
+  }};
+ void api.register(context,driver).then(reg=>window.addEventListener('pagehide',()=>reg.dispose(),{once:true})).catch(e=>console.warn('WebMCP registration failed:',e.message));
+}
 async function start(){
  if(!token)throw Error('Открой персональную ссылку запуска, а не только адрес домена.');
  const {url,handoff:available,viewer_url}=await (await api('/hello')).json();if(viewer_url){location.replace(viewer_url);return}canHandoff=available===true;home=url;
@@ -147,7 +177,7 @@ async function start(){
  });
  controller=new $scramjetController.Controller({serviceworker:navigator.serviceWorker.controller,transport});
  await controller.wait();controller.cookieJar.clear();await controller.persistCookies();
- setPhase('client','Клиент управляет браузером');newTab(url);
+ setPhase('client','Клиент управляет браузером');newTab(url);installWebMCP();
 }
 start().catch(e=>{setPhase('failed',e.message);say(e.message,true)});
 })();
