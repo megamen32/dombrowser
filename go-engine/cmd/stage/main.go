@@ -1,0 +1,372 @@
+// The preview is intentionally fixture-only; no public-site browsing or MCP.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	engine "github.com/megamen32/dombrowser/go-engine"
+)
+
+//go:embed index.html app.js style.css
+var assets embed.FS
+
+const maxSessions = 3
+const maxTabs = 3
+const cookie = "dombrowser_go_stage"
+
+type session struct {
+	mu      sync.Mutex
+	browser *engine.Session
+	tabs    map[string]*engine.Tab
+	order   []string
+	last    time.Time
+	closed  bool
+}
+type stage struct {
+	mu       sync.Mutex
+	engine   *engine.Engine
+	sessions map[string]*session
+	bundle   []byte
+}
+type action struct {
+	Kind string  `json:"kind"`
+	Tab  string  `json:"tab"`
+	URL  string  `json:"url"`
+	Text string  `json:"text"`
+	Key  string  `json:"key"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	DX   float64 `json:"dx"`
+	DY   float64 `json:"dy"`
+}
+
+func token() string {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+func problem(w http.ResponseWriter, code int, err error) {
+	w.WriteHeader(code)
+	writeJSON(w, map[string]string{"error": err.Error()})
+}
+func (s *stage) get(r *http.Request) (string, *session) {
+	c, err := r.Cookie(cookie)
+	if err != nil {
+		return "", nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return c.Value, s.sessions[c.Value]
+}
+func (s *session) add() (string, error) {
+	if len(s.tabs) >= maxTabs {
+		return "", errors.New("tab limit reached")
+	}
+	t, err := s.browser.NewTab()
+	if err != nil {
+		return "", err
+	}
+	if err = t.Navigate(engine.FixtureURL); err != nil {
+		t.Close()
+		return "", err
+	}
+	id := token()
+	s.tabs[id] = t
+	s.order = append(s.order, id)
+	return id, nil
+}
+func (s *session) state(active string) any {
+	return map[string]any{"tabs": s.order, "active": active}
+}
+func (s *stage) open(w http.ResponseWriter, r *http.Request) {
+	if _, old := s.get(r); old != nil {
+		old.mu.Lock()
+		if !old.closed {
+			old.last = time.Now()
+			writeJSON(w, old.state(old.order[0]))
+			old.mu.Unlock()
+			return
+		}
+		old.mu.Unlock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sessions) >= maxSessions {
+		problem(w, 429, errors.New("preview session limit; close a session or retry after idle expiry"))
+		return
+	}
+	b, err := s.engine.Open()
+	if err != nil {
+		problem(w, 503, err)
+		return
+	}
+	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now()}
+	active, err := st.add()
+	if err != nil {
+		_ = b.Close()
+		problem(w, 503, err)
+		return
+	}
+	id := token()
+	s.sessions[id] = st
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", MaxAge: 86400})
+	writeJSON(w, st.state(active))
+}
+func (s *stage) expire(id string, st *session) {
+	if !st.closed {
+		if err := st.browser.Close(); err != nil {
+			log.Printf("context close: %v", err)
+			return
+		}
+		st.closed = true
+	}
+	s.mu.Lock()
+	if s.sessions[id] == st {
+		delete(s.sessions, id)
+	}
+	s.mu.Unlock()
+}
+func (s *stage) reap(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			copyMap := make(map[string]*session, len(s.sessions))
+			for k, v := range s.sessions {
+				copyMap[k] = v
+			}
+			s.mu.Unlock()
+			for id, st := range copyMap {
+				if st.mu.TryLock() {
+					if time.Since(st.last) > 10*time.Minute {
+						s.expire(id, st)
+					}
+					st.mu.Unlock()
+				}
+			}
+		}
+	}
+}
+func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	switch r.URL.Path {
+	case "/", "/app.js", "/style.css":
+		if r.Method != "GET" {
+			w.WriteHeader(405)
+			return
+		}
+		file, typ := "index.html", "text/html; charset=utf-8"
+		if r.URL.Path == "/app.js" {
+			file, typ = "app.js", "text/javascript; charset=utf-8"
+		}
+		if r.URL.Path == "/style.css" {
+			file, typ = "style.css", "text/css; charset=utf-8"
+		}
+		b, _ := assets.ReadFile(file)
+		w.Header().Set("Content-Type", typ)
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' about:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		_, _ = w.Write(b)
+		return
+	case "/rrweb.js":
+		if r.Method != "GET" {
+			w.WriteHeader(405)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(s.bundle)
+		return
+	case "/healthz":
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("ok"))
+		return
+	}
+	if r.Method == "POST" && r.Header.Get("X-DOMBrowser-Stage") != "1" {
+		problem(w, 403, errors.New("missing same-origin action header"))
+		return
+	}
+	if r.URL.Path == "/api/open" && r.Method == "POST" {
+		s.open(w, r)
+		return
+	}
+	id, st := s.get(r)
+	if st == nil {
+		problem(w, 401, errors.New("session closed or expired"))
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		problem(w, 401, errors.New("session closed"))
+		return
+	}
+	st.last = time.Now()
+	if r.URL.Path == "/api/action" && r.Method == "POST" {
+		var a action
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&a); err != nil {
+			problem(w, 400, errors.New("invalid action"))
+			return
+		}
+		if a.Kind == "end" {
+			s.expire(id, st)
+			writeJSON(w, map[string]bool{"closed": st.closed})
+			return
+		}
+		if a.Kind == "new" {
+			tab, err := st.add()
+			if err != nil {
+				problem(w, 400, err)
+				return
+			}
+			writeJSON(w, st.state(tab))
+			return
+		}
+		tab := st.tabs[a.Tab]
+		if tab == nil {
+			problem(w, 404, errors.New("unknown tab"))
+			return
+		}
+		var err error
+		switch a.Kind {
+		case "close":
+			if len(st.order) == 1 {
+				problem(w, 400, errors.New("last tab; end session instead"))
+				return
+			}
+			tab.Close()
+			delete(st.tabs, a.Tab)
+			for i, k := range st.order {
+				if k == a.Tab {
+					st.order = append(st.order[:i], st.order[i+1:]...)
+					break
+				}
+			}
+			writeJSON(w, st.state(st.order[0]))
+			return
+		case "goto":
+			err = tab.Navigate(a.URL)
+		case "click":
+			err = tab.ClickAt(a.X, a.Y)
+		case "scroll":
+			err = tab.ScrollAt(a.X, a.Y, a.DX, a.DY)
+		case "text":
+			err = tab.InsertText(a.Text)
+		case "key":
+			err = tab.Key(a.Key)
+		default:
+			err = errors.New("unknown action")
+		}
+		if err != nil {
+			problem(w, 400, err)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+		return
+	}
+	if r.Method != "GET" {
+		w.WriteHeader(405)
+		return
+	}
+	tab := st.tabs[r.URL.Query().Get("tab")]
+	if tab == nil {
+		problem(w, 404, errors.New("unknown tab"))
+		return
+	}
+	switch r.URL.Path {
+	case "/api/mirror":
+		g, _ := strconv.ParseUint(r.URL.Query().Get("generation"), 10, 64)
+		c, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+		v, err := tab.Mirror(g, c)
+		if err != nil {
+			problem(w, 503, err)
+			return
+		}
+		writeJSON(w, v)
+	case "/api/frame":
+		b, err := tab.JPEG()
+		if err != nil {
+			problem(w, 503, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(b)
+	case "/api/ax":
+		v, err := tab.AX()
+		if err != nil {
+			problem(w, 503, err)
+			return
+		}
+		writeJSON(w, v)
+	default:
+		http.NotFound(w, r)
+	}
+}
+func main() {
+	listen := flag.String("listen", "127.0.0.1:18479", "loopback HTTP address")
+	chrome := flag.String("chrome", "/usr/bin/google-chrome", "Chrome executable")
+	fixture := flag.String("fixture", "../engine/fixture.html", "fixture")
+	next := flag.String("next", "../engine/next.html", "next fixture")
+	rrweb := flag.String("rrweb", "../engine/node_modules/rrweb/dist/rrweb.umd.min.cjs", "rrweb 2.2.2 UMD bundle")
+	flag.Parse()
+	host, _, err := net.SplitHostPort(*listen)
+	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		log.Fatal("preview must bind to loopback")
+	}
+	read := func(p string) []byte {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return b
+	}
+	bundle := read(*rrweb)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	e, err := engine.New(ctx, *chrome, read(*fixture), maxSessions, maxTabs, engine.WithRecorder(bundle), engine.WithNextFixture(read(*next)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer e.Close()
+	st := &stage{engine: e, sessions: map[string]*session{}, bundle: bundle}
+	go st.reap(ctx)
+	server := &http.Server{Addr: *listen, Handler: st, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	log.Printf("Go preview listening on %s", *listen)
+	if err = server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Print(fmt.Errorf("http server: %w", err))
+	}
+}

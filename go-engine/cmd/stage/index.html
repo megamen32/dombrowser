@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DOMBrowser · Go preview</title><link rel="stylesheet" href="/style.css"><script defer src="/rrweb.js"></script><script defer src="/app.js"></script></head>
+<body>
+<header><div class="brand"><span class="logo">◈</span> DOMBrowser <span class="tag">GO / CHROMEDP</span></div><div id="status" role="status">Подключение…</div></header>
+<main>
+<section class="toolbar"><nav id="tabs"></nav><button id="new" title="Новая вкладка">＋</button><button id="close" title="Закрыть вкладку">×</button></section>
+<section class="toolbar controls"><button id="home">Форма</button><button id="next">Следующая</button><div class="address" id="address">demo.invalid</div><div class="modes"><button id="dom" class="selected">DOM</button><button id="jpeg">JPEG</button></div><button id="ax">AX</button><button id="end">Завершить</button></section>
+<section id="viewport"><div id="surface"><div id="replay"></div><img id="frame" hidden alt="Серверный кадр Chromium"><div id="input" tabindex="0" aria-label="Управление удалённой страницей"></div></div><div id="placeholder">Открываем Chromium…</div></section>
+<section class="foot"><span>Изолированный тестовый BrowserContext · rrweb · настоящий Chromium</span><span id="stats"></span></section>
+<div class="notice">Стенд миграции: доступны тестовая форма, DOM, JPEG, вкладки, ввод и AX. Внешние сайты и автоматическое создание popup-вкладок пока отключены. Для холста переключись в JPEG.</div>
+<pre id="tree" hidden></pre>
+<button id="restart" hidden>Открыть новую сессию</button>
+</main></body></html>

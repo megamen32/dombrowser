@@ -14,11 +14,13 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
 const FixtureURL = "https://demo.invalid/fixture"
+const NextURL = FixtureURL + "/next"
 const proxy = "http://127.0.0.1:9"
 const timeout = 15 * time.Second
 
@@ -32,7 +34,8 @@ type Engine struct {
 	sessions    map[*Session]struct{}
 	maxSessions int
 	maxTabs     int
-	fixture     []byte
+	fixtures    map[string][]byte
+	recorder    string
 }
 
 type Session struct {
@@ -44,9 +47,11 @@ type Session struct {
 }
 
 type Tab struct {
-	session *Session
-	ctx     context.Context
-	cancel  func()
+	session     *Session
+	ctx         context.Context
+	cancel      func()
+	mirror      history
+	lastRefresh time.Time
 }
 
 type Snapshot struct {
@@ -58,9 +63,15 @@ type Snapshot struct {
 
 // New owns exactly one sandboxed Chrome process tree. Each session gets an
 // independent incognito BrowserContext. Arbitrary network access is NOT supported.
-func New(parent context.Context, chrome string, fixture []byte, maxSessions, maxTabs int) (*Engine, error) {
+func New(parent context.Context, chrome string, fixture []byte, maxSessions, maxTabs int, options ...Option) (*Engine, error) {
 	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
 		return nil, errors.New("invalid engine configuration")
+	}
+	e := &Engine{sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
+	for _, option := range options {
+		if err := option(e); err != nil {
+			return nil, err
+		}
 	}
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(chrome),
@@ -77,8 +88,8 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 		stop()
 		return nil, fmt.Errorf("start Chrome: %w", err)
 	}
-	return &Engine{root: root, stop: stop, sessions: make(map[*Session]struct{}),
-		maxSessions: maxSessions, maxTabs: maxTabs, fixture: append([]byte(nil), fixture...)}, nil
+	e.root, e.stop = root, stop
+	return e, nil
 }
 
 func (e *Engine) Open() (*Session, error) {
@@ -123,17 +134,29 @@ func (s *Session) NewTab() (*Tab, error) {
 		return nil, err
 	}
 	if err := chromedp.Listen(ctx, func(event any) {
-		p, ok := event.(*fetch.EventRequestPaused)
-		if !ok {
-			return
+		switch p := event.(type) {
+		case *fetch.EventRequestPaused:
+			go t.answer(p)
+		case *runtime.EventBindingCalled:
+			if p.Name == mirrorBinding {
+				t.mirror.add(p.Payload)
+			}
 		}
-		go t.answer(p)
 	}); err != nil {
 		cancel()
 		return nil, err
 	}
 	err := t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
 		_, err := cdp.Call(ctx, client, fetch.Enable, fetch.EnableParams{})
+		if err != nil {
+			return err
+		}
+		if s.engine.recorder != "" {
+			if _, err = cdp.Call(ctx, client, runtime.AddBinding, runtime.AddBindingParams{Name: mirrorBinding}); err != nil {
+				return err
+			}
+			_, err = cdp.Call(ctx, client, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: s.engine.recorder})
+		}
 		return err
 	}))
 	if err != nil {
@@ -148,13 +171,13 @@ func (t *Tab) answer(p *fetch.EventRequestPaused) {
 	ctx, cancel := context.WithTimeout(t.ctx, timeout)
 	defer cancel()
 	client := chromedp.FromContext(t.ctx).Target
-	if p.Request.URL == FixtureURL && p.Request.Method == "GET" {
+	if body, ok := t.session.engine.fixtures[p.Request.URL]; ok && p.Request.Method == "GET" {
 		_, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
 			RequestID: p.RequestID, ResponseCode: 200,
 			ResponseHeaders: []*fetch.HeaderEntry{
 				{Name: "Content-Type", Value: "text/html; charset=utf-8"},
 				{Name: "Content-Security-Policy", Value: "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; worker-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"},
-			}, Body: t.session.engine.fixture,
+			}, Body: body,
 		})
 		if err == nil {
 			return
@@ -185,7 +208,7 @@ func (t *Tab) withTab(fn func() error) error {
 }
 
 func (t *Tab) Navigate(url string) error {
-	if url != FixtureURL && url != "about:blank" {
+	if _, ok := t.session.engine.fixtures[url]; !ok && url != "about:blank" {
 		return errors.New("fixture-only engine: address not allowed")
 	}
 	return t.withTab(func() error { return t.run(chromedp.Navigate(url)) })
