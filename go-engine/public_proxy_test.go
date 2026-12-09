@@ -89,6 +89,13 @@ func TestPublicBrowserLive(t *testing.T) {
 	if chrome == "" || os.Getenv("PUBLIC_WEB_TEST") != "1" {
 		t.Skip("set CHROME_BIN and PUBLIC_WEB_TEST=1 for public browser smoke")
 	}
+	targetURL := os.Getenv("PUBLIC_WEB_TEST_URL")
+	if targetURL == "" {
+		targetURL = "https://example.com/"
+	}
+	if err := ValidatePublicURL(targetURL); err != nil {
+		t.Fatalf("invalid PUBLIC_WEB_TEST_URL: %v", err)
+	}
 	e, err := New(context.Background(), chrome, []byte("<title>fixture</title>"), 1, 1, WithPublicWeb())
 	if err != nil {
 		t.Fatal(err)
@@ -102,11 +109,15 @@ func TestPublicBrowserLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = tab.Navigate("https://example.com/"); err != nil {
+	if err = tab.Navigate(targetURL); err != nil {
 		t.Fatal(err)
 	}
 	text, err := tab.PageText()
-	if err != nil || !strings.Contains(text, "documentation examples") && !strings.Contains(text, "Example Domain") {
+	loaded := strings.Contains(text, "documentation examples") || strings.Contains(text, "Example Domain")
+	if expected := os.Getenv("PUBLIC_WEB_TEST_TEXT"); expected != "" {
+		loaded = strings.Contains(text, expected)
+	}
+	if err != nil || !loaded {
 		t.Fatalf("public page not loaded: %q, %v", text, err)
 	}
 	if err = tab.Navigate("http://127.0.0.1/"); err == nil {

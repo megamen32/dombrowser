@@ -20,11 +20,20 @@ const binary=resolve(process.env.STAGE_BINARY||''),assets=resolve(process.env.CA
 if(!process.env.STAGE_BINARY||!process.env.CANONICAL_ASSETS)throw Error('Set STAGE_BINARY and CANONICAL_ASSETS');
 const serverCount=Number(process.env.GO_LOAD_SERVER_CONTEXTS||20);
 if(!Number.isInteger(serverCount)||serverCount<2||serverCount>100)throw Error('GO_LOAD_SERVER_CONTEXTS must be an integer from2 through100');
+const holdMs=Number(process.env.GO_LOAD_HOLD_MS||5000);
+if(!Number.isInteger(holdMs)||holdMs<5000||holdMs>900000)throw Error('GO_LOAD_HOLD_MS must be an integer from5000 through900000');
+const target=process.env.GO_LOAD_TARGET||'https://example.com/';
+const targetURL=new URL(target);
+if(!['http:','https:'].includes(targetURL.protocol)||targetURL.username||targetURL.password||targetURL.port)throw Error('GO_LOAD_TARGET must be an ordinary public HTTP(S) URL');
+if(process.env.GO_LOAD_ACTIVITY&&!['0','1'].includes(process.env.GO_LOAD_ACTIVITY))throw Error('GO_LOAD_ACTIVITY must be0 or1');
+const activeViewers=process.env.GO_LOAD_ACTIVITY==='1';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),children=[],reservations=[],sockets=new Set(),logs=[];
-const report={scenario:`100 allocated local clients;${serverCount} real server handoffs;2 Go workers on one host`,started:new Date().toISOString(),binary_sha256:createHash('sha256').update(await readFile(binary)).digest('hex')};
+const assetNames=['viewer.html','widget.html','rewrite.js','storage.js','frame-dom.js','media-control.js','pixel-geometry.js'];
+const assetHashes=Object.fromEntries(await Promise.all(assetNames.map(async name=>[name,createHash('sha256').update(await readFile(join(assets,name))).digest('hex')])));
+const report={scenario:`100 allocated local clients;${serverCount} real server handoffs;2 Go workers on one host`,started:new Date().toISOString(),binary_sha256:createHash('sha256').update(await readFile(binary)).digest('hex'),canonical_assets_sha256:assetHashes};
 let directory,gateway,diagnosticMetrics;
 const upstreamErrors=[];
-const wireStats={frames:0,bytes:0};
+const wireStats={frames:0,bytes:0,textFrames:0,textBytes:0},socketFrames=new Map();
 let handoffsCompleted=0;
 const cleanEnv=()=>{const env={...process.env};for(const k of Object.keys(env))if(/^(DOM_|CLIENT_FIRST_)/.test(k))delete env[k];return env;};
 async function port(){for(let n=14320;n<14360;n++){const s=net.createServer();try{await new Promise((ok,no)=>{s.once('error',no);s.listen(n,'127.0.0.1',ok)});reservations.push(s);return{port:n,release:()=>new Promise(r=>s.close(r))}}catch{s.close()}}throw Error('No load-test port available');}
@@ -38,7 +47,7 @@ function processTree(pid){const rows=execFileSync('ps',['-eo','pid,ppid,rss,comm
 const chromeCount=pid=>processTree(pid).filter(r=>r[3]==='chrome').length;
 async function cgroupMemory(){try{const path=(await readFile('/proc/self/cgroup','utf8')).split('\n').find(l=>l.startsWith('0::')).slice(3);const dir=join('/sys/fs/cgroup',path);return{current:Number((await readFile(join(dir,'memory.current'),'utf8')).trim()),peak:Number((await readFile(join(dir,'memory.peak'),'utf8')).trim())}}catch{return null}}
 async function cgroupTasks(){try{const path=(await readFile('/proc/self/cgroup','utf8')).split('\n').find(l=>l.startsWith('0::')).slice(3);const dir=join('/sys/fs/cgroup',path);const events=(await readFile(join(dir,'pids.events'),'utf8')).trim().split('\n').map(l=>l.split(/\s+/));return{current:Number((await readFile(join(dir,'pids.current'),'utf8')).trim()),limit:(await readFile(join(dir,'pids.max'),'utf8')).trim(),rejected:Number(events.find(e=>e[0]==='max')?.[1]||0)}}catch{return null}}
-async function binaryFrame(url){const u=new URL(url),ws=new WebSocket(u.origin.replace('http:','ws:')+'/view-api/ws',['dombrowser-v1','view.'+token(url)],{origin:u.origin});let ready=false,first=false;sockets.add(ws);try{const id=await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error('viewer binary frame timeout')),30000);const finish=(error,value)=>{clearTimeout(timer);error?no(error):ok(value)};ws.once('error',e=>finish(e));ws.once('unexpected-response',(_,r)=>{r.resume();finish(Error('viewer HTTP '+r.statusCode))});ws.on('message',(data,binary)=>{if(!binary)return;wireStats.frames++;wireStats.bytes+=data.length;if(first)return;try{const frame=JSON.parse(data.subarray(4,4+data.readUInt32BE(0)));if(frame.value?.session_id){first=true;finish(null,frame.value.session_id)}}catch(e){finish(e)}})});ready=true;return id}finally{if(!ready){ws.terminate();sockets.delete(ws)}}}
+async function binaryFrame(url){const u=new URL(url),ws=new WebSocket(u.origin.replace('http:','ws:')+'/view-api/ws',['dombrowser-v1','view.'+token(url)],{origin:u.origin});let ready=false,first=false;sockets.add(ws);socketFrames.set(ws,0);try{const id=await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error('viewer binary frame timeout')),30000);const finish=(error,value)=>{clearTimeout(timer);error?no(error):ok(value)};ws.once('error',e=>finish(e));ws.once('unexpected-response',(_,r)=>{r.resume();finish(Error('viewer HTTP '+r.statusCode))});ws.on('message',(data,binary)=>{socketFrames.set(ws,(socketFrames.get(ws)||0)+1);if(!binary){wireStats.textFrames++;wireStats.textBytes+=data.length;return}wireStats.frames++;wireStats.bytes+=data.length;if(first)return;try{const frame=JSON.parse(data.subarray(4,4+data.readUInt32BE(0)));if(frame.value?.session_id){first=true;finish(null,frame.value.session_id)}}catch(e){finish(e)}})});ready=true;return id}finally{if(!ready){ws.terminate();sockets.delete(ws)}}}
 try{
  directory=await mkdtemp(join(tmpdir(),'dombrowser-go-load-'));
  const poolSecret=randomBytes(32).toString('hex'),mcpSecret=randomBytes(32).toString('hex'),engineSecret=randomBytes(32).toString('hex');
@@ -72,7 +81,7 @@ try{
  const metrics=()=>Promise.all(workers.map(w=>json(w.url+'/internal/metrics','Bearer '+mcpSecret,undefined,undefined,5000)));
  diagnosticMetrics=async()=>{const cgroupBytes=await cgroupMemory(),tasks=await cgroupTasks();return{cgroupBytes,tasks,workers:await Promise.all(workers.map(async w=>{const state={chromeProcesses:chromeCount(w.process.pid),exitCode:w.process.exitCode};try{const s=await json(w.url+'/internal/metrics','Bearer '+mcpSecret,undefined,undefined,5000);Object.assign(state,{capacity:s.capacity,publicProxy:s.publicProxy,chromiumRunning:s.chromiumRunning,goHeapBytes:s.goHeapBytes})}catch(e){state.error=String(e.message)}return state}))}};
  report.phase='local';
- const clients=[];const target='https://example.com/';
+ const clients=[];
  for(let i=0;i<100;i++){const local=await mint(control,target),instance=randomUUID();await json(clientURL+'/hello','Client '+token(local),{},instance);clients.push({local,instance})}
  let stats=await metrics();assert.ok(stats.every(s=>!s.chromiumRunning&&s.sessions.length===0));
  assert.equal(chromeCount(frontend.pid),0);
@@ -84,13 +93,44 @@ try{
  await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const opened=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storage:[],mode:'pixels'},c.instance);latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
  report.phase='viewers';
  let frames=0;await parallel(clients.slice(0,serverCount),4,async c=>{c.session=await binaryFrame(c.viewer);frames++});
- await delay(5000);
+ const holdStart=Date.now(),samples=[];
+ let activityRounds=0;
+ while(Date.now()-holdStart<holdMs){
+  await delay(Math.min(10000,holdMs-(Date.now()-holdStart)));
+  if(activeViewers){
+   const before=new Map(socketFrames);
+   activityRounds++;
+   await parallel(clients.slice(0,serverCount),4,async c=>{
+    const action=async args=>{
+     const value=await json(mirrorURL+'/view-api/rpc','View '+token(c.viewer),{name:'browser_action',arguments:{session_id:c.session,...args}});
+     assert.ok(!value.isError,'viewer action rejected: '+JSON.stringify(value));
+    };
+    await action({action:'display',value:activityRounds%2?'dom':'pixels'});
+    await action({action:'resize',width:activityRounds%2?1080:1100,height:activityRounds%2?720:740});
+    await action({action:'wheel',x:500,y:400,dx:0,dy:activityRounds%2?360:-360});
+   });
+   await until(()=>[...sockets].every(ws=>(socketFrames.get(ws)||0)>(before.get(ws)||0)),'viewer activity did not produce fresh application frames on every stream',15000);
+  }
+  const current=await metrics(),memory=await cgroupMemory(),tasks=await cgroupTasks();
+  const openSockets=[...sockets].filter(ws=>ws.readyState===WebSocket.OPEN).length;
+  assert.equal(openSockets,serverCount,'a viewer disconnected during hold');
+  assert.equal(current.reduce((n,s)=>n+s.capacity.sessions,0),serverCount,'a browser context disappeared during hold');
+  assert.ok(current.every(s=>s.chromiumRunning&&s.publicProxy.rejected===0),'worker stopped or proxy rejected during hold');
+  assert.equal(chromeCount(frontend.pid),0,'Node frontend started Chromium during hold');
+  if(tasks)assert.equal(tasks.rejected,0,'cgroup task ceiling rejected work');
+  samples.push({elapsedMs:Date.now()-holdStart,openViewers:openSockets,perWorker:current.map(s=>s.capacity.sessions),
+   workerGoHeapBytes:current.map(s=>s.goHeapBytes),historyLogicalBytes:current.reduce((n,s)=>n+s.historyLogicalBytes,0),
+   historyStoredBytes:current.reduce((n,s)=>n+s.historyStoredBytes,0),busySessionMetricsSkipped:current.reduce((n,s)=>n+s.busySessionsSkipped,0),
+   publicProxy:current.map(s=>s.publicProxy),cgroupBytes:memory,tasks,binaryFrames:wireStats.frames,binaryBytes:wireStats.bytes,textFrames:wireStats.textFrames,textBytes:wireStats.textBytes});
+  if(holdMs>5000)console.log('hold sample',JSON.stringify(samples.at(-1)));
+ }
+ report.hold={requestedMs:holdMs,actualMs:Date.now()-holdStart,target,activity:activeViewers?'DOM/pixel mode, resize and scroll':'none',activityRounds,samples};
  const simultaneousViewers=[...sockets].filter(ws=>ws.readyState===WebSocket.OPEN).length;assert.equal(simultaneousViewers,serverCount);
  stats=await metrics();const count=stats.reduce((n,s)=>n+s.capacity.sessions,0);assert.equal(count,serverCount);assert.ok(stats.every(s=>s.capacity.sessions>0));assert.equal(frames,serverCount);
  assert.ok(stats.every(s=>s.publicProxy&&s.publicProxy.rejected===0),'public proxy rejected a request under the configured load');
  assert.equal(chromeCount(frontend.pid),0);
  latency.sort((a,b)=>a-b);
- report.mixed={localClients:100-serverCount,serverContexts:count,perWorker:stats.map(s=>s.capacity.sessions),viewersWithBinaryFrame:frames,binaryFramesReceived:wireStats.frames,binaryBytesReceived:wireStats.bytes,simultaneousViewers,concurrentHandoffs:4,liveViewerHoldMs:5000,workerChromiumProcesses:workers.map(w=>chromeCount(w.process.pid)),publicProxy:stats.map(s=>s.publicProxy),cgroupBytes:await cgroupMemory(),tasks:await cgroupTasks(),handoffLatencyMs:{p50:Math.round(latency[Math.floor(latency.length*.5)]),p95:Math.round(latency[Math.floor(latency.length*.95)])},historyLogicalBytes:stats.reduce((n,s)=>n+s.historyLogicalBytes,0),historyStoredBytes:stats.reduce((n,s)=>n+s.historyStoredBytes,0),busySessionMetricsSkipped:stats.reduce((n,s)=>n+s.busySessionsSkipped,0)};
+ report.mixed={localClients:100-serverCount,serverContexts:count,perWorker:stats.map(s=>s.capacity.sessions),viewersWithBinaryFrame:frames,binaryFramesReceived:wireStats.frames,binaryBytesReceived:wireStats.bytes,textFramesReceived:wireStats.textFrames,textBytesReceived:wireStats.textBytes,simultaneousViewers,concurrentHandoffs:4,liveViewerHoldMs:report.hold.actualMs,workerChromiumProcesses:workers.map(w=>chromeCount(w.process.pid)),publicProxy:stats.map(s=>s.publicProxy),cgroupBytes:await cgroupMemory(),tasks:await cgroupTasks(),handoffLatencyMs:{p50:Math.round(latency[Math.floor(latency.length*.5)]),p95:Math.round(latency[Math.floor(latency.length*.95)])},historyLogicalBytes:stats.reduce((n,s)=>n+s.historyLogicalBytes,0),historyStoredBytes:stats.reduce((n,s)=>n+s.historyStoredBytes,0),busySessionMetricsSkipped:stats.reduce((n,s)=>n+s.busySessionsSkipped,0)};
  console.log(`PASS${100-serverCount} local +${serverCount} server contexts across2 workers;${simultaneousViewers} simultaneous binary viewer streams; Node owns0 Chromium`);
  for(const ws of sockets)ws.terminate();sockets.clear();
  report.phase='return';

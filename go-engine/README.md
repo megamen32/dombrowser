@@ -21,7 +21,7 @@ node go-engine/build-assets.mjs /tmp/dombrowser-go-assets
 
 Open the root URL for a public preview session, or `/?demo=1` for the registered fixture. The explicit `--preview` flag enables the loopback-only launcher and test `/api/*` routes; they are disabled on normal workers and cannot be enabled on a pool worker. Without `--public-web`, only registered fixtures are available.
 
-The launcher redirects to the original `/view`. Its `/view-api/hello`, RPC, binary WebSocket and SSE fallback retain the existing contracts, rrweb node IDs, native actions and edit acknowledgements. Server and generated assets must be upgraded together. Assets now include the storage codec and optional frame/media helpers.
+The public launcher creates a guarded `about:blank` session, without requiring public DNS or an HTTP response, then redirects to the original `/view`. Its `/view-api/hello`, RPC, binary WebSocket and SSE fallback retain the existing contracts, rrweb node IDs, native actions and edit acknowledgements. Server and generated assets must be upgraded together. Assets now include the storage codec and optional frame/media helpers.
 
 ## DOM, resources and state
 
@@ -58,9 +58,10 @@ Optional pool identity uses `DOM_MIRROR_ROUTE_ID` and `DOM_POOL_SECRET_FILE`. Go
 From the repository root, with locked dependencies and generated assets available:
 
 ```sh
+REPO_ROOT="$(pwd)"
 (cd go-engine && \
   CHROME_BIN=/usr/bin/google-chrome \
-  RRWEB_BUNDLE=../engine/node_modules/rrweb/dist/rrweb.umd.min.cjs \
+  RRWEB_BUNDLE="$REPO_ROOT/engine/node_modules/rrweb/dist/rrweb.umd.min.cjs" \
   REWRITE_BUNDLE=/tmp/dombrowser-go-assets/rewrite.js \
   FRAME_DOM_BUNDLE=/tmp/dombrowser-go-assets/frame-dom.js \
   STORAGE_CODEC_BUNDLE=/tmp/dombrowser-go-assets/storage.js \
@@ -75,6 +76,10 @@ STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
 STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
   PUBLIC_WEB_TEST=1 node --test go-engine/test-pool.mjs
 ```
+
+Public-network acceptance can select a reachable ordinary HTTP(S) page with `PUBLIC_WEB_TEST_URL`. The client-first runner derives its test cookie domain from that URL; `PUBLIC_WEB_TEST_TEXT` selects the expected page text for the Go public proxy test. For the original iframe MCP App consumer, use `WIDGET_PUBLIC_URL`. These are explicit test inputs, not relaxed browser network policy. For example, IANA's reserved-domain page works with `PUBLIC_WEB_TEST_TEXT='IANA-managed Reserved Domains'`.
+
+The original `engine/test-widget.mjs` also runs against the Go worker with `DOM_MIRROR_MCP_URL` and an isolated `DOM_MIRROR_SECRET_FILE`. It renders the served App resource inside a browser host iframe and exercises input, canvas, scrolling, AX references and site-scoped MCP. This is separate from acceptance in a particular third-party ChatGPT or Claude host.
 
 The canonical test needs an explicitly enabled isolated preview. `PUBLIC_WEB_TEST=1` opts into real public-page acceptance; it is not routine monitoring. The client-first and pool runners create their own workers and synthetic credentials and clean up their own child processes. They do not reuse a user's browser or production tokens. The original `adapters/scramjet/viewer-live.test.mjs` is also reused against the Go adapter for UI parity.
 
@@ -93,7 +98,7 @@ STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
   node go-engine/test-load.mjs
 ```
 
-The public target is the static `https://example.com/` page. These scenarios measure 100 allocated client links, real server contexts, simultaneous viewer sockets, handoff latency, process counts and cgroup memory. They do not launch 100 rendered Scramjet client tabs, exercise continuous video or establish long-duration production capacity. First handoffs run with concurrency four. Unchanged JPEG frames may be deduplicated. A failed run preserves bounded diagnostic data without including successful capability responses or credential values.
+The default public target is the static `https://example.com/` page; `GO_LOAD_TARGET` can select another ordinary HTTP(S) page. `GO_LOAD_HOLD_MS` accepts a bounded five-second to fifteen-minute hold. With `GO_LOAD_ACTIVITY=1`, the harness alternates DOM/pixel modes, resizes and scrolls, requires fresh application frames on every connection and samples memory, contexts, viewer count and rejection counters throughout the hold. It distinguishes text DOM frames from binary JPEG frames. These scenarios measure 100 allocated client links, real server contexts, simultaneous viewer sockets, handoff latency, process counts and cgroup memory. They do not launch 100 rendered Scramjet client tabs, exercise continuous video or establish long-duration production capacity. First handoffs run with concurrency four. Unchanged JPEG frames may be deduplicated. A failed run preserves bounded diagnostic data without including successful capability responses or credential values.
 
 ## Verification and release gates
 
@@ -132,3 +137,14 @@ Two bounded load scenarios also passed on the same final Go binary, with the ori
 | Contexts / Chromium descendants after return | 0 / 0 | 0 / 0 |
 
 Exact results, binary hash, cgroup/task ceilings and workload limits are recorded in [the benchmark record](bench/README.md#bounded-public-handoff-and-viewer-load). History-byte totals are partial because the metrics samples skipped 2 and 60 busy session rows. These short static-page runs do not establish three-host performance, 100 rendered client browser tabs, continuous-video capacity or soak stability. Container sandbox compatibility, an actual three-host/K3s rollout and external MCP App rendering remain distinct operational gates. Building or running the preview does not switch a production service.
+
+
+## Operational readiness fixes, 2026-12-09
+
+The follow-up release removes the default public-start network dependency and adds real-browser regressions for MCP recovery after the last script-owned window closes. Timed-out context disposal retains its retry handle and capacity accounting; a lost successful disposal response is reconciled against Chromium's actual context list.
+
+Original MCP response fields `service` and `nodes` are retained alongside the Go `ax` field. The original widget consumer verifies those fields through real rendering and input. Native media captures a local seek before the queued browser event, so an older rrweb pause cannot overwrite it; unchanged positions are deduplicated during slow decoding.
+
+Final combined Go acceptance passed 124 tests with zero failures and zero skips, using the final viewer assets. Static analysis passed; adapter/pool unit gates passed 12 tests and media unit gates passed 10 tests. The original iframe MCP App consumer and the real client-first return/restart cycle both passed.
+
+See [the container sandbox profile and its runtime evidence](../docs/chromium-container-sandbox.md). It fixes the demonstrated seccomp restriction while retaining Chromium's namespace and renderer sandboxes. A container smoke, a Kubernetes smoke and a production rollout are recorded separately.

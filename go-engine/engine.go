@@ -465,6 +465,25 @@ func (s *Session) closeLocked() error {
 	defer cancel()
 	browser := chromedp.FromContext(s.root).Browser
 	_, err := cdp.Call(ctx, browser, target.DisposeBrowserContext, target.DisposeBrowserContextParams{BrowserContextID: s.id})
+	if err != nil && ctx.Err() == nil {
+		// The first disposal may have succeeded before its response was lost.
+		// Confirm absence on the same live browser instead of interpreting
+		// arbitrary CDP errors as success. An expired deadline stays a failure
+		// until the caller can retry with a responsive browser.
+		contexts, checkErr := cdp.Call(ctx, browser, target.GetBrowserContexts, cdp.Empty{})
+		if checkErr == nil {
+			present := false
+			for _, id := range contexts.BrowserContextIDs {
+				if id == s.id {
+					present = true
+					break
+				}
+			}
+			if !present {
+				err = nil
+			}
+		}
+	}
 	if err == nil || s.root.Err() != nil {
 		delete(s.engine.sessions, s)
 		s.engine.scheduleIdleLocked()

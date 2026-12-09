@@ -122,8 +122,8 @@ func (r *siteRegistry) load() (map[string]siteDefinition, error) {
 	return registry, nil
 }
 func (r *siteRegistry) resolve(name, raw string) (sitePlan, error) {
-	if name == "public" && raw == "" {
-		raw = "https://example.com/"
+	if (name == "public" && raw == "") || ((name == "" || name == "public") && raw == "about:blank") {
+		return sitePlan{Name: "public", Start: "about:blank", URL: "about:blank", Public: true}, nil
 	}
 	if raw != "" && (name == "" || name == "public") {
 		if err := engine.ValidatePublicURL(raw); err != nil {

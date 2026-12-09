@@ -466,12 +466,13 @@ func runOriginalWidgetLive(t *testing.T, controls, retryAsset bool) {
 			}{
 				{"play", expression + ".play()", "!document.querySelector('#" + selector + "').paused"},
 				{"pause", expression + ".pause()", "document.querySelector('#" + selector + "').paused"},
-				{"seek", "window.__injectOldSeek={time:" + expression + ".currentTime};" + expression + ".currentTime=2.2;__mediaTrace.push({kind:'seek-scan',ready:" + expression + ".readyState,src:" + expression + ".currentSrc,time:" + expression + ".currentTime});window.__testMediaReport(" + expression + ")", "document.querySelector('#" + selector + "').currentTime>2"},
+				{"seek", "(()=>{const v=" + expression + ",p=window.__testReplayer,old=v.currentTime;window.__injectOldSeek={time:old};v.currentTime=2.2;__mediaTrace.push({kind:'seek-scan',ready:v.readyState,src:v.currentSrc,time:v.currentTime});window.__testMediaReport(v);p.getCastFn({type:3,timestamp:Date.now(),data:{source:7,id:p.getMirror().getId(v),type:1,currentTime:old,playbackRate:v.playbackRate,volume:v.volume,muted:v.muted}})();window.__preNativeSeekCasts=(window.__preNativeSeekCasts||0)+1})()", "document.querySelector('#" + selector + "').currentTime>2"},
 				{"rate", expression + ".playbackRate=1.5", "document.querySelector('#" + selector + "').playbackRate===1.5"},
 				{"volume", expression + ".volume=.4;" + expression + ".muted=true", "document.querySelector('#" + selector + "').volume===.4&&document.querySelector('#" + selector + "').muted"},
 			}
-			// Force the normal readiness scan to interleave with real seek decoding.
-			// This reproduces a poll/animation-frame scan while readyState is HAVE_METADATA.
+			// Force a readiness scan while seek decoding is HAVE_METADATA, then
+			// cast an old pause before the queued native seeking event runs.
+			// This is the real rrweb cast path with a deterministic event order.
 			for _, op := range operations {
 				previousRemote, _ := chromedp.Run(ctx, chromedp.Evaluate[float64]("window.__lastMediaCast||0"))
 				_, err := chromedp.Run(ctx, chromedp.Evaluate[any](op.script))
@@ -488,8 +489,8 @@ func runOriginalWidgetLive(t *testing.T, controls, retryAsset bool) {
 				t.Log(selector, "native", op.name, "passed")
 			}
 		}
-		if !eval("window.__forcedSeekCasts===2&&__mediaActions.filter(a=>a.operation==='seek').length===2") {
-			t.Fatal("each local seek must survive one forced stale cast without feedback RPCs")
+		if !eval("window.__preNativeSeekCasts===2&&window.__forcedSeekCasts===2&&__mediaActions.filter(a=>a.operation==='seek').length===2") {
+			t.Fatal("each local seek must survive both forced stale casts without feedback RPCs")
 		}
 		if !eval("__mediaActions.some(a=>a.operation==='play')&&__mediaActions.some(a=>a.operation==='pause')&&__mediaActions.some(a=>a.operation==='seek')&&__mediaActions.some(a=>a.operation==='rate')&&__mediaActions.some(a=>a.operation==='volume')") {
 			t.Fatal("original widget did not send all native controls")

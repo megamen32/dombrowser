@@ -126,7 +126,7 @@ func (s *session) add() (string, error) {
 		return s.addURL(s.startURL)
 	}
 	if s.browser.Public() {
-		return s.addURL("https://example.com/")
+		return s.addURL("about:blank")
 	}
 	return s.addURL(engine.FixtureURL)
 }
@@ -253,12 +253,14 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.URL == "" {
 		if a.Public {
-			a.URL = "https://example.com/"
+			a.URL = "about:blank"
 		} else {
 			a.URL = engine.FixtureURL
 		}
 	}
-	id, st, err := s.createSession(false, a.URL)
+	// The blank initial page must retain its public network policy without
+	// requiring DNS or an external HTTP request to create the session.
+	id, st, err := s.createWithState(false, a.URL, nil, nil, a.Public || !fixtureURL(a.URL))
 	if err != nil {
 		problem(w, 503, err)
 		return
@@ -351,6 +353,45 @@ func (s *stage) expire(id string, st *session) {
 	}
 	s.mu.Unlock()
 }
+func (s *stage) reapSessions() {
+	s.mu.Lock()
+	copyMap := make(map[string]*session, len(s.sessions))
+	for k, v := range s.sessions {
+		copyMap[k] = v
+	}
+	s.mu.Unlock()
+	for id, st := range copyMap {
+		if st.mu.TryLock() {
+			if !st.browser.Alive() {
+				// Closing marks the engine handle unusable before CDP confirms
+				// disposal. Keep this retry handle and its admission slot until
+				// disposal succeeds or the browser launch has actually ended.
+				if err := st.browser.Close(); err != nil {
+					log.Printf("context disposal retry: %v", err)
+					st.mu.Unlock()
+					continue
+				}
+				st.closed = true
+				s.mu.Lock()
+				if s.sessions[id] == st {
+					delete(s.sessions, id)
+				}
+				s.mu.Unlock()
+				st.mu.Unlock()
+				continue
+			}
+			st.clearExpiredReturn()
+			idle := s.idleTimeout
+			if idle == 0 {
+				idle = 30 * time.Minute
+			}
+			if (!st.handoff && st.viewers == 0 && st.returning == nil && time.Since(st.last) > idle) || (st.profile == "" && !st.expires.IsZero() && time.Now().After(st.expires)) {
+				s.expire(id, st)
+			}
+			st.mu.Unlock()
+		}
+	}
+}
 func (s *stage) reap(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -359,35 +400,7 @@ func (s *stage) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.mu.Lock()
-			copyMap := make(map[string]*session, len(s.sessions))
-			for k, v := range s.sessions {
-				copyMap[k] = v
-			}
-			s.mu.Unlock()
-			for id, st := range copyMap {
-				if st.mu.TryLock() {
-					if !st.browser.Alive() {
-						st.closed = true
-						s.mu.Lock()
-						if s.sessions[id] == st {
-							delete(s.sessions, id)
-						}
-						s.mu.Unlock()
-						st.mu.Unlock()
-						continue
-					}
-					st.clearExpiredReturn()
-					idle := s.idleTimeout
-					if idle == 0 {
-						idle = 30 * time.Minute
-					}
-					if (!st.handoff && st.viewers == 0 && st.returning == nil && time.Since(st.last) > idle) || (st.profile == "" && !st.expires.IsZero() && time.Now().After(st.expires)) {
-						s.expire(id, st)
-					}
-					st.mu.Unlock()
-				}
-			}
+			s.reapSessions()
 		}
 	}
 }

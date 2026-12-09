@@ -48,3 +48,18 @@ func TestSiteRegistryRejectsInvalidConfiguration(t *testing.T) {
 		}
 	}
 }
+
+// Starting public browsing must not require a remote page or change its policy.
+func TestPublicSiteStartsBlank(t *testing.T) {
+	registry := newSiteRegistry("")
+	for _, input := range [][2]string{{"public", ""}, {"public", "about:blank"}, {"", "about:blank"}} {
+		plan, err := registry.resolve(input[0], input[1])
+		if err != nil || plan.Name != "public" || plan.URL != "about:blank" || plan.Start != "about:blank" || !plan.Public || plan.Restricted {
+			t.Fatalf("public blank plan for %v: %+v %v", input, plan, err)
+		}
+	}
+	named, err := registry.resolve("example", "about:blank")
+	if err != nil || named.Name != "example" || !named.Restricted || named.allows("https://other.example.net/") {
+		t.Fatal("blank URL widened a named site's policy", named, err)
+	}
+}

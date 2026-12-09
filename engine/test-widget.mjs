@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 
 const endpoint=process.env.DOM_MIRROR_MCP_URL||'http://127.0.0.1:37863/mcp';
+const publicURL=new URL(process.env.WIDGET_PUBLIC_URL||'https://example.com/');
+if(!['http:','https:'].includes(publicURL.protocol)||publicURL.username||publicURL.password)throw Error('WIDGET_PUBLIC_URL must be an ordinary HTTP(S) URL');
+
 const secretFile=process.env.DOM_MIRROR_SECRET_FILE||(process.env.CREDENTIALS_DIRECTORY&&join(process.env.CREDENTIALS_DIRECTORY,'mcp.token'));
 if(!secretFile)throw Error('Set DOM_MIRROR_SECRET_FILE for the isolated test server');
 const auth=readFileSync(secretFile,'utf8').trim();
@@ -141,9 +144,9 @@ try{
   const input=ax.nodes.find(n=>n.role==='textbox'&&n.name==='Поиск').ref;
   assert.ok(!(await call('browser_action',{session_id:sid,action:'fill',target:input,value:'model input'})).isError);
   await page.waitForFunction(()=>document.querySelector('iframe').contentDocument.querySelector('#surface iframe').contentDocument.querySelector('input[type="text"]')?.value==='model input',null,{timeout:8000});
-  const real=await call('browser_open',{service:'example'},second);
+  const real=await call('browser_open',{service:'example',url:publicURL.href},second);
   assert.ok(!real.isError,JSON.stringify(real.content));opened.push([second,real.structuredContent.session_id]);
-  assert.ok(real.structuredContent.nodes.some(n=>n.role==='link'&&n.name==='Learn more'));
+  assert.ok(real.structuredContent.nodes.some(n=>n.role==='link'&&n.name),'Public page must expose actual links');
   const bySite=(site,name,args)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':owner}},true,new URL('/sites/'+site+'/mcp',endpoint));
   const catalog=JSON.parse((await request('resources/read',{uri:'dom-mirror://sites'})).contents[0].text);
   for(const alias of ['demo','example'])assert.ok(catalog.sites.some(s=>s.alias===alias));
@@ -154,7 +157,7 @@ try{
   assert.ok((await bySite('example','browser_snapshot',{session_id:sid})).isError);
   assert.ok((await bySite('example','browser_action',{session_id:sid,action:'close'})).isError);
   assert.ok(!(await bySite('demo','browser_snapshot',{session_id:sid})).isError);
-  console.log('PASS: authenticated MCP Apps resource, two-way interactive HTML and AX, server-owned identity, real example.com, site-scoped MCPs');
+  console.log('PASS: authenticated MCP Apps resource, two-way interactive HTML and AX, server-owned identity, real public page '+publicURL.href+', site-scoped MCPs');
 }finally{
   if(browser)await browser.close();
   for(const [subject,sid] of opened)await call('browser_action',{session_id:sid,action:'close'},subject).catch(()=>{});
