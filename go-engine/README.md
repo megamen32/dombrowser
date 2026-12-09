@@ -77,7 +77,7 @@ STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
   PUBLIC_WEB_TEST=1 node --test go-engine/test-pool.mjs
 ```
 
-Public-network acceptance can select a reachable ordinary HTTP(S) page with `PUBLIC_WEB_TEST_URL`. The client-first runner derives its test cookie domain from that URL; `PUBLIC_WEB_TEST_TEXT` selects the expected page text for the Go public proxy test. For the original iframe MCP App consumer, use `WIDGET_PUBLIC_URL`. These are explicit test inputs, not relaxed browser network policy. For example, IANA's reserved-domain page works with `PUBLIC_WEB_TEST_TEXT='IANA-managed Reserved Domains'`.
+Public-network acceptance can select a reachable ordinary HTTP(S) page with `PUBLIC_WEB_TEST_URL`. The client-first runner derives its test cookie domain from that URL; `PUBLIC_WEB_TEST_TEXT` selects the expected page text for the Go public proxy test. For the original iframe MCP App consumer, use `WIDGET_PUBLIC_URL`; `WIDGET_PUBLIC_TEXT` optionally checks expected accessible text on that page. Text-only pages are supported and links are not required. Without a URL override the default example page is checked for its known title. These are explicit test inputs, not relaxed browser network policy. For example, IANA's reserved-domain page works with `PUBLIC_WEB_TEST_TEXT='IANA-managed Reserved Domains'`.
 
 The original `engine/test-widget.mjs` also runs against the Go worker with `DOM_MIRROR_MCP_URL` and an isolated `DOM_MIRROR_SECRET_FILE`. It renders the served App resource inside a browser host iframe and exercises input, canvas, scrolling, AX references and site-scoped MCP. This is separate from acceptance in a particular third-party ChatGPT or Claude host.
 

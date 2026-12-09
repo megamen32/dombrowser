@@ -232,6 +232,26 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 	if old != nil && a.URL == "" {
 		old.mu.Lock()
 		if !old.closed {
+			// Failed disposal keeps the stage record charged for the reaper,
+			// but its engine handle can no longer serve a viewer or new tabs.
+			if !old.browser.Alive() {
+				old.mu.Unlock()
+				problem(w, http.StatusServiceUnavailable, errors.New("browser session is closing; retry shortly"))
+				return
+			}
+			old.syncTabs()
+			if old.tabs[old.active] == nil {
+				// A page may close its last script-owned window while the
+				// context remains usable. Recover its original policy and URL.
+				active, err := old.add()
+				if err != nil {
+					old.mu.Unlock()
+					problem(w, http.StatusServiceUnavailable, err)
+					return
+				}
+				old.active = active
+				old.view.wake()
+			}
 			old.last = time.Now()
 			writeJSON(w, s.openState(oldID, old))
 			old.mu.Unlock()

@@ -364,7 +364,10 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 					return "", nil, err
 				}
 				a.URL = previous.URL
-				if saved != nil && saved.Tabs[saved.Active] != "about:blank" {
+				if saved != nil {
+					// Go understands a blank public start. The saved active tab
+					// is authoritative; keep the HTTP compatibility hint only
+					// in lastProfile, never in the runtime navigation plan.
 					a.URL = saved.Tabs[saved.Active]
 				}
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,8 +37,8 @@ func TestReapRetriesTimedOutContextDisposal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	s := &stage{engine: e, sessions: map[string]*session{}, admission: engine.AdmissionConfig{SessionLimit: 1, OwnerLimit: 1}}
-	id, st, err := s.createSession(true, engine.FixtureURL)
+	s := &stage{engine: e, preview: true, viewPage: []byte("original viewer"), sessions: map[string]*session{}, admission: engine.AdmissionConfig{SessionLimit: 1, OwnerLimit: 1}}
+	id, st, err := s.createSession(false, engine.FixtureURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,14 @@ func TestReapRetriesTimedOutContextDisposal(t *testing.T) {
 	if _, err := e.Open(); err == nil {
 		t.Fatal("unconfirmed disposal released engine admission early")
 	}
+	res := previewReuseRequest(t, s, id, true)
+	if res.Code != http.StatusServiceUnavailable || strings.Contains(res.Body.String(), "viewer_url") || len(res.Result().Cookies()) != 0 {
+		t.Errorf("pending disposal returned a reusable preview: HTTP %d", res.Code)
+	}
+	capacity := s.capacity()
+	if s.sessions[id] != st || st.closed || capacity.Sessions != 1 || capacity.AvailableSlots != 0 {
+		t.Fatal("preview request released unconfirmed disposal accounting or its retry handle")
+	}
 	if err := process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +91,15 @@ func TestReapRetriesTimedOutContextDisposal(t *testing.T) {
 	if retained || !st.closed {
 		t.Fatal("reaper did not confirm and finish the interrupted close")
 	}
-	replacementID, replacement, err := s.createSession(true, engine.FixtureURL)
-	if err != nil {
-		t.Fatal("reaper dropped the retry handle but left engine capacity occupied", err)
+	res = previewReuseRequest(t, s, id, false)
+	cookies := res.Result().Cookies()
+	if res.Code != http.StatusOK || len(cookies) != 1 || cookies[0].Name != cookie || cookies[0].Value == id {
+		t.Fatalf("preview did not recover after confirmed disposal: HTTP %d", res.Code)
+	}
+	replacementID := cookies[0].Value
+	replacement := s.sessions[replacementID]
+	if replacement == nil || !replacement.browser.Alive() {
+		t.Fatal("reaper dropped the retry handle but left engine capacity occupied")
 	}
 	replacement.mu.Lock()
 	s.expire(replacementID, replacement)
