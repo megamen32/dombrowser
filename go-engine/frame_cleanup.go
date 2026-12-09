@@ -15,7 +15,7 @@ type frameCleanup struct {
 }
 
 func (s *frameState) identity() string {
-	return fmt.Sprintf("%d:%s:%s", s.epoch, s.doc.unique, s.token)
+	return fmt.Sprintf("%d:%s:%s:%d", s.epoch, s.doc.unique, s.token, s.generation)
 }
 func (h *frameRegistry) discardFrameStateLocked(s *frameState) {
 	if h.mirror.cleanup == nil {

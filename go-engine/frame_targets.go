@@ -608,7 +608,8 @@ func (t *Tab) seedFrameTree(ref *frameTarget, tree *page.FrameTree, parent cdp.F
 		} else if parent != "" {
 			d.parent = parent
 		}
-		delete(h.removing, tree.Frame.ID)
+		// This unversioned snapshot may predate a Remove event. Only live
+		// Attached/Navigated events can supersede a deferred removal.
 		refresh = h.selectFrameContextsLocked()
 	}
 	epoch := h.mirror.epoch

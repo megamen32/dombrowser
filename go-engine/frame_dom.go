@@ -40,7 +40,9 @@ func newFrameRunner(root context.Context, source []byte) (*resourceRewriter, err
 }
 
 type frameMirror struct {
-	epoch        uint64
+	epoch uint64
+	// nextState is never reset with snapshots: delayed cleanup must not match a rebuilt state.
+	nextState    uint64
 	rootToken    string
 	states       map[cdp.FrameID]*frameState
 	reverse      map[int64]frameNode
@@ -56,6 +58,7 @@ type frameState struct {
 	doc          frameDocument
 	token        string
 	epoch        uint64
+	generation   uint64
 	parentToken  string
 	parentNodeID int64
 	rootID       int64
@@ -450,7 +453,8 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 		state = h.mirror.states[p.doc.id]
 		if state == nil || state.token != p.token || state.epoch != p.epoch || state.parentNodeID != parentID {
 			h.removeMirrorLocked(p.doc.id)
-			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s", t.resourceToken, p.epoch, p.token)}
+			h.mirror.nextState++
+			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, generation: h.mirror.nextState, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s:%d", t.resourceToken, p.epoch, p.token, h.mirror.nextState)}
 			h.mirror.states[p.doc.id] = state
 		}
 		h.mu.Unlock()
@@ -466,7 +470,7 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 			return
 		}
 	}
-	identity := fmt.Sprintf("%d:%s:%s", p.epoch, p.doc.unique, p.token)
+	identity := state.identity()
 	transformed, err := runner.invoke(caller, "remapFrameEventJSON", raw, t.frameTabKey(), string(p.doc.id), identity, p.epoch, state.parentNodeID)
 	if err != nil {
 		return

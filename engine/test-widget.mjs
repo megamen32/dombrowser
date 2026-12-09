@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {waitForAXText} from './test-widget-ax.mjs';
 import {chromium} from 'playwright-core';
 
 const endpoint=process.env.DOM_MIRROR_MCP_URL||'http://127.0.0.1:37863/mcp';
@@ -15,12 +16,12 @@ if(!secretFile)throw Error('Set DOM_MIRROR_SECRET_FILE for the isolated test ser
 const auth=readFileSync(secretFile,'utf8').trim();
 const owner=randomBytes(32).toString('hex'),second=randomBytes(32).toString('hex');
 let id=0;
-async function request(method,params,authorized=true,url=endpoint){
-  const res=await fetch(url,{method:'POST',headers:{Accept:'application/json, text/event-stream','Content-Type':'application/json',...(authorized?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})});
+async function request(method,params,authorized=true,url=endpoint,signal){
+  const res=await fetch(url,{method:'POST',signal,headers:{Accept:'application/json, text/event-stream','Content-Type':'application/json',...(authorized?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})});
   if(!res.ok)throw Error('MCP HTTP '+res.status);
   const body=await res.json();if(body.error)throw Error(body.error.message);return body.result;
 }
-const call=(name,args,subject=owner)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':subject}});
+const call=(name,args,subject=owner,signal)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':subject}},true,endpoint,signal);
 const resource='ui://dom-mirror/browser-v1.html';
 const opened=[];
 let browser;
@@ -153,7 +154,7 @@ try{
   assert.equal(publicPage.public,true);
   assert.ok(['http:','https:'].includes(new URL(publicPage.url).protocol),'Public page must finish at an HTTP(S) URL');
   assert.ok(Array.isArray(publicPage.nodes),'Public page must return the original AX nodes array');
-  assert.ok(publicPage.nodes.some(n=>typeof n.name==='string'&&n.name.includes(publicText)),'Public page must expose WIDGET_PUBLIC_TEXT');
+  await waitForAXText(publicPage,publicText,(args,signal)=>call('browser_snapshot',{session_id:publicPage.session_id,...args},second,signal));
   const bySite=(site,name,args)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':owner}},true,new URL('/sites/'+site+'/mcp',endpoint));
   const catalog=JSON.parse((await request('resources/read',{uri:'dom-mirror://sites'})).contents[0].text);
   for(const alias of ['demo','example'])assert.ok(catalog.sites.some(s=>s.alias===alias));
