@@ -18,13 +18,16 @@ func (s *frameState) identity() string {
 	return fmt.Sprintf("%d:%s:%s:%d", s.epoch, s.doc.unique, s.token, s.generation)
 }
 func (h *frameRegistry) discardFrameStateLocked(s *frameState) {
+	h.queueFrameCleanupLocked(frameCleanup{frame: s.doc.id, identity: s.identity(), key: s.resourceKey})
+}
+func (h *frameRegistry) queueFrameCleanupLocked(item frameCleanup) {
 	if h.mirror.cleanup == nil {
 		h.mirror.cleanup = map[string]frameCleanup{}
 	}
-	if len(h.mirror.cleanup) >= 32 {
-		h.mirror.cleanupAll = true
+	if _, queued := h.mirror.cleanup[item.key]; queued || len(h.mirror.cleanup) < 32 {
+		h.mirror.cleanup[item.key] = item
 	} else {
-		h.mirror.cleanup[s.resourceKey] = frameCleanup{frame: s.doc.id, identity: s.identity(), key: s.resourceKey}
+		h.mirror.cleanupAll = true
 	}
 	select {
 	case h.mirror.cleanupWake <- struct{}{}:
@@ -49,6 +52,7 @@ func (h *frameRegistry) cancelFrameQueueLocked(id cdp.FrameID) {
 }
 func (t *Tab) processFrameCleanup() {
 	h := t.frames
+	retryDelay := 100 * time.Millisecond
 	for {
 		select {
 		case <-t.ctx.Done():
@@ -56,6 +60,9 @@ func (t *Tab) processFrameCleanup() {
 		case <-h.mirror.cleanupWake:
 		}
 		for {
+			if t.ctx.Err() != nil {
+				return
+			}
 			h.mu.Lock()
 			all := h.mirror.cleanupAll
 			h.mirror.cleanupAll = false
@@ -67,11 +74,13 @@ func (t *Tab) processFrameCleanup() {
 			}
 			if all {
 				clear(h.mirror.cleanup)
-				clear(h.mirror.states)
-				clear(h.mirror.reverse)
-				h.mirror.epoch++
-				h.mirror.rootToken = ""
-				h.mirror.cleaning = true
+				if !h.mirror.cleaning {
+					clear(h.mirror.states)
+					clear(h.mirror.reverse)
+					h.mirror.epoch++
+					h.mirror.rootToken = ""
+					h.mirror.cleaning = true
+				}
 			}
 			epoch := h.mirror.epoch
 			h.mu.Unlock()
@@ -79,30 +88,56 @@ func (t *Tab) processFrameCleanup() {
 				break
 			}
 			runner := t.session.frameRunner
+			var releaseErr error
+			releaseCtx, releaseCancel := context.WithTimeout(t.ctx, time.Second)
 			if all {
 				if runner != nil {
-					_, _ = runner.invoke(t.ctx, "resetFrameTab", t.frameTabKey(), epoch)
+					_, releaseErr = runner.invoke(releaseCtx, "resetFrameTab", t.frameTabKey(), epoch)
 				}
-				if t.rewriter != nil {
-					_, _ = t.rewriter.invoke(t.ctx, "releaseRewritePrefix", t.resourceToken+":")
+				if releaseErr == nil && t.rewriter != nil {
+					_, releaseErr = t.rewriter.invoke(releaseCtx, "releaseRewritePrefix", t.resourceToken+":")
 				}
+			} else {
+				if runner != nil {
+					_, releaseErr = runner.invoke(releaseCtx, "releaseFrameDocument", t.frameTabKey(), string(item.frame), item.identity)
+				}
+				if releaseErr == nil && t.rewriter != nil {
+					releaseErr = t.rewriter.release(item.key)
+				}
+			}
+			releaseCancel()
+			if releaseErr != nil {
+				h.mu.Lock()
+				if all {
+					h.mirror.cleanupAll = true
+				} else {
+					// Keep any copy queued by work completing during this attempt.
+					// The map and its full-reset fallback stay bounded.
+					h.queueFrameCleanupLocked(item)
+				}
+				h.mu.Unlock()
+				timer := time.NewTimer(retryDelay)
+				select {
+				case <-t.ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				retryDelay = min(retryDelay*2, time.Second)
+				continue
+			}
+			retryDelay = 100 * time.Millisecond
+			if all {
 				h.mu.Lock()
 				h.mirror.cleaning = false
 				h.mu.Unlock()
 				t.mirror.drop()
-				// A rapid create/remove burst may fill the cleanup queue. Rebuild the
-				// bounded semantic view after dropping all abandoned per-document indexes.
+				// A rapid create/remove burst may fill the cleanup queue. Rebuild
+				// only after both trusted helpers confirm their reset.
 				_ = t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
 					_, err := evalPageJSON(ctx, c, "(()=>{if(globalThis.rrweb?.record?.takeFullSnapshot){rrweb.record.takeFullSnapshot();return true}return false})()")
 					return err
 				}))
-			} else {
-				if runner != nil {
-					_, _ = runner.invoke(t.ctx, "releaseFrameDocument", t.frameTabKey(), string(item.frame), item.identity)
-				}
-				if t.rewriter != nil {
-					t.rewriter.release(item.key)
-				}
 			}
 		}
 	}

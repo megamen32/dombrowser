@@ -462,6 +462,15 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 	if state == nil || state.token != p.token || state.epoch != p.epoch || !t.framePacketCurrent(p) {
 		return
 	}
+	// Admitted work can finish after this generation's first cleanup. Requeue
+	// its immutable keys on every stale exit, including helper errors.
+	defer func() {
+		h.mu.Lock()
+		if h.mirror.states[p.doc.id] != state {
+			h.discardFrameStateLocked(state)
+		}
+		h.mu.Unlock()
+	}()
 	raw := p.raw
 	if t.rewriter != nil && (head.Type == 2 || head.Type == 3) {
 		var err error
@@ -469,6 +478,12 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 		if err != nil {
 			return
 		}
+	}
+	h.mu.Lock()
+	current := h.mirror.states[p.doc.id] == state
+	h.mu.Unlock()
+	if !current {
+		return
 	}
 	identity := state.identity()
 	transformed, err := runner.invoke(caller, "remapFrameEventJSON", raw, t.frameTabKey(), string(p.doc.id), identity, p.epoch, state.parentNodeID)
