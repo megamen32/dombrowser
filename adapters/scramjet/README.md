@@ -60,8 +60,8 @@ alone. The original loopback fixture remains the deterministic handoff test.
 
 The canonical navigation bar has one settings button on the right. Settings > View mode offers Local (Scramjet), DOM, and Stream. A local handoff stops new upstream
 requests, drains existing writes, removes the local frame, and opens an
-ephemeral server context with the current URL, matching cookies, and
-active-origin localStorage. The server acknowledges on navigation commit;
+ephemeral server context with the current URL, the complete cookie jar, and
+version-two localStorage/IndexedDB state for all observed origin/partition scopes. The server acknowledges on navigation commit;
 the initial DOM snapshot is recorded as soon as the parser reaches
 interactive. Screen is the automatic fallback until a DOM frame exists.
 The selected server mode is highlighted only after a frame is presented.
@@ -70,17 +70,26 @@ client ownership; repeated successful handoff requests return the same
 viewer URL.
 
 The deployed viewer requires one tab for handoff in either direction.
-DOM and Screen share the same server executor. Choosing Scramjet in the mode menu
-returns either server mode to Scramjet: flush pending input, serialize the
-transfer behind server actions, wait for active write requests, export
-the active site's cookies and localStorage, and close the server context
-before issuing a rotated client capability. Scramjet restores this state
-before navigating. A successful transfer can be retrieved again without
-repeating the operation. Both HTTPS origins must have valid certificates.
+DOM and Screen share the same server executor. Choosing Scramjet prepares the
+complete storage snapshot and issues a rotated local capability while keeping
+the Go context alive. Scramjet restores a fresh storage namespace, verifies the
+restored databases and cookie jar, and acknowledges the exact prepared revision.
+Only then may Go recheck drift and close its context. A local restoration failure
+returns to the existing server session. Lost replies reuse the same prepared
+snapshot and receipt. There is no confirmation dialog or partial-data option.
+Both HTTPS origins must have valid certificates.
 
-The handoff reloads the page; arbitrary JavaScript heap state, IndexedDB,
-sessionStorage, unsaved page-only state, and partitioned cookies are not
-migrated. No site POST is replayed by the handoff mechanism.
+IndexedDB transfer includes schemas, indexes, structured-clone values and
+key-generator state. Cookies include HttpOnly, CHIPS partitions and distinct
+host-only/domain identities. Physical IndexedDB/localStorage names are isolated
+per capability, origin and native-equivalent partition. Every fetched response,
+including a pending GET, must finish its cookie persistence before the source
+snapshot is collected. See [the complete transfer contract](../../docs/transparent-storage-transfer.md).
+
+The handoff reloads the page. Arbitrary JavaScript heap, sessionStorage and
+unsaved page-only state are not serialized, and no site POST is replayed by the
+handoff mechanism. Unrepresentable storage aborts the transfer while preserving
+the source executor; it never triggers a data-discard confirmation.
 
 ## WebMCP (shared BezBrowser adapter)
 

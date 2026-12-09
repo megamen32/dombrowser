@@ -1,6 +1,7 @@
 // Opt-in real public handoff/return lifecycle test. Starts only owned children
 // with synthetic credentials; production services and browser profiles are untouched.
 import assert from 'node:assert/strict';
+import {createStorageReturnConsumer} from './storage-return-consumer.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
@@ -21,9 +22,9 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const target=process.env.PUBLIC_WEB_TEST_URL||'https://example.com/';
 const targetURL=new URL(target);
 if(!['http:','https:'].includes(targetURL.protocol)||targetURL.username||targetURL.password||targetURL.port)throw Error('PUBLIC_WEB_TEST_URL must be an ordinary public HTTP(S) URL');
-const cookieDomain=net.isIP(targetURL.hostname)?targetURL.hostname:'.'+targetURL.hostname;
+const cookieDomain=targetURL.hostname;
 const logs=[],children=[],ports=[];
-let dir,watch;
+let dir,watch,consumer;
 function spawnOwned(command,args,env,cwd){
  const child=spawn(command,args,{cwd,env,stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',d=>logs.push(String(d).slice(0,300)));child.stderr.on('data',d=>logs.push(String(d).slice(0,300)));
@@ -86,8 +87,8 @@ try{
  const node=spawnOwned(process.execPath,['viewer-server.mjs'],{...cleanEnv(),PORT:String(nodePort.port),CLIENT_FIRST_ORIGIN:clientURL,CLIENT_FIRST_MIRROR_ORIGIN:mirrorURL,CLIENT_FIRST_SOCKET:socketPath,CLIENT_FIRST_HANDOFF:'1',CLIENT_FIRST_IDLE_RETURN_MS:'5000',CLIENT_FIRST_SWEEP_MS:'200',DOM_GO_ENGINE_URL:engineURL,DOM_GO_ENGINE_TOKEN_FILE:clientToken,DOM_MIRROR_RESOURCE_ORIGIN:mirrorURL},join(root,'adapters/scramjet'));
  await waitFor(async()=>{if(node.exitCode!==null)throw Error('Client adapter exited');try{return (await fetch(clientURL)).ok;}catch{return false;}},'Client adapter did not start');
  const local=await mint(socketPath,target),oldToken=tokenOf(local),instance=randomUUID();
- assert.equal((await post(clientURL+'/hello','Client '+oldToken,{},instance)).status,200);
- const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storage:[['handoff_key','kept']],mode:'pixels'};
+ const initial=await post(clientURL+'/hello','Client '+oldToken,{},instance);assert.equal(initial.status,200);
+ const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storageVersion:2,storageScope:initial.body.storageScope,origins:[{origin:targetURL.origin,localStorage:[{name:'handoff_key',value:'kept'}],indexedDB:[]}],mode:'pixels'};
  const opened=await post(clientURL+'/handoff','Client '+oldToken,state,instance);
  assert.equal(opened.status,200,JSON.stringify(opened.body));
  const viewer=opened.body.viewer_url,viewToken=tokenOf(viewer);
@@ -107,15 +108,15 @@ try{
  assert.equal(returned.status,200,JSON.stringify(returned.body));
  const nextToken=tokenOf(returned.body.viewer_url);assert.notEqual(nextToken,oldToken);
  assert.equal((await post(clientURL+'/hello','Client '+oldToken,{},instance)).status,401,'the old local capability must be revoked');
- const nextInstance=randomUUID(),resumed=await post(clientURL+'/hello','Client '+nextToken,{},nextInstance);
- assert.equal(resumed.status,200);
- const bootstrap=resumed.body.bootstrap;
- assert.ok(bootstrap.storage.some(([k,v])=>k==='handoff_key'&&v==='kept'));
+ assert.ok(chromeChildren(go.pid)>0,'preparation must retain Go until native client restoration');
+ consumer=await createStorageReturnConsumer();
+ const resumed=await consumer.complete(returned.body.viewer_url),nextInstance=resumed.instance,bootstrap=resumed.bootstrap;
+ assert.ok(bootstrap.origins.some(o=>o.localStorage.some(v=>v.name==='handoff_key'&&v.value==='kept')));
  assert.ok(Object.values(bootstrap.cookies).some(c=>c.name==='handoff_cookie'&&c.value==='kept'&&c.httpOnly));
  watch.terminate();watch=null;
  await waitFor(()=>chromeChildren(go.pid)===0,'Go did not release its idle Chromium');
  console.log('PASS cookies/localStorage returned; client capability rotated; empty Go Chromium released');
- const reopened=await post(clientURL+'/handoff','Client '+nextToken,{...bootstrap,mode:'dom'},nextInstance);
+ const reopened=await post(clientURL+'/handoff','Client '+nextToken,{...bootstrap,storageScope:resumed.storageScope,mode:'dom'},nextInstance);
  assert.equal(reopened.status,200,JSON.stringify(reopened.body));
  assert.ok(chromeChildren(go.pid)>0,'second handoff must lazily restart Chromium');
  const reopenedToken=tokenOf(reopened.body.viewer_url);
@@ -124,13 +125,14 @@ try{
   const hello=await post(mirrorURL+'/view-api/hello','View '+reopenedToken);
   autoURL=hello.body.structuredContent?.return_url;return Boolean(autoURL);
  },'disconnected clean session did not automatically return to Scramjet',25000);
- const auto=await post(clientURL+'/hello','Client '+tokenOf(autoURL),{},randomUUID());
- assert.equal(auto.status,200);assert.ok(auto.body.bootstrap.storage.some(([k,v])=>k==='handoff_key'&&v==='kept'));
+ assert.ok(chromeChildren(go.pid)>0,'idle preparation closed before client activation');
+ const auto=await consumer.complete(autoURL);
+ assert.ok(auto.bootstrap.origins.some(o=>o.localStorage.some(v=>v.name==='handoff_key'&&v.value==='kept')));
  await waitFor(()=>chromeChildren(go.pid)===0,'automatic return did not release Chromium');
  assert.equal(chromeChildren(node.pid),0);
  console.log('PASS second handoff restarted Go Chromium; disconnected clean session returned automatically');
 }catch(error){
  console.error('Client-first Go acceptance failed:',error.message);console.error(logs.slice(-12).join('\n'));process.exitCode=1;
 }finally{
- watch?.terminate();for(const child of children.reverse())await stopChild(child);for(const port of ports)if(port.listening)await new Promise(r=>port.close(r));if(dir)await rm(dir,{recursive:true,force:true});
+ await consumer?.close();watch?.terminate();for(const child of children.reverse())await stopChild(child);for(const port of ports)if(port.listening)await new Promise(r=>port.close(r));if(dir)await rm(dir,{recursive:true,force:true});
 }

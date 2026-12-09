@@ -21,29 +21,29 @@ const returnBudget = 6 * 1024 * 1024
 var errReturnDisposalPending = errors.New("browser return disposal is pending; retry the same ticket")
 
 type returnState struct {
-	Token                     string              `json:"return_token"`
-	URL                       string              `json:"url"`
-	State                     engine.StorageState `json:"storageState"`
-	Expires                   time.Time           `json:"-"`
-	Activity                  uint64              `json:"-"`
-	Idle                      time.Duration       `json:"-"`
-	stateJSON                 []byte
-	discardUnsupportedStorage bool
-	closing                   bool
+	Token           string              `json:"return_token"`
+	URL             string              `json:"url"`
+	State           engine.StorageState `json:"storageState"`
+	Expires         time.Time           `json:"-"`
+	Activity        uint64              `json:"-"`
+	Idle            time.Duration       `json:"-"`
+	stateJSON       []byte
+	transferVersion int
+	closing         bool
 }
 type returnReceipt struct {
 	token   string
 	expires time.Time
 }
 type clientRequest struct {
-	SessionID                 string                    `json:"session_id"`
-	Token                     string                    `json:"return_token"`
-	URL                       string                    `json:"url"`
-	Mode                      string                    `json:"mode"`
-	IdleMS                    int64                     `json:"idleMs"`
-	DiscardUnsupportedStorage bool                      `json:"discardUnsupportedStorage"`
-	State                     *engine.StorageState      `json:"storageState"`
-	Environment               *engine.ClientEnvironment `json:"environment"`
+	SessionID              string                    `json:"session_id"`
+	Token                  string                    `json:"return_token"`
+	URL                    string                    `json:"url"`
+	Mode                   string                    `json:"mode"`
+	IdleMS                 int64                     `json:"idleMs"`
+	StorageTransferVersion int                       `json:"storageTransferVersion"`
+	State                  *engine.StorageState      `json:"storageState"`
+	Environment            *engine.ClientEnvironment `json:"environment"`
 }
 
 func (s *stage) configureClient(secret string) error {
@@ -124,6 +124,14 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		problem(w, 400, errors.New("invalid idle duration"))
 		return true
 	}
+	if a.StorageTransferVersion != 0 && a.StorageTransferVersion != engine.StorageTransferVersion {
+		problem(w, 400, errors.New("unsupported storage transfer version"))
+		return true
+	}
+	if a.StorageTransferVersion == engine.StorageTransferVersion && a.State != nil && a.State.StorageVersion != engine.StorageTransferVersion {
+		problem(w, 400, errors.New("storage transfer version mismatch"))
+		return true
+	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
 	if op == "capacity" {
 		writeJSON(w, s.capacity())
@@ -191,7 +199,7 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 	case "status":
 		writeJSON(w, map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false})
 	case "prepare-return":
-		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond, a.DiscardUnsupportedStorage)
+		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond, a.StorageTransferVersion)
 		if err != nil {
 			problem(w, 409, err)
 			return true
@@ -237,14 +245,17 @@ func sameToken(a, b string) bool {
 
 // The session remains alive until the adapter has validated the inverse
 // cookie conversion. An interrupted preparation expires and can be retried.
-func (s *stage) prepareReturn(st *session, idle time.Duration, discardOption ...bool) (*returnState, error) {
-	discard := len(discardOption) > 0 && discardOption[0]
-	if discard && idle > 0 {
-		return nil, errors.New("discarding unsupported storage requires a manual return")
+func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) (*returnState, error) {
+	version := 0
+	if len(versions) > 0 {
+		version = versions[0]
+	}
+	if version != 0 && version != engine.StorageTransferVersion {
+		return nil, errors.New("unsupported storage transfer version")
 	}
 	if st.returning != nil {
-		if st.returning.discardUnsupportedStorage != discard || st.returning.Idle != idle {
-			return nil, errors.New("return consent or idle mode changed; cancel and retry")
+		if st.returning.transferVersion != version || st.returning.Idle != idle {
+			return nil, errors.New("return storage version or idle mode changed; cancel and retry")
 		}
 		return st.returning, nil
 	}
@@ -259,7 +270,7 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, discardOption ...
 	}
 	t := st.tabs[st.active]
 	if idle > 0 {
-		safe, err := t.CanReturnToClient()
+		safe, err := t.CanReturnToClient(version)
 		if err != nil || !safe {
 			return nil, errors.New("page state cannot be reloaded safely")
 		}
@@ -272,18 +283,17 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, discardOption ...
 	if err != nil {
 		return nil, err
 	}
-	returnedState := state
-	if discard {
-		returnedState = engine.DiscardUnsupportedClientStorage(state)
-	}
-	if err := engine.ClientStorageTransferable(returnedState); err != nil {
+	if version == engine.StorageTransferVersion {
+		if state.StorageVersion != engine.StorageTransferVersion {
+			return nil, errors.New("storage transfer version mismatch")
+		}
+	} else if err := engine.ClientStorageTransferable(state); err != nil {
 		return nil, err
 	}
-	if idle > 0 && !engine.StorageCanReturn(u, state) {
+	if idle > 0 && !engine.StorageCanReturn(u, state, version) {
 		return nil, errors.New("browser storage cannot be preserved by this client")
 	}
-	// Keep the full state and budget for commit validation, including the
-	// unsupported data omitted from the explicit transfer copy.
+	// Keep the complete versioned state and budget for commit drift validation.
 	raw, err := json.Marshal(state)
 	if err != nil || len(raw) > returnBudget {
 		return nil, errors.New("storage exceeds the handoff budget")
@@ -292,7 +302,7 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, discardOption ...
 	if err != nil || nowURL != u || st.browser.PendingWrites() != 0 {
 		return nil, errors.New("page changed during transfer; retry")
 	}
-	st.returning = &returnState{Token: token(), URL: u, State: returnedState, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, discardUnsupportedStorage: discard}
+	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, transferVersion: version}
 	return st.returning, nil
 }
 
@@ -314,7 +324,7 @@ func (s *stage) commitReturn(id string, st *session, ticket string) error {
 		return fail(errors.New("page changed during transfer; retry"))
 	}
 	if p.Idle > 0 {
-		safe, err := t.CanReturnToClient()
+		safe, err := t.CanReturnToClient(p.transferVersion)
 		if err != nil || !safe || st.viewers != 0 || st.browser.HasOpenSockets() {
 			return fail(errors.New("browser is no longer safe to return automatically"))
 		}
@@ -338,7 +348,7 @@ func (s *stage) commitReturn(id string, st *session, ticket string) error {
 		return fail(errors.New("page changed during transfer; retry"))
 	}
 	if p.Idle > 0 {
-		safe, err := t.CanReturnToClient()
+		safe, err := t.CanReturnToClient(p.transferVersion)
 		if err != nil || !safe || st.viewers != 0 || st.browser.HasOpenSockets() {
 			return fail(errors.New("browser is no longer safe to return automatically"))
 		}

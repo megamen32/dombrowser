@@ -100,18 +100,9 @@
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
   async returnClient(){
-   const send=async(discardUnsupportedStorage=false)=>{
-    const payload={recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
-    if(discardUnsupportedStorage)payload.discardUnsupportedStorage=true;
-    const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify(payload),cache:'no-store'});
-    return {r,result:await r.json()};
-   };
-   let {r,result}=await send();
-   if(r.status===409&&result.code==='unsupported_client_storage'){
-    const accepted=window.confirm('Часть данных этого сайта (IndexedDB и изолированные cookies) не переносится в локальный режим. Перейти без этих данных? Может потребоваться повторный вход. При успешном переходе серверная сессия закрывается. Отмена остановит переключение.');
-    if(!accepted)throw Error('Переход отменён.');
-    ({r,result}=await send(true));
-   }
+   const payload={recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
+   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify(payload),cache:'no-store'});
+   const result=await r.json();
    if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
    stop();return result;
   },
@@ -125,6 +116,7 @@
    session=hello.structuredContent.session_id;
    if(hello.structuredContent.mode==='watch')document.body.dataset.readonly='';
    emit('ui/notifications/tool-result',hello);
+   if(hello.structuredContent.return_error)error(hello.structuredContent.return_error);
    void startStream();
   }catch(e){error(e);const home=globalThis.DOMBrowserHome;home?.configure(null,false);home?.show('Сессия недоступна. Открой новую ссылку запуска.');}
  }

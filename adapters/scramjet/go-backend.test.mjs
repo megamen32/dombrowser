@@ -75,7 +75,7 @@ test('Go adapter keeps the engine secret private and proxies exact viewer bytes'
  const f=await fixture(t),auth={Authorization:'View '+f.token,'Content-Type':'application/json'};
  const first=f.calls.find(c=>c.path.endsWith('/open'));
  assert.equal(first.headers.authorization,'Engine '+secret);
- assert.deepEqual(JSON.parse(first.raw),{url:'https://example.com/',storageState:storage,mode:'dom',environment:{language:'en-US'}});
+ assert.deepEqual(JSON.parse(first.raw),{url:'https://example.com/',storageState:storage,mode:'dom',environment:{language:'en-US'},storageTransferVersion:2});
  const page=await (await fetch(f.origin+'/view')).text();
  assert.ok(page.includes('data-server-viewer'));assert.ok(!page.includes(secret));
  const hello=await (await fetch(f.origin+'/view-api/hello',{method:'POST',headers:auth,body:'{}'})).json();
@@ -170,72 +170,12 @@ test('Go adapter keeps unrecognized or non-conflict backend failures generic',as
  });
 });
 
-test('Go adapter forwards discard consent only when explicitly true',async t=>{
- for(const [name,options,expected] of [
-  ['default',{},undefined],['false',{discardUnsupportedStorage:false},undefined],
-  ['explicit',{discardUnsupportedStorage:true},true],
- ])await t.test(name,async t=>{
-  const f=await fixture(t);
-  await f.api.returnHandoff('owner','fixture-session',(url,state)=>({url,state}),options);
-  const prepared=JSON.parse(f.calls.find(c=>c.path.endsWith('/prepare-return')).raw);
-  assert.equal(prepared.discardUnsupportedStorage,expected);
-  assert.equal(Object.hasOwn(prepared,'discardUnsupportedStorage'),expected===true);
- });
-});
-test('Go adapter rejects invalid or automatic discard consent before contacting the engine',async t=>{
- for(const [name,options] of [
-  ['string',{discardUnsupportedStorage:'true'}],['number',{discardUnsupportedStorage:1}],
-  ['null',{discardUnsupportedStorage:null}],['automatic',{idleMs:1000,discardUnsupportedStorage:true}],
- ])await t.test(name,async t=>{
+test('Go adapter refuses every legacy discard option before contacting the engine',async t=>{
+ for(const value of [false,true,'true',1,null])await t.test(String(value),async t=>{
   const f=await fixture(t),before=f.calls.length;
-  await assert.rejects(f.api.returnHandoff('owner','fixture-session',()=>({}),options),/confirmation|manual|consent/i);
-  assert.equal(f.calls.length,before);
-  assert.equal(f.control.alive,true);
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',()=>({}),{discardUnsupportedStorage:value}),/discard/i);
+  assert.equal(f.calls.length,before);assert.equal(f.control.alive,true);
  });
-});
-test('Go adapter pins discard consent to a pending return ticket',async t=>{
- for(const original of [false,true])await t.test(String(original),async t=>{
-  const f=await fixture(t);
-  f.control.reject={path:'commit-return',status:503,body:'{}'};
-  let conversions=0;
-  const convert=(url,state)=>{conversions++;return {url,state}};
-  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:original}));
-  assert.equal(f.control.alive,true);
-  const before=f.calls.length;
-  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:!original}),original?error=>error.status===409&&error.code==='unsupported_client_storage':/confirmation|mode|consent/i);
-  assert.equal(f.calls.length,before,'changing consent must not retry an uncertain commit');
-  f.control.reject=null;
-  const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:original});
-  assert.equal(result.url,'https://example.com/');
-  assert.equal(conversions,1);
-  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);
- });
-});
-
-test('Go adapter reconfirms an uncertain explicit return without committing on the default request',async t=>{
- const f=await fixture(t);f.control.loseCommit=true;
- let conversions=0;
- const convert=(url,state)=>{conversions++;return {url,state}};
- await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:true}));
- assert.equal(f.control.committed,true);
- assert.equal(f.control.alive,false);
- const before=f.calls.length;
- const response=await fetch(f.origin+'/view-api/return-client',{method:'POST',
-  headers:{Authorization:'View '+f.token,'Content-Type':'application/json'},body:'{}'});
- assert.equal(response.status,409);
- const rejected=await response.json();
- assert.equal(rejected.code,'unsupported_client_storage');
- assert.ok(!/сохранена|осталась|работает/i.test(rejected.error),'uncertain commit cannot claim the context is still alive');
- assert.equal(f.calls.length,before,'default request must not retry the commit');
- await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{idleMs:1000}),error=>error.code!=='unsupported_client_storage');
- assert.equal(f.calls.length,before,'idle return must not inherit manual consent');
- const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:true});
- assert.equal(result.url,'https://example.com/');
- assert.equal(conversions,1);
- assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);
- const commits=f.calls.filter(c=>c.path.endsWith('/commit-return')).map(c=>JSON.parse(c.raw).return_token);
- assert.equal(commits.length,2);
- assert.equal(new Set(commits).size,1);
 });
 
 test('Go adapter manually recovers an uncertain automatic return using the original idle ticket',async t=>{
@@ -261,13 +201,13 @@ test('Go adapter manually recovers an uncertain automatic return using the origi
 });
 
 test('Go adapter retains converted data while confirmed disposal is pending',async t=>{
- for(const discardUnsupportedStorage of [false,true])await t.test(String(discardUnsupportedStorage),async t=>{
+ for(const idleMs of [0,1000])await t.test(String(idleMs),async t=>{
   const f=await fixture(t);
   f.control.reject={path:'commit-return',status:503,body:JSON.stringify({error:'browser return disposal is pending; retry the same ticket'})};
   let conversions=0;
   const expected={url:'https://example.com/',supportedData:'synthetic-cookie-and-local-storage'};
   const convert=()=>{conversions++;return expected};
-  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage}),error=>{
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{idleMs}),error=>{
    assert.equal(error.status,503);
    assert.equal(error.code,undefined);
    assert.match(error.message,/Данные для переноса сохранены/);
@@ -279,7 +219,7 @@ test('Go adapter retains converted data while confirmed disposal is pending',asy
   assert.ok(firstCommit);
   assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel-return')).length,0);
   f.control.reject=null;
-  const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage});
+  const result=await f.api.returnHandoff('owner','fixture-session',convert,{idleMs});
   assert.equal(result,expected,'retry must deliver the retained converted object');
   assert.equal(conversions,1);
   assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);

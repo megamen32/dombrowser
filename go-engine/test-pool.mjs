@@ -1,6 +1,7 @@
 // Real Go workers behind the unchanged optional JS gateway. No cluster needed.
 // STAGE_BINARY=/absolute/path/dombrowser CANONICAL_ASSETS=/absolute/assets node --test go-engine/test-pool.mjs
 import test from 'node:test';
+import {createStorageReturnConsumer} from './storage-return-consumer.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
@@ -17,8 +18,8 @@ import {createGateway} from '../pool/gateway.mjs';
 import {capabilityRoute} from '../pool/routing.mjs';
 const {WebSocket}=createRequire(new URL('../engine/package.json',import.meta.url))('ws');
 
-async function listen(server){
- server.listen(0,'127.0.0.1');await once(server,'listening');
+async function listen(server,port=0){
+ server.listen(port,'127.0.0.1');await once(server,'listening');
  return 'http://127.0.0.1:'+server.address().port;
 }
 async function freePort(){
@@ -45,8 +46,9 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
  const poolSecret=randomBytes(32).toString('hex'),mcpSecret=randomBytes(32).toString('hex'),engineSecret=randomBytes(32).toString('hex');
  const poolPath=join(directory,'pool.key'),mcpPath=join(directory,'mcp.key'),enginePath=join(directory,'engine.key');
  await writeFile(poolPath,poolSecret,{mode:0o600});await writeFile(mcpPath,mcpSecret,{mode:0o600});await writeFile(enginePath,engineSecret,{mode:0o600});
- const hosts={mcp:'mcp.test',client:'client.test',mirror:'mirror.test',resource:'resource.test'};
- const children=[],logs=[],endpoints=[];let gateway,ws;
+ const gatewayPort=await freePort(),clientOrigin='http://127.0.0.1:'+gatewayPort,mirrorOrigin='http://localhost:'+gatewayPort;
+ const hosts={mcp:'mcp.test',client:new URL(clientOrigin).host,mirror:new URL(mirrorOrigin).host,resource:'resource.test'};
+ const children=[],logs=[],endpoints=[];let gateway,ws,consumer;
  async function worker(route,limit){
   const port=await freePort();
   const env={...process.env};
@@ -95,7 +97,7 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
  try{
   await worker('a-m',1);const b=await worker('b-m',2);
   gateway=createGateway({hosts,secret:poolSecret,mcpSecret,engineSecret,discover:async()=>endpoints});
-  const base=await listen(gateway.server);
+  const base=await listen(gateway.server,gatewayPort);
   let id=0;
   async function rpc(name,args){
    return request(base+'/mcp',{host:hosts.mcp,method:'POST',auth:'Bearer '+mcpSecret,
@@ -113,19 +115,19 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    assert.equal(response.status,200,response.text);return JSON.parse(response.text);
   }
   assert.equal((await client('capacity')).availableSlots,3);
-  const localState={cookies:[],origins:[]};
-  const handoff1=await client('open',{url:'https://demo.invalid/fixture',storageState:localState});
+  const localState={storageVersion:2,cookies:[],origins:[]};
+  const handoff1=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
   assert.equal(capabilityRoute(handoff1.session_id,32),'b-m');
-  const handoff2=await client('open',{url:'https://demo.invalid/fixture',storageState:localState});
+  const handoff2=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
   assert.equal(capabilityRoute(handoff2.session_id,32),'a-m');
-  const occupied=await client('open',{url:'https://demo.invalid/fixture',storageState:localState});
+  const occupied=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
   assert.equal(capabilityRoute(occupied.session_id,32),'b-m');
   await client('expire',{session_id:handoff2.session_id});
-  const prepared=await client('prepare-return',{session_id:handoff1.session_id});
+  const prepared=await client('prepare-return',{session_id:handoff1.session_id,storageTransferVersion:2});
   assert.equal(prepared.session_id,handoff1.session_id);
   await client('commit-return',{session_id:handoff1.session_id,return_token:prepared.return_token});
   await client('commit-return',{session_id:handoff1.session_id,return_token:prepared.return_token});
-  const reassigned=await client('open',{url:prepared.url,storageState:prepared.storageState});
+  const reassigned=await client('open',{url:prepared.url,storageTransferVersion:2,storageState:prepared.storageState});
   assert.equal(capabilityRoute(reassigned.session_id,32),'a-m','next server handoff must choose current free capacity');
   assert.equal((await client('status',{session_id:occupied.session_id})).closed,false);
   const clientViewToken=decodeURIComponent(new URL(reassigned.viewer_url).hash.slice(1));
@@ -142,7 +144,7 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    const env={...process.env};
    for(const key of Object.keys(env))if(key.startsWith('DOM_')||key.startsWith('CLIENT_FIRST_'))delete env[key];
    Object.assign(env,{
-    PORT:frontPort,CLIENT_FIRST_ORIGIN:'https://'+hosts.client,CLIENT_FIRST_MIRROR_ORIGIN:'https://'+hosts.mirror,
+    PORT:frontPort,CLIENT_FIRST_ORIGIN:clientOrigin,CLIENT_FIRST_MIRROR_ORIGIN:mirrorOrigin,
     CLIENT_FIRST_SOCKET:join(directory,'client.sock'),CLIENT_FIRST_HANDOFF:'1',CLIENT_FIRST_IDLE_RETURN_MS:'3600000',
     DOM_MIRROR_ROUTE_ID:'pool-front',DOM_POOL_SECRET_FILE:poolPath,
     DOM_GO_ENGINE_URL:base,DOM_GO_ENGINE_TOKEN_FILE:enginePath,DOM_MIRROR_RESOURCE_ORIGIN:'https://'+hosts.resource,
@@ -171,19 +173,19 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    };
    const original=await local('/hello',localToken);assert.equal(original.phase,'client');
    assert.equal((await client('capacity')).sessions,0,'minting local client allocated Go Chromium');
-   const opened=await local('/handoff',localToken,{url:target,cookies:{},storage:[],mode:'pixels',recent:[{url:'https://example.org/',at:Date.now()}],chrome:{tabs:false,fade:false,x:0.25,y:0.75}});
+   const opened=await local('/handoff',localToken,{url:target,cookies:{},storageVersion:2,storageScope:original.storageScope,origins:[],mode:'pixels',recent:[{url:'https://example.org/',at:Date.now()}],chrome:{tabs:false,fade:false,x:0.25,y:0.75}});
    const viewerToken=tokenOf(opened.viewer_url);
    const claims=JSON.parse(Buffer.from(viewerToken.split('.')[0],'base64url').toString());
    assert.equal(claims.f,'pool-front');assert.equal(capabilityRoute(claims.s,32),'b-m');
    const view=async(path,token,payload={})=>{
-    const response=await request(base+path,{host:hosts.mirror,method:'POST',auth:'View '+token,payload,headers:{Origin:'https://'+hosts.mirror}});
+    const response=await request(base+path,{host:hosts.mirror,method:'POST',auth:'View '+token,payload,headers:{Origin:mirrorOrigin}});
     assert.equal(response.status,200,response.text);return JSON.parse(response.text);
    };
    const hello=await view('/view-api/hello',viewerToken);
    assert.equal(hello.structuredContent.session_id,claims.s);
    assert.equal(hello.structuredContent.chrome.tabs,false,'public hello bypassed the original Node front');
    assert.ok(hello.structuredContent.recent.some(site=>site.url==='https://example.org/'));
-   ws=new WebSocket(base.replace('http:','ws:')+'/view-api/ws',['dombrowser-v1','view.'+viewerToken],{origin:'https://'+hosts.mirror,headers:{Host:hosts.mirror}});
+   ws=new WebSocket(base.replace('http:','ws:')+'/view-api/ws',['dombrowser-v1','view.'+viewerToken],{origin:mirrorOrigin,headers:{Host:hosts.mirror}});
    await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Public mirror received no binary Go frame')),15000);
     const fail=error=>{clearTimeout(timer);reject(error)};
@@ -213,21 +215,23 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    assert.equal((await request(base+'/view-api/return-client',{host:hosts.mirror,method:'POST',auth:'View '+forged,payload:{}})).status,401);
    assert.equal((await client('status',{session_id:claims.s})).closed,false);
    const returned=await view('/view-api/return-client',viewerToken);
-   assert.equal(new URL(returned.viewer_url).origin,'https://'+hosts.client);
+   assert.equal(new URL(returned.viewer_url).origin,clientOrigin);
    assert.equal((await view('/view-api/return-client',viewerToken)).viewer_url,returned.viewer_url,'return response retry must preserve the new client capability');
    assert.equal((await request(base+'/hello',{host:hosts.client,method:'POST',auth:'Client '+localToken,payload:{},headers:{'X-Client-Instance':instance}})).status,401,'the old local executor resumed');
-   const nextToken=tokenOf(returned.viewer_url),resumed=await local('/hello',nextToken);
-   assert.equal(resumed.phase,'client');assert.equal(resumed.bootstrap.url,target);
+   const nextToken=tokenOf(returned.viewer_url);
+   assert.equal((await client('status',{session_id:claims.s})).closed,false,'prepare closed before native restore ACK');
+   consumer=await createStorageReturnConsumer();
+   const resumed=await consumer.complete(returned.viewer_url);assert.equal(resumed.bootstrap.url,target);
    assert.equal((await client('status',{session_id:claims.s})).closed,true);
    assert.equal((await request(base+accepted,{host:hosts.resource})).status,404,'returned session kept its asset capability');
    await gateway.registry.refresh(true); // Placement assertions use fresh capacity, not the normal two-second cache.
-   const filler=await client('open',{url:'https://demo.invalid/fixture',storageState:localState});
+   const filler=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
    assert.equal(capabilityRoute(filler.session_id,32),'b-m');
-   const reopened=await local('/handoff',nextToken,{url:target,cookies:{},storage:[],mode:'pixels'});
+   const reopened=await local('/handoff',nextToken,{...resumed.bootstrap,storageScope:resumed.storageScope,mode:'pixels'},resumed.instance);
    const nextViewer=tokenOf(reopened.viewer_url),nextClaims=JSON.parse(Buffer.from(nextViewer.split('.')[0],'base64url').toString());
    assert.equal(nextClaims.f,'pool-front');assert.equal(capabilityRoute(nextClaims.s,32),'a-m','next placement ignored current browser capacity');
    assert.equal((await view('/view-api/hello',nextViewer)).structuredContent.chrome.tabs,false);
-   await view('/view-api/return-client',nextViewer);await client('expire',{session_id:filler.session_id});
+   const nextReturn=await view('/view-api/return-client',nextViewer);await consumer.complete(nextReturn.viewer_url);await client('expire',{session_id:filler.session_id});
    await gateway.registry.refresh(true);
    assert.equal((await client('capacity')).sessions,0);
    console.log('Go pool: original Node front + public gateway hello/return, signed front affinity, Go RPC/binary/assets and next-worker rebalance passed');
@@ -293,12 +297,13 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
   const pinned=await request(base+'/internal/client/status',{method:'POST',auth:'Engine '+engineSecret,payload:{session_id:handoff1.session_id}});
   assert.equal(pinned.status,503,'client affinity must not be replayed after its worker dies');
   await tool('browser_tabs',{session_id:second.session_id,action:'close_session'});
-  const survivor=await client('open',{url:'https://demo.invalid/fixture',storageState:localState});
+  const survivor=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
   assert.equal(capabilityRoute(survivor.session_id,32),'a-m');
   await client('expire',{session_id:survivor.session_id});
   console.log('Go pool: failed-worker affinity, bounded admission and new handoff on the survivor passed');
  }catch(error){console.error(logs.slice(-15).join('\n'));throw error;}
  finally{
+  await consumer?.close();
   ws?.terminate();
   for(const child of [...children].reverse()){
    if(child.exitCode===null&&child.signalCode===null){

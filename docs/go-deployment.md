@@ -13,7 +13,7 @@ node go-engine/build-assets.mjs /opt/dombrowser/go-assets
 (cd go-engine && go build -trimpath -o /opt/dombrowser/bin/dombrowser-go ./cmd/stage)
 ```
 
-The example installation root is `/opt/dombrowser`; it must contain this checkout's `engine`, `adapters/scramjet` and `pool` directories. Generate assets before switching a service. They include the original viewer and MCP App, resource rewriter, frame/media helpers and the pinned storage codec. The Go worker needs Chromium and these files at runtime, but it does not start Node. The optional client host and gateway are still Node processes.
+The example installation root is `/opt/dombrowser`; it must contain this checkout's `engine`, `adapters/scramjet` and `pool` directories. Generate assets before switching a service. Run `node adapters/scramjet/build-cookie-bridge.mjs --check` to verify the committed cookie runtime against its pinned upstream dependency. The assets include the original viewer and MCP App, resource rewriter, frame/media helpers and the shared version-two storage codec. The Scramjet host verifies the exact four upstream asset hashes before applying its compatibility transforms; a different npm build requires review, not a best-effort patch. The Go worker needs Chromium and these files at runtime, but it does not start Node. The optional client host and gateway are still Node processes.
 
 Alternatively, build the opt-in combined image:
 
@@ -65,7 +65,7 @@ CLIENT_FIRST_MIRROR_ORIGIN=https://mirror-browser.example.com
 DOM_MIRROR_RESOURCE_ORIGIN=https://assets-browser.example.com
 ```
 
-Omitting `DOM_GO_ENGINE_URL` preserves the existing JavaScript browser backend. A local Scramjet link allocates no server Chromium; handoff starts a Go browser context. A successful return closes that context, rotates the client capability, and allows the shared Chromium to stop after its configured empty interval.
+Omitting `DOM_GO_ENGINE_URL` preserves the existing JavaScript browser backend. A local Scramjet link allocates no server Chromium; handoff starts a Go browser context. A return rotates the local capability and stages complete storage restoration. The Go context closes only after the actual local browser restores and acknowledges the prepared revision; the shared Chromium can then stop after its configured empty interval.
 
 ## Three private hosts, without K3s
 
@@ -134,9 +134,9 @@ The manifest retains non-root processes, dropped capabilities, `RuntimeDefault` 
 
 1. Build the binary and assets from the exact release tree. Run the existing Go, Node, canonical viewer, Scramjet handoff and two-worker acceptance gates listed in [the Go README](../go-engine/README.md).
 2. In the actual runtime, exercise a real page, DOM replay/input, binary WebSocket and return with generated test credentials. A green TCP/health probe alone does not establish that Chromium can start.
-3. Validate three-host private routing, fresh placement, affinity on worker loss, and resource admission with the actual limits. K3s deployment and 100-user load are separate acceptance gates.
+3. For a distributed rollout, validate private routing on the selected hosts, fresh placement, affinity on worker loss, and resource admission with the actual limits. A single-host native Go release does not depend on a three-host rollout, K3s or a 100-user load claim; those have separate acceptance gates.
 4. Drain existing sessions before changing route IDs or switching the release. Preserve the previous binary, assets, configuration and compatible profile backup for rollback. Live BrowserContexts cannot be migrated.
-5. Switch only the explicitly selected services after these gates pass. Keep the old Node entry point available while validating the Go release.
+5. Switch only the explicitly selected services after these gates pass. Keep the old Node entry point available while validating the Go release. Rich version-two profiles are not readable by an older Node/Go release; retain a compatible pre-upgrade backup and account for later profile writes before rolling back. Never replace newer user state merely to make an older binary start.
 
 Named MCP profiles require `DOM_POOL_PROFILE_ROUTE` pinned to a stable worker and private persistent storage. The sample K3s pod IDs and profile directories are ephemeral; it does not provide durable profiles or transparent failover. Do not share a writable profile directory across active workers. Unknown or unrepresentable state is rejected instead of silently truncated, and return to Scramjet is limited to state its client transport can preserve. A disconnected viewer does not force-return a dirty page, live socket or active write.
 

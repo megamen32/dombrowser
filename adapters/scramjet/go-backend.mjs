@@ -3,7 +3,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import {readFile} from 'node:fs/promises';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
 import {buildLiveViewer} from '../../engine/viewer-bundle.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from '../../engine/view-token.mjs';
@@ -216,6 +216,56 @@ export async function createGoBackend({
   try{await request('expire',{session_id:id});}catch(e){if(e.status!==404)throw e;}
   known.delete(id);
  }
+ async function prepareHandoff(_owner,id,convert,options={}){
+  if(Object.hasOwn(options,'discardUnsupportedStorage'))throw Error('Storage discard is not supported');
+  const idleMs=options.idleMs??0;
+  if(!Number.isSafeInteger(idleMs)||idleMs<0)throw Error('Invalid idle duration');
+  const item=validate(id);
+  // A client may finish an already prepared automatic return. The engine
+  // retains the original idle checks and the exact validated state.
+  if(item.pending&&item.pending.idleMs!==idleMs&&idleMs!==0)throw Error('Return idle mode changed');
+  if(!item.pending){
+   const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2});
+   if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
+   try{
+    const result=await convert(prepared.url,prepared.storageState);
+    item.pending={return_token:prepared.return_token,result,idleMs,revision:randomUUID()};
+   }catch(error){await request('cancel-return',{session_id:id,return_token:prepared.return_token}).catch(()=>{});throw error;}
+  }
+  return {revision:item.pending.revision,result:item.pending.result};
+ }
+ function pendingHandoff(id,revision){
+  const item=validate(id);
+  if(!item.pending||typeof revision!=='string'||item.pending.revision!==revision)throw Object.assign(Error('Return revision is stale or invalid'),{status:409});
+  return {item,pending:item.pending};
+ }
+ async function commitHandoff(_owner,id,revision){
+  const {item,pending}=pendingHandoff(id,revision);
+  try{await request('commit-return',{session_id:id,return_token:pending.return_token},10000);}
+  catch(error){
+   // A missing/expired receipt or authentication failure does not prove
+   // that the source still exists. Keep the client's restored copy pinned.
+   // Only a confirmed live, cancelled preparation can request restaging.
+   if(error.status===409){
+    try{
+     const cancelled=await request('cancel-return',{session_id:id,return_token:pending.return_token});
+     if(cancelled.cancelled===true){
+      const status=await request('status',{session_id:id});
+      if(status.closed===false){item.pending=null;error.code='return_restage';}
+     }
+    }catch{}
+   }
+   throw error;
+  }
+  known.delete(id);return pending.result;
+ }
+ async function cancelHandoff(_owner,id,revision){
+  const {item,pending}=pendingHandoff(id,revision);
+  // Once disposal is sealed the engine rejects cancellation; retain the
+  // original ticket and staged payload in that case.
+  await request('cancel-return',{session_id:id,return_token:pending.return_token});
+  item.pending=null;
+ }
  return {
   live,resourceOrigin,
   async serveResource(req,res,pathname){
@@ -224,46 +274,15 @@ export async function createGoBackend({
    return proxy(req,res,pathname+new URL(req.url,'http://localhost').search,undefined,true);
   },
   async openHandoff(_owner,args,storageState,mode='dom',environment){
-   const result=await request('open',{url:args.url,storageState,mode,environment});
+   const result=await request('open',{url:args.url,storageState,mode,environment,storageTransferVersion:2});
    if(typeof result.session_id!=='string'||!result.session_id||typeof result.url!=='string')throw engineError();
    known.set(result.session_id,{expires:now()+ttlSeconds,pending:null});
    return result;
   },
-  async returnHandoff(_owner,id,convert,{idleMs=0,discardUnsupportedStorage=false}={}){
-   if(typeof discardUnsupportedStorage!=='boolean')throw Error('Invalid storage discard consent');
-   if(discardUnsupportedStorage&&idleMs>0)throw Error('Storage discard consent requires a manual return');
-   const item=validate(id);
-   // A manual non-discard retry can finish an automatic ticket. The engine
-   // still enforces that ticket's original idle policy or commit receipt.
-   const manualRetry=idleMs===0&&!discardUnsupportedStorage;
-   if(item.pending&&(item.pending.discardUnsupportedStorage!==discardUnsupportedStorage||(item.pending.idleMs!==idleMs&&!manualRetry))){
-    // An uncertain explicit commit keeps its exact ticket/result, but a new
-    // manual attempt must confirm again before that ticket can be retried.
-    if(item.pending.discardUnsupportedStorage&&!discardUnsupportedStorage&&idleMs===0){
-     throw Object.assign(Error('Для повторной попытки перехода подтвердите продолжение без IndexedDB и изолированных cookies.'),{status:409,code:'unsupported_client_storage'});
-    }
-    throw Error('Return consent or idle mode changed; retry with the original confirmation');
-   }
-   if(!item.pending){
-    const prepared=await request('prepare-return',{session_id:id,idleMs,...(discardUnsupportedStorage?{discardUnsupportedStorage:true}:{})});
-    if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
-    try{
-     const result=await convert(prepared.url,prepared.storageState);
-     item.pending={return_token:prepared.return_token,result,discardUnsupportedStorage,idleMs};
-    }catch(error){await request('cancel-return',{session_id:id,return_token:prepared.return_token}).catch(()=>{});throw error;}
-   }
-   const pending=item.pending;
-   try{await request('commit-return',{session_id:id,return_token:pending.return_token},10000);}
-   catch(error){
-    // A definite rejection preserves the live server and lets a later attempt
-    // prepare fresh state. A lost response retries the same idempotent ticket.
-    if(error.status&&error.status<500){
-     await request('cancel-return',{session_id:id,return_token:pending.return_token}).catch(()=>{});
-     item.pending=null;
-    }
-    throw error;
-   }
-   known.delete(id);return pending.result;
+  prepareHandoff,commitHandoff,cancelHandoff,
+  async returnHandoff(owner,id,convert,options={}){
+   const prepared=await prepareHandoff(owner,id,convert,options);
+   return commitHandoff(owner,id,prepared.revision);
   },
   async idleHandoff(_owner,id,idleMs){
    const item=known.get(id);

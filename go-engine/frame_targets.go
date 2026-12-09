@@ -245,6 +245,7 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		if p.Frame == nil {
 			return
 		}
+		t.observeStorageFrame(ref, p.Frame)
 		h.mu.Lock()
 		refresh := false
 		if h.frameTargetCurrentLocked(ref) {
@@ -408,6 +409,9 @@ func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarg
 	}
 	if len(h.targets)+len(h.attaching) >= maxSemanticFrames+1 {
 		h.mu.Unlock()
+		t.session.stateMu.Lock()
+		t.session.storageOverflow = true
+		t.session.stateMu.Unlock()
 		t.resumeBootstrap(parent, event)
 		return
 	}
@@ -614,6 +618,7 @@ func (t *Tab) seedFrameTree(ref *frameTarget, tree *page.FrameTree, parent cdp.F
 	}
 	epoch := h.mirror.epoch
 	h.mu.Unlock()
+	t.observeStorageFrame(ref, tree.Frame)
 	if refresh {
 		go t.refreshFrameSnapshots(epoch)
 	}

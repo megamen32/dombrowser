@@ -25,14 +25,17 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
+const StorageTransferVersion = 2
+
 const maxStorageBytes = 64 * 1024 * 1024
 const maxStorageOrigins = 64
 
 // StorageState matches the cookie/localStorage part of Playwright storageState.
 // Unsupported state is rejected rather than silently discarded.
 type StorageState struct {
-	Cookies []StorageCookie `json:"cookies"`
-	Origins []StorageOrigin `json:"origins"`
+	StorageVersion int             `json:"storageVersion,omitempty"`
+	Cookies        []StorageCookie `json:"cookies"`
+	Origins        []StorageOrigin `json:"origins"`
 }
 type StorageCookie struct {
 	Name              string          `json:"name"`
@@ -46,14 +49,23 @@ type StorageCookie struct {
 	PartitionKey      json.RawMessage `json:"partitionKey,omitempty"`
 	CrossSiteAncestor *bool           `json:"_crHasCrossSiteAncestor,omitempty"`
 }
+type StoragePartition struct {
+	TopLevelSite         string `json:"topLevelSite"`
+	HasCrossSiteAncestor bool   `json:"hasCrossSiteAncestor"`
+}
 type StorageOrigin struct {
+	Partition    *StoragePartition `json:"partition,omitempty"`
+	codecVersion int
+	nativeKey    string
 	Origin       string          `json:"origin"`
 	LocalStorage []StorageEntry  `json:"localStorage"`
 	IndexedDB    json.RawMessage `json:"indexedDB,omitempty"`
 }
 type StorageEntry struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	rawName, rawValue           json.RawMessage
+	originalName, originalValue string
+	Name                        string `json:"name"`
+	Value                       string `json:"value"`
 }
 type ClientEnvironment struct {
 	UserAgent string   `json:"userAgent,omitempty"`
@@ -160,25 +172,37 @@ func nonemptyJSON(raw json.RawMessage) bool {
 	return v != "" && v != "null" && v != "[]"
 }
 func ValidateStorageState(state StorageState, public bool) error {
+	if state.StorageVersion != 0 && state.StorageVersion != StorageTransferVersion {
+		return errors.New("unsupported storage transfer version")
+	}
 	body, err := json.Marshal(state)
 	if err != nil || len(body) > maxStorageBytes || len(state.Cookies) > 2048 || len(state.Origins) > maxStorageOrigins {
 		return errors.New("storage exceeds the handoff budget")
 	}
 	seen := map[string]bool{}
 	for _, o := range state.Origins {
-		if !validStateOrigin(o.Origin, public) || seen[o.Origin] || len(o.LocalStorage) > 16384 {
+		scopeKey := o.Origin
+		if o.Partition != nil {
+			if state.StorageVersion != StorageTransferVersion || !validStateOrigin(o.Partition.TopLevelSite, public) {
+				return errors.New("invalid storage partition")
+			}
+			raw, _ := json.Marshal(o.Partition)
+			scopeKey += string(raw)
+		}
+		if !validStateOrigin(o.Origin, public) || seen[scopeKey] || len(o.LocalStorage) > 16384 {
 			return errors.New("invalid storage origin")
 		}
-		seen[o.Origin] = true
-		if err := validateIndexedDB(o.IndexedDB); err != nil {
+		seen[scopeKey] = true
+		if err := validateIndexedDB(o.IndexedDB, state.StorageVersion); err != nil {
 			return err
 		}
 		keys := map[string]bool{}
 		for _, v := range o.LocalStorage {
-			if keys[v.Name] || len(v.Name) > 65536 || len(v.Value) > maxStorageBytes {
+			nameKey := v.nameKey()
+			if keys[nameKey] || len(nameKey)/2 > 65536 || len(v.valueJSON()) > maxStorageBytes {
 				return errors.New("invalid localStorage entry")
 			}
-			keys[v.Name] = true
+			keys[nameKey] = true
 		}
 	}
 	for _, c := range state.Cookies {
@@ -300,27 +324,23 @@ func (s *Session) importStorageLocked(state StorageState) error {
 			return err
 		}
 	}
-	if len(state.Origins) == 0 {
-		return nil
-	}
-	return s.storagePage(func(ctx context.Context, c *chromedp.Target) error {
-		for _, o := range state.Origins {
-			if s.public {
-				u, _ := url.Parse(o.Origin)
-				if _, err := s.engine.webProxy.resolve(ctx, u.Hostname()); err != nil {
-					return errors.New("storage origin is not public")
-				}
+	for _, o := range state.Origins {
+		if s.public {
+			u, _ := url.Parse(o.Origin)
+			if _, err := s.engine.webProxy.resolve(ctx, u.Hostname()); err != nil {
+				return errors.New("storage origin is not public")
 			}
-			if _, err := chromedp.Navigate(o.Origin+"/")(ctx, c); err != nil {
-				return err
-			}
-			if err := s.restoreStorageOrigin(ctx, c, o); err != nil {
-				return err
-			}
-			s.rememberOrigin(o.Origin, false)
 		}
-		return nil
-	})
+		err := s.withStorageScope(o, func(ctx context.Context, c *chromedp.Target, execution runtime.ExecutionContextID) error {
+			return s.restoreStorageOrigin(ctx, c, o, state.StorageVersion, execution)
+		})
+		if err != nil {
+			return err
+		}
+		s.rememberOrigin(o.Origin, false)
+		s.rememberStorageScope(o)
+	}
+	return nil
 }
 
 // StorageState exports cookies and all observed origins without closing or
@@ -328,21 +348,14 @@ func (s *Session) importStorageLocked(state StorageState) error {
 func (s *Session) StorageState() (StorageState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := StorageState{Cookies: []StorageCookie{}, Origins: []StorageOrigin{}}
+	out := StorageState{StorageVersion: StorageTransferVersion, Cookies: []StorageCookie{}, Origins: []StorageOrigin{}}
 	if s.contextClosed() {
 		return out, ErrClosed
 	}
-	s.stateMu.Lock()
-	if s.storageOverflow {
-		s.stateMu.Unlock()
-		return out, errors.New("too many storage origins to transfer")
+	scopes, err := s.observedStorageScopes()
+	if err != nil {
+		return out, err
 	}
-	origins := make([]string, 0, len(s.origins))
-	for o := range s.origins {
-		origins = append(origins, o)
-	}
-	s.stateMu.Unlock()
-	sort.Strings(origins)
 	ctx, cancel := s.contextTimeout()
 	defer cancel()
 	cookies, err := cdp.Call(ctx, chromedp.FromContext(s.root).Browser, storage.GetCookies, storage.GetCookiesParams{BrowserContextID: s.id})
@@ -381,23 +394,25 @@ func (s *Session) StorageState() (StorageState, error) {
 		}
 		return a.CrossSiteAncestor != nil && b.CrossSiteAncestor != nil && !*a.CrossSiteAncestor && *b.CrossSiteAncestor
 	})
-	if len(origins) > 0 {
-		err = s.storagePage(func(ctx context.Context, c *chromedp.Target) error {
-			for _, origin := range origins {
-				if !validStateOrigin(origin, s.public) {
-					return errors.New("storage origin cannot be transferred")
-				}
-				if _, e := chromedp.Navigate(origin+"/")(ctx, c); e != nil {
-					return e
-				}
-				state, e := s.collectStorageOrigin(ctx, c, origin)
-				if e != nil {
-					return e
-				}
-				out.Origins = append(out.Origins, state)
+	for _, scope := range scopes {
+		if !validStateOrigin(scope.Origin, s.public) {
+			return out, errors.New("storage origin cannot be transferred")
+		}
+		err = s.withStorageScope(scope, func(ctx context.Context, c *chromedp.Target, execution runtime.ExecutionContextID) error {
+			state, e := s.collectStorageOrigin(ctx, c, scope.Origin, execution)
+			if e != nil {
+				return e
 			}
+			state.Partition = scope.Partition
+			if state.codecVersion != StorageTransferVersion {
+				out.StorageVersion = 0
+			}
+			out.Origins = append(out.Origins, state)
 			return nil
 		})
+		if err != nil {
+			return out, err
+		}
 	}
 	if err != nil {
 		return out, err
@@ -478,7 +493,10 @@ func (s *Session) HasOpenSockets() bool {
 
 // StorageCanReturn is the same conservative origin/cookie gate used by the
 // existing client-first idle handoff. Explicit returns may retain more state.
-func StorageCanReturn(raw string, state StorageState) bool {
+func StorageCanReturn(raw string, state StorageState, versions ...int) bool {
+	if len(versions) > 0 && versions[0] == StorageTransferVersion {
+		return state.StorageVersion == StorageTransferVersion && originOf(raw) != ""
+	}
 	if ClientStorageTransferable(state) != nil {
 		return false
 	}
@@ -506,7 +524,8 @@ func StorageCanReturn(raw string, state StorageState) bool {
 // CanReturnToClient never changes ownership. It rejects state that an idle
 // reload would lose. The HTTP layer also checks viewer activity and serializes
 // export/close behind user actions.
-func (t *Tab) CanReturnToClient() (bool, error) {
+func (t *Tab) CanReturnToClient(versions ...int) (bool, error) {
+	v2 := len(versions) > 0 && versions[0] == StorageTransferVersion
 	ok := false
 	err := t.withTab(func() error {
 		s := t.session
@@ -514,7 +533,7 @@ func (t *Tab) CanReturnToClient() (bool, error) {
 			return nil
 		}
 		s.stateMu.Lock()
-		multiple := s.multipleOrigins || s.storageOverflow
+		multiple := (!v2 && s.multipleOrigins) || s.storageOverflow
 		s.stateMu.Unlock()
 		if multiple {
 			return nil
@@ -553,6 +572,9 @@ func (t *Tab) CanReturnToClient() (bool, error) {
    }
    return true;
   })()`
+		if v2 {
+			code = strings.Replace(code, "if(typeof indexedDB.databases!=='function'||(await indexedDB.databases()).length)return false;", "if(typeof indexedDB.databases!=='function')return false;", 1)
+		}
 		result, err := cdp.Call(ctx, chromedp.FromContext(t.ctx).Target, runtime.Evaluate, runtime.EvaluateParams{Expression: code, AwaitPromise: &yes, ReturnByValue: &yes, Timeout: 5000})
 		if err != nil {
 			return err

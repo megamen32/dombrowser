@@ -72,6 +72,7 @@ type Session struct {
 	environment     ClientEnvironment
 	stateMu         sync.Mutex
 	origins         map[string]struct{}
+	storageScopes   storageScopeRegistry
 	storageOverflow bool
 	firstOrigin     string
 	multipleOrigins bool
@@ -317,7 +318,16 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 		cancel()
 		return nil, err
 	}
-	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error { return t.configureFrameTarget(ctx, client) }))
+	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+		if err := t.configureFrameTarget(ctx, client); err != nil {
+			return err
+		}
+		tree, err := cdp.Call(ctx, client, page.GetFrameTree, cdp.Empty{})
+		if err == nil {
+			t.observeStorageTree(ref, tree.FrameTree)
+		}
+		return err
+	}))
 	if err != nil {
 		cancel()
 		t.closeFrames()

@@ -4,7 +4,7 @@ import {clientLimit} from '../../engine/admission.mjs';
 // public network policy, and the active Scramjet site has its own origin.
 import http from 'node:http';
 import {readFile,mkdir,chmod,unlink} from 'node:fs/promises';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
@@ -14,6 +14,8 @@ import {recentSites} from '../../engine/home.mjs';
 import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState} from './handoff.mjs';
 import {createGoBackend} from './go-backend.mjs';
+import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
+import {patchScramjetStorageSource} from './storage-bridge.js';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
 const base=process.env.CLIENT_FIRST_ORIGIN;
@@ -24,7 +26,7 @@ const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
-const liveOptions={owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.autoReturned&&s.returnURL?{return_url:s.returnURL}:{})}:{};}};
+const liveOptions={owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
 const {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown,capacity}=goBackend||await import('../../engine/browser.mjs');
@@ -33,11 +35,30 @@ const live=goBackend?.live||(await import('../../engine/live-view.mjs')).createL
 const root=new URL('.',import.meta.url);
 const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
+ ['/storage-transfer.js',['../../engine/storage-transfer.js','text/javascript; charset=utf-8']],
+ ['/storage-bridge.js',['storage-bridge.js','text/javascript; charset=utf-8']],
+ ['/cookie-bridge.mjs',['cookie-bridge.mjs','text/javascript; charset=utf-8']],
  ['/sw.js',['sw.js','text/javascript; charset=utf-8']],
  ['/scramjet/scramjet.js',['node_modules/@mercuryworkshop/scramjet/dist/scramjet.js','text/javascript']],
  ['/scramjet/scramjet.wasm',['node_modules/@mercuryworkshop/scramjet/dist/scramjet.wasm','application/wasm']],
  ...['api','sw','inject'].map(k=>['/controller/controller.'+k+'.js',['node_modules/@mercuryworkshop/scramjet-controller/dist/controller.'+k+'.js','text/javascript']])
 ]);
+const transformedAssets=new Map();
+async function clientAsset(path,file){
+ if(path!=='/scramjet/scramjet.js'&&!path.startsWith('/controller/'))return readFile(new URL(file,root));
+ if(!transformedAssets.has(path)){
+  const raw=await readFile(new URL(file,root));
+  if(!COOKIE_ASSET_SHA256[path]||createHash('sha256').update(raw).digest('hex')!==COOKIE_ASSET_SHA256[path])throw Error('Pinned Scramjet asset changed');
+  let source=raw.toString('utf8');
+  source=transformCookieAsset(path,source);
+  if(path==='/scramjet/scramjet.js')source=patchScramjetStorageSource(source);
+  transformedAssets.set(path,source);
+ }
+ return transformedAssets.get(path);
+}
+// Reject npm asset drift before accepting any browser session.
+for(const [path,[file]] of assets)if(path==='/scramjet/scramjet.js'||path.startsWith('/controller/'))await clientAsset(path,file);
+const clientAssetVersion=createHash('sha256').update(await readFile(new URL('sw.js',root))).update(JSON.stringify([...transformedAssets].sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
 const staticHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
 const json=(res,status,value)=>{res.writeHead(status,{...staticHeaders,'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))};
 function webURL(raw){
@@ -118,10 +139,20 @@ function chromePreferences(p){
  const coord=n=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):1;
  return {tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
 }
+function convertedReturn(url,storage){
+ const result=fromStorageState(url,storage);
+ if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
+ return result;
+}
+async function stageClientReturn(s,id,idleMs=0){
+ const prepared=await goBackend.prepareHandoff(owner,id,convertedReturn,{idleMs});
+ if(s.returnRevision!==prepared.revision){
+  s.returnRevision=prepared.revision;s.returnScope=randomUUID();s.bootstrap=prepared.result;s.failedReturnRevision=undefined;
+ }
+ return prepared.result;
+}
 async function returnClient(id,data={},idleMs=0){
- if(data.discardUnsupportedStorage!==undefined&&typeof data.discardUnsupportedStorage!=='boolean')throw Error('Invalid storage discard consent');
- const discardUnsupportedStorage=data.discardUnsupportedStorage===true;
- if(discardUnsupportedStorage&&idleMs>0)throw Error('Storage discard consent requires a manual return');
+ if(Object.hasOwn(data,'discardUnsupportedStorage'))throw Error('Storage discard is not supported');
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
@@ -130,19 +161,51 @@ async function returnClient(id,data={},idleMs=0){
  try{
   s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);
   s.chrome=chromePreferences(data.chrome)||s.chrome;
-  const state=await returnHandoff(owner,id,(url,storage)=>{
-   const result=fromStorageState(url,storage);
-   if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
-   return result;
-  },{idleMs,discardUnsupportedStorage});
-  // Rotate the client capability; the old local executor cannot resume.
-  sessions.delete(s.token);
-  s.token=capability(32);
-  s.phase='new';s.instance=undefined;s.url=state.url;s.bootstrap=state;
-  s.viewerURL=undefined;s.returnURL=base+'/#'+s.token;s.autoReturned=Boolean(idleMs);
+  const staged=typeof goBackend?.prepareHandoff==='function';
+  const state=staged?await stageClientReturn(s,id,idleMs):await returnHandoff(owner,id,convertedReturn,{idleMs});
+  // Rotate the old local capability. In Go mode this only prepares the
+  // transfer: the original browser survives until the client restore ACK.
+  sessions.delete(s.token);s.token=capability(32);
+  s.phase=staged?'returning':'new';s.instance=undefined;s.url=state.url;s.bootstrap=state;
+  if(!staged)s.storageScope=randomUUID();
+  s.returnURL=base+'/#'+s.token;s.autoReturned=Boolean(idleMs);
   sessions.set(s.token,s);
   return {viewer_url:s.returnURL};
  }finally{s.handoff=false}
+}
+async function completeReturn(req,res,s){
+ const {revision}=await body(req,8192);
+ if(typeof revision!=='string'||revision.length>128)return json(res,409,{error:'Invalid return revision',code:'return_revision'});
+ if(s.phase==='client'&&s.completedReturnRevision===revision)return json(res,200,{phase:'client',storageScope:s.storageScope});
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'return_busy'});
+ if(s.phase!=='returning'||s.returnRevision!==revision)return json(res,409,{error:'Return revision changed',code:'return_restage'});
+ s.handoff=true;
+ try{
+  const state=await goBackend.commitHandoff(owner,s.serverId,revision);
+  s.storageScope=s.returnScope;s.bootstrap=state;s.phase='client';s.completedReturnRevision=revision;
+  return json(res,200,{phase:'client',storageScope:s.storageScope});
+ }catch(e){
+  if(e.code==='return_restage'){
+   // The adapter confirmed cancellation and a live source. Keep the old
+   // local scope until the replacement has been restored and acknowledged.
+   s.failedReturnRevision=revision;s.returnRevision=undefined;
+   return json(res,409,{error:'Site state changed; restoring the current state',code:'return_restage'});
+  }
+  return json(res,503,{error:'Browser return is still completing; staged data is retained',code:'return_pending'});
+ }finally{s.handoff=false}
+}
+async function cancelReturn(req,res,s){
+ const {revision}=await body(req,8192);
+ if(typeof revision!=='string'||!revision||revision.length>128)return json(res,409,{error:'Invalid return revision',code:'return_revision'});
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'return_busy'});
+ if(s.phase!=='returning'||(s.returnRevision!==revision&&s.failedReturnRevision!==revision))return json(res,409,{error:'Return revision changed',code:'return_revision'});
+ s.handoff=true;
+ try{
+  if(s.failedReturnRevision!==revision)await goBackend.cancelHandoff(owner,s.serverId,revision);
+  s.phase='transferred';s.bootstrap=undefined;s.returnURL=undefined;s.returnRevision=undefined;s.returnScope=undefined;s.autoReturned=false;s.failedReturnRevision=undefined;s.returnFailure='Не удалось восстановить данные в локальном браузере. Серверная сессия сохранена.';
+  return json(res,200,{viewer_url:s.viewerURL});
+ }catch{return json(res,503,{error:'Browser return must finish with its staged data',code:'return_pending'});}
+ finally{s.handoff=false}
 }
 async function handoff(req,res,s){
  if(!handoffEnabled)return json(res,503,{error:'Server handoff is not enabled yet'});
@@ -153,15 +216,16 @@ async function handoff(req,res,s){
  let opened;
  try{
   const state=await body(req);
+  if(goBackend&&(state.storageVersion!==2||state.storageScope!==s.storageScope||!Array.isArray(state.origins)))throw Error('Versioned client storage and its session scope are required');
   s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);
   s.chrome=chromePreferences(state.chrome)||s.chrome;
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
-  const storageState=toStorageState(state,url.origin);
+  const storageState=toStorageState(state,url.origin,{legacy:!goBackend});
   opened=await openHandoff(owner,{url:url.href},storageState,mode,state.environment);
   if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff committed',new URL(opened.url).hostname);
   if(s.serverId)serverSessions.delete(s.serverId);
-  s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;s.autoReturned=false;s.nextIdleCheck=0;
+  s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;s.autoReturned=false;s.nextIdleCheck=0;s.returnRevision=undefined;s.returnScope=undefined;s.completedReturnRevision=undefined;s.failedReturnRevision=undefined;s.returnFailure=undefined;
   serverSessions.set(s.serverId,s);
   s.viewerURL=live.link(opened.session_id);s.phase='transferred';
   return json(res,200,{viewer_url:s.viewerURL});
@@ -193,19 +257,27 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(req.method==='GET'&&assets.has(path)){
    const [file,mime]=assets.get(path);
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
-   return res.end(await readFile(new URL(file,root)));
+   return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/transport','/handoff'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(req.method!=='POST'||!['/hello','/transport','/handoff','/complete-return','/cancel-return'].includes(path))return json(res,404,{error:'Unknown client route'});
   const s=auth(req);if(!s)return json(res,401,{error:'Client link expired or invalid'});
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
   if(path==='/hello'){
    if(s.phase==='transferred')return json(res,200,{phase:s.phase,viewer_url:s.viewerURL});
    if(s.handoff||(s.instance!==instance&&s.inFlight))return json(res,409,{error:'Previous client is still busy'});
-   s.phase='client';s.instance=instance;
-   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{})});
+   if(s.phase==='returning'){
+    s.handoff=true;
+    try{await stageClientReturn(s,s.serverId);}
+    catch{return json(res,503,{error:'Could not prepare browser state; the staged copy is retained'});}
+    finally{s.handoff=false}
+   }else s.phase='client';
+   s.instance=instance;
+   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{})});
   }
   if(s.instance!==instance)return json(res,409,{error:'A newer client opened this link'});
+  if(path==='/complete-return')return completeReturn(req,res,s);
+  if(path==='/cancel-return')return cancelReturn(req,res,s);
   if(path==='/transport'){if(s.phase==='client')s.bootstrap=undefined;return transport(req,res,s);}
   return handoff(req,res,s);
  }catch(e){if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
@@ -218,7 +290,7 @@ async function mint(req,res){
   if(url)await resolvePublic(url.hostname);
   if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
   const token=capability(32);
-  sessions.set(token,{token,url:url?.href||'',phase:'new',expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
+  sessions.set(token,{token,url:url?.href||'',phase:'new',storageScope:randomUUID(),expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
   json(res,200,{url:base+'/#'+token,expires_in:lifetime/1000});
  }catch(e){json(res,400,{error:'Cannot open this URL'})}
 }

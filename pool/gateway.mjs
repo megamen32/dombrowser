@@ -144,9 +144,9 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     const front=host===hosts.mirror&&clientViewKey&&['/view-api/hello','/view-api/return-client'].includes(pathname)?viewerFrontRoute(req.headers.authorization):null;
     if(front&&!verifyViewToken(clientViewKey,req.headers.authorization.slice(5),Math.floor(Date.now()/1000)))return err(res,401,'Invalid viewer routing capability');
     target=front?{kind:'client',route:front}:{kind:host===hosts.mcp?'mcp':engineSecret!==undefined?undefined:'client',route};
-   }else if(host===hosts.client&&req.method==='GET'&&['/','/viewer.js','/sw.js','/scramjet/scramjet.js','/scramjet/scramjet.wasm','/controller/controller.api.js','/controller/controller.sw.js','/controller/controller.inject.js'].includes(pathname)){
+   }else if(host===hosts.client&&req.method==='GET'&&['/','/viewer.js','/storage-transfer.js','/storage-bridge.js','/cookie-bridge.mjs','/sw.js','/scramjet/scramjet.js','/scramjet/scramjet.wasm','/controller/controller.api.js','/controller/controller.sw.js','/controller/controller.inject.js'].includes(pathname)){
     target={kind:'client'};
-   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff'].includes(pathname)){
+   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff','/complete-return','/cancel-return'].includes(pathname)){
     const route=clientRoute(req.headers.authorization);
     if(!route)return err(res,401,'Invalid client routing capability');target={kind:'client',route};
    }else if(host===hosts.resource&&['GET','HEAD'].includes(req.method)){

@@ -2,6 +2,7 @@
 // the original Node adapter and gateway, binary viewer frames, then release.
 // Run inside a dedicated memory-limited cgroup; this never touches live units.
 import assert from 'node:assert/strict';
+import {createStorageReturnConsumer} from './storage-return-consumer.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
@@ -33,7 +34,7 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),children=[],res
 const assetNames=['viewer.html','widget.html','rewrite.js','storage.js','frame-dom.js','media-control.js','pixel-geometry.js'];
 const assetHashes=Object.fromEntries(await Promise.all(assetNames.map(async name=>[name,createHash('sha256').update(await readFile(join(assets,name))).digest('hex')])));
 const report={phase:'startup',scenario:`100 allocated local clients;${serverCount} real server handoffs;2 Go workers on one host`,started:new Date().toISOString(),binary_sha256:createHash('sha256').update(await readFile(binary)).digest('hex'),canonical_assets_sha256:assetHashes};
-let directory,gateway,diagnosticMetrics;
+let directory,gateway,diagnosticMetrics,consumer;
 const upstreamErrors=[];
 const wireStats={frames:0,bytes:0,textFrames:0,textBytes:0},socketFrames=new Map();
 let handoffsCompleted=0;
@@ -79,7 +80,7 @@ try{
  diagnosticMetrics=async()=>{const cgroupBytes=await cgroupMemory(),tasks=await cgroupTasks();return{cgroupBytes,tasks,workers:await Promise.all(workers.map(async w=>{const state={chromeProcesses:chromeCount(w.process.pid),exitCode:w.process.exitCode};try{const s=await json(w.url+'/internal/metrics','Bearer '+mcpSecret,undefined,undefined,5000);Object.assign(state,{capacity:s.capacity,publicProxy:s.publicProxy,chromiumRunning:s.chromiumRunning,goHeapBytes:s.goHeapBytes})}catch(e){state.error=failureForReport(e)}return state}))}};
  report.phase='local';
  const clients=[];
- for(let i=0;i<100;i++){const local=await mint(control,target),instance=randomUUID();await json(clientURL+'/hello','Client '+token(local),{},instance);clients.push({local,instance})}
+ for(let i=0;i<100;i++){const local=await mint(control,target),instance=randomUUID();const hello=await json(clientURL+'/hello','Client '+token(local),{},instance);clients.push({local,instance,storageScope:hello.storageScope})}
  let stats=await metrics();assert.ok(stats.every(s=>!s.chromiumRunning&&s.sessions.length===0));
  assert.equal(chromeCount(frontend.pid),0);
  const initialChrome=workers.map(w=>chromeCount(w.process.pid));assert.ok(initialChrome.every(n=>n===0));
@@ -87,7 +88,7 @@ try{
  console.log('PASS100 local capabilities allocate0 server Chromium contexts');
  const latency=[];
  report.phase='handoff';
- await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const opened=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storage:[],mode:'pixels'},c.instance);latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
+ await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const opened=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storageVersion:2,storageScope:c.storageScope,origins:[],mode:'pixels'},c.instance);latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
  report.phase='viewers';
  let frames=0;await parallel(clients.slice(0,serverCount),4,async c=>{c.session=await binaryFrame(c.viewer);frames++});
  const holdStart=Date.now(),samples=[];
@@ -131,14 +132,17 @@ try{
  console.log(`PASS${100-serverCount} local +${serverCount} server contexts across2 workers;${simultaneousViewers} simultaneous binary viewer streams; Node owns0 Chromium`);
  for(const ws of sockets)ws.terminate();sockets.clear();
  report.phase='return';
- await parallel(clients.slice(0,serverCount),4,async c=>{const returned=await json(mirrorURL+'/view-api/return-client','View '+token(c.viewer),{});assert.ok(returned.viewer_url)});
+ consumer=await createStorageReturnConsumer();
+ await parallel(clients.slice(0,serverCount),4,async c=>{const returned=await json(mirrorURL+'/view-api/return-client','View '+token(c.viewer),{});assert.ok(returned.viewer_url);await consumer.complete(returned.viewer_url)});
+ await consumer.close();consumer=null;
  await until(async()=>{const s=await metrics();return s.every(x=>!x.chromiumRunning&&x.capacity.sessions===0)&&workers.every(w=>chromeCount(w.process.pid)===0)},'empty workers did not release Chromium',30000);
- report.released={serverContexts:0,workerChromiumProcesses:workers.map(w=>chromeCount(w.process.pid)),cgroupBytes:await cgroupMemory()};report.finished=new Date().toISOString();report.phase='complete';report.success=true;
+ report.released={serverContexts:0,restoredClients:serverCount,restoration:'original viewer, native scoped readback and commit acknowledgement',workerChromiumProcesses:workers.map(w=>chromeCount(w.process.pid)),cgroupBytes:await cgroupMemory()};report.finished=new Date().toISOString();report.phase='complete';report.success=true;
  console.log(`PASS all${serverCount} contexts returned; both shared Chromium processes released`);
  console.log(reportJSON(report));
  if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,reportJSON(report)+'\n');
 }catch(error){report.success=false;report.failure={...failureForReport(error),handoffsCompleted,upstreamErrors,processes:children.map((p,index)=>({index,pid:p.pid,exitCode:p.exitCode,signalCode:p.signalCode}))};try{report.failure.state=await diagnosticMetrics?.()}catch(e){report.failure.diagnosticsError=failureForReport(e)}console.error(reportJSON(report));if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,reportJSON(report)+'\n');process.exitCode=1}
 finally{
+ await consumer?.close();
  for(const s of sockets)s.terminate();
  for(const p of children.reverse()){if(p.exitCode!==null||p.signalCode!==null)continue;const exited=once(p,'exit');p.kill('SIGTERM');await Promise.race([exited,delay(8000)]);if(p.exitCode===null&&p.signalCode===null){p.kill('SIGKILL');await exited}}
  for(const s of [gateway?.server,gateway?.control])if(s?.listening){s.closeAllConnections();await new Promise(r=>s.close(r))}

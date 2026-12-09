@@ -195,7 +195,7 @@ func returnDisposalFixture(t *testing.T, mixed bool) (*engine.Engine, *stage, st
 	if mixed {
 		_, err := st.tabs[st.active].Evaluate("(()=>{document.cookie='isolated-return=retained; Path=/; Secure; SameSite=None; Partitioned';return new Promise((resolve,reject)=>{const r=indexedDB.open('sealed-return',1);r.onupgradeneeded=()=>r.result.createObjectStore('records',{keyPath:'id'});r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({id:'retained',revision:1});tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=()=>reject(tx.error)}})})()")
 		if err != nil {
-			t.Fatal("seed real unsupported state for explicit consent", err)
+			t.Fatal("seed real rich state for v2 transfer", err)
 		}
 		state := returnFixtureState(t, st)
 		hasIDB, hasPartitioned := false, false
@@ -206,7 +206,7 @@ func returnDisposalFixture(t *testing.T, mixed bool) (*engine.Engine, *stage, st
 			hasPartitioned = hasPartitioned || len(cookie.PartitionKey) > 0
 		}
 		if !hasIDB || !hasPartitioned {
-			t.Fatal("explicit-consent fixture did not create both unsupported storage types")
+			t.Fatal("versioned fixture did not create both rich storage types")
 		}
 	}
 	return e, s, opened.ID, st, gate
@@ -215,11 +215,15 @@ func returnDisposalFixture(t *testing.T, mixed bool) (*engine.Engine, *stage, st
 func TestClientReturnRetainsSealedTicketDuringDisposal(t *testing.T) {
 	for _, finish := range []string{"commit_retry", "reaper"} {
 		t.Run(finish, func(t *testing.T) {
-			discard := finish == "reaper"
-			e, s, id, st, gate := returnDisposalFixture(t, discard)
-			// Exercise both manual consent modes without changing the existing
-			// mixed-state/default-refusal and pre-sealing drift contracts.
-			prepare := map[string]any{"session_id": id, "discardUnsupportedStorage": discard}
+			mixed := finish == "reaper"
+			e, s, id, st, gate := returnDisposalFixture(t, mixed)
+			// Exercise legacy ordinary and v2 rich payloads through the same
+			// sealed retry/receipt lifecycle, without dropping any data.
+			prepare := map[string]any{"session_id": id}
+			if mixed {
+				prepare["storageTransferVersion"] = 2
+			}
+			original := returnFixtureState(t, st)
 			prepared := clientCall(s, "prepare-return", prepare, clientTestSecret)
 			var payload struct {
 				Token string              `json:"return_token"`
@@ -229,8 +233,8 @@ func TestClientReturnRetainsSealedTicketDuringDisposal(t *testing.T) {
 				!bytes.Contains(prepared.Body.Bytes(), []byte("still-retained")) {
 				t.Fatal("prepare did not export the actual owned cookie and localStorage")
 			}
-			if err := engine.ClientStorageTransferable(payload.State); err != nil {
-				t.Fatal("prepared transfer still contains unsupported state", err)
+			if !bytes.Equal(returnFixtureJSON(t, original), returnFixtureJSON(t, payload.State)) {
+				t.Fatal("prepared transfer omitted actual browser storage")
 			}
 			args := map[string]any{"session_id": id, "return_token": payload.Token}
 			gate.blocked.Store(true)
@@ -290,9 +294,13 @@ func TestClientReturnRetainsSealedTicketDuringDisposal(t *testing.T) {
 			}
 			st.mu.Unlock()
 			assertPayload("expired preparation clock")
-			otherMode := clientCall(s, "prepare-return", map[string]any{"session_id": id, "discardUnsupportedStorage": !discard}, clientTestSecret)
+			otherRequest := map[string]any{"session_id": id}
+			if !mixed {
+				otherRequest["storageTransferVersion"] = 2
+			}
+			otherMode := clientCall(s, "prepare-return", otherRequest, clientTestSecret)
 			if otherMode.Code != 409 {
-				t.Errorf("sealed return leaked across consent modes: HTTP %d", otherMode.Code)
+				t.Errorf("sealed return leaked across codec versions: HTTP %d", otherMode.Code)
 			}
 			automatic := clientCall(s, "prepare-return", map[string]any{"session_id": id, "idleMs": 1}, clientTestSecret)
 			if automatic.Code != 409 {
