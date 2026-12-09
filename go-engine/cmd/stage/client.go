@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ import (
 )
 
 const returnBudget = 6 * 1024 * 1024
+
+var errReturnDisposalPending = errors.New("browser return disposal is pending; retry the same ticket")
 
 type returnState struct {
 	Token                     string              `json:"return_token"`
@@ -26,6 +29,7 @@ type returnState struct {
 	Idle                      time.Duration       `json:"-"`
 	stateJSON                 []byte
 	discardUnsupportedStorage bool
+	closing                   bool
 }
 type returnReceipt struct {
 	token   string
@@ -61,7 +65,7 @@ func (s *stage) configureClient(secret string) error {
 }
 
 func (st *session) clearExpiredReturn() {
-	if st.returning != nil && time.Now().After(st.returning.Expires) {
+	if st.returning != nil && !st.returning.closing && time.Now().After(st.returning.Expires) {
 		st.returning = nil
 	}
 }
@@ -79,7 +83,11 @@ func (s *stage) lockClient(id string) (*session, error) {
 		return nil, errors.New("unknown client-first browser session")
 	}
 	st.clearExpiredReturn()
-	st.syncTabs()
+	// A sealed return retains its validated payload while only disposal is
+	// pending. Its browser handle is already closed to ordinary tab access.
+	if st.returning == nil || !st.returning.closing {
+		st.syncTabs()
+	}
 	return st, nil
 }
 
@@ -190,13 +198,23 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		}
 		writeJSON(w, map[string]any{"session_id": a.SessionID, "return_token": prepared.Token, "url": prepared.URL, "storageState": prepared.State})
 	case "cancel-return":
+		if st.returning != nil && st.returning.closing {
+			problem(w, 409, errors.New("browser return is already closing and cannot be cancelled"))
+			return true
+		}
 		if st.returning != nil && sameToken(st.returning.Token, a.Token) {
 			st.returning = nil
 		}
 		writeJSON(w, map[string]bool{"cancelled": true})
 	case "commit-return":
 		if err := s.commitReturn(a.SessionID, st, a.Token); err != nil {
-			problem(w, 409, err)
+			if errors.Is(err, errReturnDisposalPending) {
+				// This static response keeps the adapter's converted payload
+				// and exact ticket without exposing a backend CDP error.
+				problem(w, 503, errReturnDisposalPending)
+			} else {
+				problem(w, 409, err)
+			}
 			return true
 		}
 		writeJSON(w, map[string]bool{"closed": true})
@@ -283,6 +301,9 @@ func (s *stage) commitReturn(id string, st *session, ticket string) error {
 	if p == nil || !sameToken(p.Token, ticket) {
 		return errors.New("return preparation expired or changed")
 	}
+	if p.closing {
+		return s.finishReturnClose(id, st, p)
+	}
 	fail := func(err error) error { st.returning = nil; return err }
 	if st.activity != p.Activity || len(st.tabs) != 1 || st.browser.PendingWrites() != 0 {
 		return fail(errors.New("browser changed during transfer; retry"))
@@ -325,8 +346,18 @@ func (s *stage) commitReturn(id string, st *session, ticket string) error {
 	if err := s.saveSessionProfile(st); err != nil {
 		return fail(err)
 	}
+	// All drift, idle and profile checks passed. Close makes the browser
+	// unavailable locally even when remote disposal times out, so keep this
+	// transaction until closure is confirmed instead of discarding its data.
+	p.closing = true
+	return s.finishReturnClose(id, st, p)
+}
+
+// The caller holds st.mu and has already sealed p. A retry or the reaper
+// confirms only disposal; it must not re-read a locally closed browser.
+func (s *stage) finishReturnClose(id string, st *session, p *returnState) error {
 	if err := st.browser.Close(); err != nil {
-		return fail(err)
+		return fmt.Errorf("%w: %v", errReturnDisposalPending, err)
 	}
 	st.closed = true
 	st.returning = nil
@@ -335,7 +366,7 @@ func (s *stage) commitReturn(id string, st *session, ticket string) error {
 	// Publish the receipt and remove the live session atomically. Otherwise a
 	// retry could observe neither while the first commit is completing.
 	s.pruneReturnsLocked()
-	s.returns[id] = returnReceipt{token: ticket, expires: time.Now().Add(time.Minute)}
+	s.returns[id] = returnReceipt{token: p.Token, expires: time.Now().Add(time.Minute)}
 	if s.sessions[id] == st {
 		delete(s.sessions, id)
 	}

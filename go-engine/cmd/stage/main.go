@@ -374,6 +374,12 @@ func (s *stage) createWithPolicy(mcpOwned bool, url string, state *engine.Storag
 }
 
 func (s *stage) expire(id string, st *session) {
+	if p := st.returning; p != nil && p.closing {
+		if err := s.finishReturnClose(id, st, p); err != nil {
+			log.Printf("return disposal pending: %v", err)
+		}
+		return
+	}
 	if !st.closed {
 		if err := s.saveSessionProfile(st); err != nil {
 			log.Printf("profile checkpoint failed; browser kept open: %v", err)
@@ -452,6 +458,15 @@ func (s *stage) reapSessions() {
 			if stopping {
 				return
 			}
+			continue
+		}
+		// A sealed return must publish the same receipt when reaping finishes
+		// its disposal, so the adapter can recover its converted payload.
+		if p := st.returning; p != nil && p.closing {
+			if err := s.finishReturnClose(id, st, p); err != nil {
+				log.Printf("return disposal retry: %v", err)
+			}
+			st.mu.Unlock()
 			continue
 		}
 		// Keep both the retry handle and its admission slot until disposal is

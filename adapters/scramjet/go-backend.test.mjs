@@ -259,3 +259,47 @@ test('Go adapter manually recovers an uncertain automatic return using the origi
  assert.equal(commits.length,2);
  assert.equal(new Set(commits).size,1);
 });
+
+test('Go adapter retains converted data while confirmed disposal is pending',async t=>{
+ for(const discardUnsupportedStorage of [false,true])await t.test(String(discardUnsupportedStorage),async t=>{
+  const f=await fixture(t);
+  f.control.reject={path:'commit-return',status:503,body:JSON.stringify({error:'browser return disposal is pending; retry the same ticket'})};
+  let conversions=0;
+  const expected={url:'https://example.com/',supportedData:'synthetic-cookie-and-local-storage'};
+  const convert=()=>{conversions++;return expected};
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage}),error=>{
+   assert.equal(error.status,503);
+   assert.equal(error.code,undefined);
+   assert.match(error.message,/Данные для переноса сохранены/);
+   assert.match(error.message,/Повторите переключение/);
+   return true;
+  });
+  assert.equal(f.control.alive,true);
+  const firstCommit=f.calls.find(c=>c.path.endsWith('/commit-return'));
+  assert.ok(firstCommit);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel-return')).length,0);
+  f.control.reject=null;
+  const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage});
+  assert.equal(result,expected,'retry must deliver the retained converted object');
+  assert.equal(conversions,1);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);
+  assert.deepEqual(f.calls.filter(c=>c.path.endsWith('/commit-return')).map(c=>JSON.parse(c.raw).return_token),['test-return-ticket','test-return-ticket']);
+ });
+});
+test('Go adapter maps only the exact pending-disposal commit error',async t=>{
+ const known=JSON.stringify({error:'browser return disposal is pending; retry the same ticket'});
+ const sensitive='private-storage-sentinel';
+ for(const [name,path,body] of [
+  ['prepare is not a closing transaction','prepare-return',known],
+  ['unrecognized commit failure','commit-return',JSON.stringify({error:sensitive})],
+ ])await t.test(name,async t=>{
+  const f=await fixture(t);f.control.reject={path,status:503,body};
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',()=>({})),error=>{
+   assert.equal(error.status,503);
+   assert.equal(error.code,undefined);
+   assert.equal(error.message,'Go browser request failed (HTTP 503)');
+   assert.ok(!error.message.includes(sensitive));
+   return true;
+  });
+ });
+});

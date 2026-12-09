@@ -41,6 +41,11 @@ function engineError(status,action='',body=''){
   message=returnConflicts.get(value?.error)||message;
   if(value?.error==='IndexedDB cannot be returned to the local browser'||value?.error==='partitioned cookies cannot be returned to the local browser')code='unsupported_client_storage';
  }catch{}
+ if(status===503&&action==='commit-return')try{
+  if(JSON.parse(body)?.error==='browser return disposal is pending; retry the same ticket'){
+   message='Серверный браузер ещё завершает закрытие. Данные для переноса сохранены. Повторите переключение.';
+  }
+ }catch{}
  const error=Error(message);
  if(code)error.code=code;
  if(status)error.status=status;

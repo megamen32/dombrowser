@@ -89,7 +89,7 @@ func (e *Engine) launchLocked() error {
 		e.rewriter = r
 	}
 	if len(e.frameSource) > 0 {
-		runner, err := newFrameRunner(root, e.frameSource)
+		runner, err := newFrameRunner(root, e.frameSource, e.rewriter != nil)
 		if err != nil {
 			e.stopBrowserLocked()
 			return fmt.Errorf("load shared frame remapper: %w", err)

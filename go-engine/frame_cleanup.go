@@ -90,23 +90,29 @@ func (t *Tab) processFrameCleanup() {
 			}
 			runner := t.session.frameRunner
 			var releaseErr error
-			releaseCtx, releaseCancel := context.WithTimeout(t.ctx, time.Second)
 			if all {
 				if runner != nil {
-					_, releaseErr = runner.invoke(releaseCtx, "resetFrameTab", t.frameTabKey(), epoch)
+					resetCtx, resetCancel := context.WithTimeout(t.ctx, time.Second)
+					_, releaseErr = runner.invoke(resetCtx, "resetFrameTab", t.frameTabKey(), epoch)
+					resetCancel()
 				}
 				if releaseErr == nil && t.rewriter != nil {
-					_, releaseErr = t.rewriter.invoke(releaseCtx, "releaseRewritePrefix", t.helperResourceKey()+":")
+					// The second helper gets its own bounded attempt; a slow
+					// successful reset must not exhaust the prefix deadline.
+					rewriteCtx, rewriteCancel := context.WithTimeout(t.ctx, time.Second)
+					_, releaseErr = t.rewriter.invoke(rewriteCtx, "releaseRewritePrefix", t.helperResourceKey()+":")
+					rewriteCancel()
 				}
 			} else {
+				releaseCtx, releaseCancel := context.WithTimeout(t.ctx, time.Second)
 				if runner != nil {
 					_, releaseErr = runner.invoke(releaseCtx, "releaseFrameDocument", t.frameTabKey(), string(item.frame), item.identity)
 				}
 				if releaseErr == nil && t.rewriter != nil {
 					releaseErr = t.rewriter.release(item.key)
 				}
+				releaseCancel()
 			}
-			releaseCancel()
 			if releaseErr != nil {
 				h.mu.Lock()
 				if all {
