@@ -22,6 +22,7 @@ async function fixture(t){
    if(req.headers.authorization!=='Engine '+secret){res.writeHead(401).end();return;}
    const b=JSON.parse(raw||'{}'),path=req.url.slice('/internal/client/'.length);
    const answer=x=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(x));
+   if(control.reject?.path===path)return res.writeHead(control.reject.status,{'content-type':'application/json'}).end(control.reject.body);
    if(path==='open'){control.alive=true;return answer({session_id:'fixture-session',url:b.url});}
    if(path==='capacity')return answer({availableContexts:3});
    if(path==='status')return answer({idle:true,closed:!control.alive});
@@ -129,4 +130,132 @@ test('Go adapter cancels failed conversion and retries an uncertain commit with 
  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,prepared);
  assert.equal(f.calls.filter(c=>c.path.endsWith('/commit-return')).length,2);
  assert.throws(()=>f.api.live.link('fixture-session'),/expired/i);
+});
+
+test('Go adapter explains known return conflicts without exposing backend response data',async t=>{
+ const cases=[
+  ['IndexedDB cannot be returned to the local browser',/базу данных сайта/],
+  ['partitioned cookies cannot be returned to the local browser',/изолированных cookies/],
+  ['the page still has active writes; retry when they complete',/ещё отправляет данные/],
+  ['leave one tab open before returning to the client',/одну вкладку/],
+  ['storage changed during transfer; retry',/Повторите переключение/],
+ ];
+ for(const [reason,expected] of cases)await t.test(reason,async t=>{
+  const f=await fixture(t);f.control.reject={path:'prepare-return',status:409,body:JSON.stringify({error:reason})};
+  const response=await fetch(f.origin+'/view-api/return-client',{method:'POST',
+   headers:{Authorization:'View '+f.token,'Content-Type':'application/json'},body:'{}'});
+  assert.equal(response.status,409);
+  const result=await response.json();assert.match(result.error,expected);
+  assert.equal(result.code,/^(IndexedDB|partitioned cookies)/.test(reason)?'unsupported_client_storage':undefined);
+  assert.equal(f.control.alive,true);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/commit-return')).length,0);
+ });
+});
+test('Go adapter keeps unrecognized or non-conflict backend failures generic',async t=>{
+ const secretMarker='private-cookie-query-fragment-marker';
+ const cases=[
+  {status:409,body:JSON.stringify({error:'IndexedDB cannot be returned to the local browser '+secretMarker})},
+  {status:409,body:secretMarker},
+  {status:409,body:JSON.stringify({error:{message:secretMarker}})},
+  {status:503,body:JSON.stringify({error:'IndexedDB cannot be returned to the local browser',secretMarker})},
+ ];
+ for(const [index,item] of cases.entries())await t.test('untrusted backend response '+(index+1),async t=>{
+  const f=await fixture(t);f.control.reject={path:'prepare-return',...item};
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',()=>({})),error=>{
+   assert.equal(error.status,item.status);
+   assert.equal(error.message,'Go browser request failed (HTTP '+item.status+')');
+   assert.equal(error.code,undefined);assert.ok(!error.message.includes(secretMarker));return true;
+  });
+  assert.equal(f.control.alive,true);
+ });
+});
+
+test('Go adapter forwards discard consent only when explicitly true',async t=>{
+ for(const [name,options,expected] of [
+  ['default',{},undefined],['false',{discardUnsupportedStorage:false},undefined],
+  ['explicit',{discardUnsupportedStorage:true},true],
+ ])await t.test(name,async t=>{
+  const f=await fixture(t);
+  await f.api.returnHandoff('owner','fixture-session',(url,state)=>({url,state}),options);
+  const prepared=JSON.parse(f.calls.find(c=>c.path.endsWith('/prepare-return')).raw);
+  assert.equal(prepared.discardUnsupportedStorage,expected);
+  assert.equal(Object.hasOwn(prepared,'discardUnsupportedStorage'),expected===true);
+ });
+});
+test('Go adapter rejects invalid or automatic discard consent before contacting the engine',async t=>{
+ for(const [name,options] of [
+  ['string',{discardUnsupportedStorage:'true'}],['number',{discardUnsupportedStorage:1}],
+  ['null',{discardUnsupportedStorage:null}],['automatic',{idleMs:1000,discardUnsupportedStorage:true}],
+ ])await t.test(name,async t=>{
+  const f=await fixture(t),before=f.calls.length;
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',()=>({}),options),/confirmation|manual|consent/i);
+  assert.equal(f.calls.length,before);
+  assert.equal(f.control.alive,true);
+ });
+});
+test('Go adapter pins discard consent to a pending return ticket',async t=>{
+ for(const original of [false,true])await t.test(String(original),async t=>{
+  const f=await fixture(t);
+  f.control.reject={path:'commit-return',status:503,body:'{}'};
+  let conversions=0;
+  const convert=(url,state)=>{conversions++;return {url,state}};
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:original}));
+  assert.equal(f.control.alive,true);
+  const before=f.calls.length;
+  await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:!original}),original?error=>error.status===409&&error.code==='unsupported_client_storage':/confirmation|mode|consent/i);
+  assert.equal(f.calls.length,before,'changing consent must not retry an uncertain commit');
+  f.control.reject=null;
+  const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:original});
+  assert.equal(result.url,'https://example.com/');
+  assert.equal(conversions,1);
+  assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);
+ });
+});
+
+test('Go adapter reconfirms an uncertain explicit return without committing on the default request',async t=>{
+ const f=await fixture(t);f.control.loseCommit=true;
+ let conversions=0;
+ const convert=(url,state)=>{conversions++;return {url,state}};
+ await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:true}));
+ assert.equal(f.control.committed,true);
+ assert.equal(f.control.alive,false);
+ const before=f.calls.length;
+ const response=await fetch(f.origin+'/view-api/return-client',{method:'POST',
+  headers:{Authorization:'View '+f.token,'Content-Type':'application/json'},body:'{}'});
+ assert.equal(response.status,409);
+ const rejected=await response.json();
+ assert.equal(rejected.code,'unsupported_client_storage');
+ assert.ok(!/сохранена|осталась|работает/i.test(rejected.error),'uncertain commit cannot claim the context is still alive');
+ assert.equal(f.calls.length,before,'default request must not retry the commit');
+ await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{idleMs:1000}),error=>error.code!=='unsupported_client_storage');
+ assert.equal(f.calls.length,before,'idle return must not inherit manual consent');
+ const result=await f.api.returnHandoff('owner','fixture-session',convert,{discardUnsupportedStorage:true});
+ assert.equal(result.url,'https://example.com/');
+ assert.equal(conversions,1);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/prepare-return')).length,1);
+ const commits=f.calls.filter(c=>c.path.endsWith('/commit-return')).map(c=>JSON.parse(c.raw).return_token);
+ assert.equal(commits.length,2);
+ assert.equal(new Set(commits).size,1);
+});
+
+test('Go adapter manually recovers an uncertain automatic return using the original idle ticket',async t=>{
+ const f=await fixture(t);f.control.loseCommit=true;
+ let conversions=0;
+ const convert=(url,state)=>{conversions++;return {url,state}};
+ await assert.rejects(f.api.returnHandoff('owner','fixture-session',convert,{idleMs:1000}));
+ assert.equal(f.control.committed,true);
+ assert.equal(f.control.alive,false);
+ assert.equal(await f.api.idleHandoff('owner','fixture-session',1000),false);
+ const before=f.calls.length;
+ const result=await f.api.returnHandoff('owner','fixture-session',convert);
+ assert.equal(result.url,'https://example.com/');
+ assert.equal(conversions,1);
+ assert.equal(f.calls.length,before+1);
+ const prepares=f.calls.filter(c=>c.path.endsWith('/prepare-return'));
+ assert.equal(prepares.length,1);
+ assert.equal(JSON.parse(prepares[0].raw).idleMs,1000);
+ assert.equal(Object.hasOwn(JSON.parse(prepares[0].raw),'discardUnsupportedStorage'),false);
+ const commits=f.calls.filter(c=>c.path.endsWith('/commit-return')).map(c=>JSON.parse(c.raw).return_token);
+ assert.equal(commits.length,2);
+ assert.equal(new Set(commits).size,1);
 });

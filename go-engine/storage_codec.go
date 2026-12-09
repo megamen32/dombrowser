@@ -94,6 +94,26 @@ func ClientStorageTransferable(state StorageState) error {
 	}
 	return nil
 }
+
+// DiscardUnsupportedClientStorage makes the reduced transfer copy authorized by
+// an explicit manual confirmation. The original state remains intact so commit
+// can still detect changes to the data the user agreed to discard.
+func DiscardUnsupportedClientStorage(state StorageState) StorageState {
+	out := StorageState{
+		Cookies: make([]StorageCookie, 0, len(state.Cookies)),
+		Origins: append([]StorageOrigin(nil), state.Origins...),
+	}
+	for _, cookie := range state.Cookies {
+		if !nonemptyJSON(cookie.PartitionKey) {
+			out.Cookies = append(out.Cookies, cookie)
+		}
+	}
+	for i := range out.Origins {
+		out.Origins[i].IndexedDB = nil
+	}
+	return out
+}
+
 func validateIndexedDB(raw json.RawMessage) error {
 	if !nonemptyJSON(raw) {
 		return nil

@@ -18,26 +18,28 @@ import (
 const returnBudget = 6 * 1024 * 1024
 
 type returnState struct {
-	Token     string              `json:"return_token"`
-	URL       string              `json:"url"`
-	State     engine.StorageState `json:"storageState"`
-	Expires   time.Time           `json:"-"`
-	Activity  uint64              `json:"-"`
-	Idle      time.Duration       `json:"-"`
-	stateJSON []byte
+	Token                     string              `json:"return_token"`
+	URL                       string              `json:"url"`
+	State                     engine.StorageState `json:"storageState"`
+	Expires                   time.Time           `json:"-"`
+	Activity                  uint64              `json:"-"`
+	Idle                      time.Duration       `json:"-"`
+	stateJSON                 []byte
+	discardUnsupportedStorage bool
 }
 type returnReceipt struct {
 	token   string
 	expires time.Time
 }
 type clientRequest struct {
-	SessionID   string                    `json:"session_id"`
-	Token       string                    `json:"return_token"`
-	URL         string                    `json:"url"`
-	Mode        string                    `json:"mode"`
-	IdleMS      int64                     `json:"idleMs"`
-	State       *engine.StorageState      `json:"storageState"`
-	Environment *engine.ClientEnvironment `json:"environment"`
+	SessionID                 string                    `json:"session_id"`
+	Token                     string                    `json:"return_token"`
+	URL                       string                    `json:"url"`
+	Mode                      string                    `json:"mode"`
+	IdleMS                    int64                     `json:"idleMs"`
+	DiscardUnsupportedStorage bool                      `json:"discardUnsupportedStorage"`
+	State                     *engine.StorageState      `json:"storageState"`
+	Environment               *engine.ClientEnvironment `json:"environment"`
 }
 
 func (s *stage) configureClient(secret string) error {
@@ -181,7 +183,7 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 	case "status":
 		writeJSON(w, map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false})
 	case "prepare-return":
-		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond)
+		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond, a.DiscardUnsupportedStorage)
 		if err != nil {
 			problem(w, 409, err)
 			return true
@@ -217,8 +219,15 @@ func sameToken(a, b string) bool {
 
 // The session remains alive until the adapter has validated the inverse
 // cookie conversion. An interrupted preparation expires and can be retried.
-func (s *stage) prepareReturn(st *session, idle time.Duration) (*returnState, error) {
+func (s *stage) prepareReturn(st *session, idle time.Duration, discardOption ...bool) (*returnState, error) {
+	discard := len(discardOption) > 0 && discardOption[0]
+	if discard && idle > 0 {
+		return nil, errors.New("discarding unsupported storage requires a manual return")
+	}
 	if st.returning != nil {
+		if st.returning.discardUnsupportedStorage != discard || st.returning.Idle != idle {
+			return nil, errors.New("return consent or idle mode changed; cancel and retry")
+		}
 		return st.returning, nil
 	}
 	if len(st.tabs) != 1 {
@@ -245,12 +254,18 @@ func (s *stage) prepareReturn(st *session, idle time.Duration) (*returnState, er
 	if err != nil {
 		return nil, err
 	}
-	if err := engine.ClientStorageTransferable(state); err != nil {
+	returnedState := state
+	if discard {
+		returnedState = engine.DiscardUnsupportedClientStorage(state)
+	}
+	if err := engine.ClientStorageTransferable(returnedState); err != nil {
 		return nil, err
 	}
 	if idle > 0 && !engine.StorageCanReturn(u, state) {
 		return nil, errors.New("browser storage cannot be preserved by this client")
 	}
+	// Keep the full state and budget for commit validation, including the
+	// unsupported data omitted from the explicit transfer copy.
 	raw, err := json.Marshal(state)
 	if err != nil || len(raw) > returnBudget {
 		return nil, errors.New("storage exceeds the handoff budget")
@@ -259,7 +274,7 @@ func (s *stage) prepareReturn(st *session, idle time.Duration) (*returnState, er
 	if err != nil || nowURL != u || st.browser.PendingWrites() != 0 {
 		return nil, errors.New("page changed during transfer; retry")
 	}
-	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw}
+	st.returning = &returnState{Token: token(), URL: u, State: returnedState, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, discardUnsupportedStorage: discard}
 	return st.returning, nil
 }
 

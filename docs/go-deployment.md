@@ -147,3 +147,8 @@ The supplied configuration is opt in and has been locally rendered. Applying it,
 Both Kustomize variants rendered locally with nine objects, preserving the Node base and enabling Go only in the overlay. The optional image built successfully, including the explicit chromium-sandbox package. An isolated container verified the private credential boundary and disabled preview, then attempted a real Chromium session with uid 1000, dropped capabilities, no-new-privileges and the default runtime security profile. The host refused namespace creation (Operation not permitted); the setuid fallback was also prevented by no-new-privileges. The test container and synthetic credential were removed.
 
 Container browser execution is therefore not validated under that runtime configuration. No sandbox was disabled and no host policy was changed. A reviewed runtime profile that supports Chromium's namespace sandbox, followed by the same real-browser smoke, is required before a Docker/K3s rollout. The image is a packaging candidate from the working tree; rebuild it from the final verified release.
+
+
+## Container sandbox follow-up
+
+The default-runtime namespace denial recorded above was isolated and reproduced on 2026-12-09. The versioned [Chromium seccomp profile](chromium-container-sandbox.md) permits only the additional operations needed for Chromium's own namespace sandbox. It has passed real Docker Chromium and Go MCP acceptance with a non-root user, dropped capabilities, no privilege escalation and the runtime AppArmor profile. Use the documented runtime checks and node-local installation process; do not infer Kubernetes rollout or three-host acceptance from this Docker result.

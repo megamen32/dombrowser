@@ -40,7 +40,9 @@ func newFrameRunner(root context.Context, source []byte) (*resourceRewriter, err
 }
 
 type frameMirror struct {
-	epoch        uint64
+	epoch uint64
+	// nextState is never reset with snapshots: delayed cleanup must not match a rebuilt state.
+	nextState    uint64
 	rootToken    string
 	states       map[cdp.FrameID]*frameState
 	reverse      map[int64]frameNode
@@ -56,6 +58,7 @@ type frameState struct {
 	doc          frameDocument
 	token        string
 	epoch        uint64
+	generation   uint64
 	parentToken  string
 	parentNodeID int64
 	rootID       int64
@@ -122,7 +125,7 @@ func (t *Tab) frameReadyIDs() []int64 {
 	out := []int64{}
 	for _, s := range h.mirror.states {
 		d := h.docs[s.doc.id]
-		if s.rootID > 0 && s.parentToken == h.mirror.rootToken && d != nil && d.unique == s.doc.unique && d.execution != 0 {
+		if s.rootID > 0 && s.parentToken == h.mirror.rootToken && d != nil && d.unique == s.doc.unique && d.execution != 0 && d.target == s.doc.target && d.token == s.doc.token && h.frameTargetCurrentLocked(d.target) {
 			out = append(out, s.parentNodeID)
 		}
 	}
@@ -144,6 +147,7 @@ func (t *Tab) closeFrames() {
 	clear(h.mirror.reverse)
 	clear(h.mirror.queues)
 	for _, ref := range h.targets {
+		ref.retired = true
 		if ref != h.main {
 			refs = append(refs, ref)
 		}
@@ -151,6 +155,7 @@ func (t *Tab) closeFrames() {
 	clear(h.docs)
 	clear(h.targets)
 	clear(h.contexts)
+	clear(h.removing)
 	h.mu.Unlock()
 	for _, ref := range refs {
 		ref.cancel()
@@ -161,13 +166,18 @@ func (t *Tab) closeFrames() {
 func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCalled) {
 	h := t.frames
 	h.mu.Lock()
-	id := h.contexts[ref][p.ExecutionContextID]
-	d := h.docs[id]
-	if d == nil || d.target != ref || d.execution != p.ExecutionContextID {
+	candidate := h.contexts[ref][p.ExecutionContextID]
+	if candidate == nil {
 		h.mu.Unlock()
 		return
 	}
-	doc := *d
+	id, unique := candidate.frame, candidate.unique
+	d := h.docs[id]
+	selected := d != nil && d.target == ref && d.execution == p.ExecutionContextID && d.unique == unique
+	var doc frameDocument
+	if selected {
+		doc = *d
+	}
 	h.mu.Unlock()
 	var envelope struct {
 		Event        json.RawMessage `json:"event"`
@@ -179,24 +189,34 @@ func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCal
 	}
 	if len(envelope.ContextToken) > 0 && len(envelope.ContextToken) <= 128 {
 		h.mu.Lock()
-		if current := h.docs[id]; current != nil && current.unique == doc.unique {
-			changed := current.token != "" && current.token != envelope.ContextToken
-			if changed {
-				h.removeMirrorLocked(id)
-				if id == h.mainID {
-					h.mirror.epoch++
-					h.mirror.rootToken = ""
-					for _, old := range h.mirror.states {
-						h.discardFrameStateLocked(old)
+		if h.contexts[ref][p.ExecutionContextID] == candidate && h.docs[id] != nil {
+			// A candidate may become authoritative only after its old OOPIF
+			// retires. Preserve its recorder identity without changing the
+			// currently selected document or accepting inactive events.
+			candidate.token = envelope.ContextToken
+			current := h.docs[id]
+			if current.target == ref && current.execution == p.ExecutionContextID && current.unique == unique {
+				changed := current.token != "" && current.token != envelope.ContextToken
+				if changed {
+					h.removeMirrorLocked(id)
+					if id == h.mainID {
+						h.mirror.epoch++
+						h.mirror.rootToken = ""
+						for _, old := range h.mirror.states {
+							h.discardFrameStateLocked(old)
+						}
+						clear(h.mirror.states)
+						clear(h.mirror.reverse)
+						t.mirror.drop()
 					}
-					clear(h.mirror.states)
-					clear(h.mirror.reverse)
-					t.mirror.drop()
 				}
+				current.token = envelope.ContextToken
 			}
-			current.token = envelope.ContextToken
 		}
 		h.mu.Unlock()
+		return
+	}
+	if !selected {
 		return
 	}
 	raw := string(envelope.Event)
@@ -216,6 +236,7 @@ func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCal
 		t.enqueueFrame(framePacket{doc: doc, raw: raw, token: envelope.Token})
 	}
 }
+
 func (t *Tab) enqueueFrame(p framePacket) {
 	h := t.frames
 	h.mu.Lock()
@@ -228,6 +249,10 @@ func (t *Tab) enqueueFrame(p framePacket) {
 	p.epoch = h.mirror.epoch
 	q := h.mirror.queues[p.doc.id]
 	if q == nil {
+		if !t.helperOwner.beginWorker() {
+			h.mu.Unlock()
+			return
+		}
 		ctx, cancel := context.WithCancel(t.ctx)
 		q = &frameQueue{ctx: ctx, cancel: cancel, jobs: make(chan framePacket, 64)}
 		h.mirror.queues[p.doc.id] = q
@@ -242,6 +267,7 @@ func (t *Tab) enqueueFrame(p framePacket) {
 	h.mu.Unlock()
 }
 func (t *Tab) processFrame(q *frameQueue) {
+	defer t.helperOwner.endWorker()
 	for {
 		select {
 		case <-q.ctx.Done():
@@ -263,7 +289,11 @@ func (t *Tab) resetFrameRoot(raw, token string) {
 	}
 	h.mu.Lock()
 	h.initMirrorLocked()
-	h.mirror.cleanupOnce.Do(func() { go t.processFrameCleanup() })
+	h.mirror.cleanupOnce.Do(func() {
+		if t.helperOwner.beginWorker() {
+			go t.processFrameCleanup()
+		}
+	})
 	for _, old := range h.mirror.states {
 		h.discardFrameStateLocked(old)
 	}
@@ -432,7 +462,8 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 		state = h.mirror.states[p.doc.id]
 		if state == nil || state.token != p.token || state.epoch != p.epoch || state.parentNodeID != parentID {
 			h.removeMirrorLocked(p.doc.id)
-			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s", t.resourceToken, p.epoch, p.token)}
+			h.mirror.nextState++
+			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, generation: h.mirror.nextState, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s:%d", t.helperResourceKey(), p.epoch, p.token, h.mirror.nextState)}
 			h.mirror.states[p.doc.id] = state
 		}
 		h.mu.Unlock()
@@ -440,6 +471,15 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 	if state == nil || state.token != p.token || state.epoch != p.epoch || !t.framePacketCurrent(p) {
 		return
 	}
+	// Admitted work can finish after this generation's first cleanup. Requeue
+	// its immutable keys on every stale exit, including helper errors.
+	defer func() {
+		h.mu.Lock()
+		if h.mirror.states[p.doc.id] != state {
+			h.discardFrameStateLocked(state)
+		}
+		h.mu.Unlock()
+	}()
 	raw := p.raw
 	if t.rewriter != nil && (head.Type == 2 || head.Type == 3) {
 		var err error
@@ -448,7 +488,13 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 			return
 		}
 	}
-	identity := fmt.Sprintf("%d:%s:%s", p.epoch, p.doc.unique, p.token)
+	h.mu.Lock()
+	current := h.mirror.states[p.doc.id] == state
+	h.mu.Unlock()
+	if !current {
+		return
+	}
+	identity := state.identity()
 	transformed, err := runner.invoke(caller, "remapFrameEventJSON", raw, t.frameTabKey(), string(p.doc.id), identity, p.epoch, state.parentNodeID)
 	if err != nil {
 		return

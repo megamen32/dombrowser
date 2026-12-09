@@ -139,10 +139,11 @@ func (r *resourceRewriter) rewriteCSS(ctx context.Context, css, base, prefix str
 	}
 	return out, nil
 }
-func (r *resourceRewriter) release(key string) {
+func (r *resourceRewriter) release(key string) error {
 	ctx, cancel := context.WithTimeout(r.root, time.Second)
 	defer cancel()
-	_, _ = r.invoke(ctx, "releaseRewriteIndex", key)
+	_, err := r.invoke(ctx, "releaseRewriteIndex", key)
+	return err
 }
 
 func WithResourceRewrite(bundle []byte, origin string) Option {

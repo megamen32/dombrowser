@@ -403,6 +403,13 @@
       confirmMediaSeek(v,st);
     }).catch(error=>retireMediaSeek(v,st,seek,error));
   }
+  function captureMediaSeek(v,st){
+    if(document.body.hasAttribute('data-readonly'))return;
+    const time=v.currentTime;
+    if(Math.abs(time-mediaTime(st.expected,st.at))<1)return;
+    st.expected.currentTime=time;st.at=performance.now();
+    sendMediaSeek(v,st,time);
+  }
   function mediaReport(v){
     if(!nativeMedia||!mediaTarget(v))return;
     const previous=mediaStates.get(v),st=mediaState(v);
@@ -412,9 +419,18 @@
       if(st.ready){st.ready=false;void mediaRPC(v,st,'fallback').catch(()=>{});}
       return;
     }
-    // A seek temporarily drops decoded data without changing the source.
-    // Keep an established native session so seeked can reach the server.
-    if(st.ready||st.pending||v.readyState<2)return;
+    // currentTime changes before the queued native seeking event. Capture
+    // that visible intent during a scan so an older replay cannot erase it.
+    // HAVE_METADATA while seeking still belongs to the ready native session.
+    if(st.ready){
+      if(v.seeking){
+        // Decoding may stall while the predicted playback clock advances.
+        // Repeated scans of the same native seek position are one intent.
+        if(st.scannedSeekTime!==v.currentTime){st.scannedSeekTime=v.currentTime;captureMediaSeek(v,st);}
+      }else st.scannedSeekTime=undefined;
+      return;
+    }
+    if(st.pending||v.readyState<2)return;
     st.pending=true;
     void mediaRPC(v,st,'ready',{url:v.currentSrc}).then(result=>{
       if(result?.native){
@@ -459,9 +475,7 @@
       if(m.paused===expected.paused)return;
       value=m.paused?'pause':'play';
     }else if(e.type==='seeking'||e.type==='seeked'){
-      const predicted=mediaTime(expected,st.at);
-      if(Math.abs(m.currentTime-predicted)<1)return;
-      value='seek';fields.media_time=m.currentTime;
+      captureMediaSeek(v,st);return;
     }else if(e.type==='ratechange'){
       if(Math.abs(m.playbackRate-expected.playbackRate)<.01)return;
       value='rate';fields.media_rate=m.playbackRate;
@@ -471,12 +485,10 @@
     }else return;
     // rrweb's playback/seek callbacks may cause additional asynchronous
     // native events as it applies an authoritative mutation.
-    if(value!=='seek'&&performance.now()-st.remoteAt<100)return;
+    if(performance.now()-st.remoteAt<100)return;
     if(value==='play'||value==='pause'){expected.paused=m.paused;expected.currentTime=m.currentTime;st.at=performance.now();}
-    else if(value==='seek'){expected.currentTime=m.currentTime;st.at=performance.now();}
     else if(value==='rate'){expected.playbackRate=m.playbackRate;expected.currentTime=m.currentTime;st.at=performance.now();}
     else{expected.volume=m.volume;expected.muted=m.muted;}
-    if(value==='seek'){sendMediaSeek(v,st,m.currentTime);return;}
     void mediaRPC(v,st,value,fields).catch(fail);
   }
   function rootPoint(frame,x,y){

@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,mkdir,rm,readFile} from 'node:fs/promises';
+import {runInNewContext} from 'node:vm';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -73,4 +74,66 @@ test('a human opens the viewer link, watches the agent and takes over', {timeout
     if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),delay(3000)]);if(child.exitCode===null)child.kill('SIGKILL');}
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+async function localReturnHost(replies,choice){
+ const requests=[],prompts=[];
+ const sandbox={
+  location:{hash:'#owned-test-token',pathname:'/view'},
+  history:{replaceState(){}},sessionStorage:{setItem(){},getItem(){return ''}},
+  document:{body:{hasAttribute:name=>name==='data-three-modes'},addEventListener(){}},
+  addEventListener(){},clearTimeout(){},
+  confirm(message){prompts.push(message);return choice;},
+  async fetch(path,options){
+   requests.push({path,body:JSON.parse(options.body)});
+   const next=replies.shift();assert.ok(next,'unexpected additional return request');
+   return {ok:next.status===200,status:next.status,json:async()=>next.body};
+  }
+ };
+ sandbox.window=sandbox;
+ runInNewContext(await readFile(new URL('./live-host.js',import.meta.url),'utf8'),sandbox);
+ return {transport:sandbox.DOMBrowserTransport,requests,prompts};
+}
+const unsupportedReturn={status:409,body:{code:'unsupported_client_storage',error:'Storage needs an explicit choice'}};
+const localReturnReady={status:200,body:{viewer_url:'https://local.example/view'}};
+
+test('local return does not request data-loss consent for transferable state',async()=>{
+ const h=await localReturnHost([localReturnReady],true);
+ assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
+ assert.equal(h.requests.length,1);assert.equal(h.prompts.length,0);
+ assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
+});
+test('local return cancellation keeps the live session without a second request',async()=>{
+ const h=await localReturnHost([unsupportedReturn],false);
+ await assert.rejects(h.transport.returnClient(),/отмен/);
+ assert.equal(h.prompts.length,1);assert.equal(h.requests.length,1);
+ assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
+});
+test('local return retries once with data discard only after explicit consent',async()=>{
+ const h=await localReturnHost([unsupportedReturn,localReturnReady],true);
+ assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
+ assert.equal(h.prompts.length,1);assert.match(h.prompts[0],/IndexedDB/);
+ assert.equal(h.requests.length,2);
+ assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
+ assert.equal(h.requests[1].body.discardUnsupportedStorage,true);
+});
+test('local return does not repeat the consent or retry after a confirmed failure',async()=>{
+ const h=await localReturnHost([unsupportedReturn,unsupportedReturn],true);
+ await assert.rejects(h.transport.returnClient(),/explicit choice/);
+ assert.equal(h.prompts.length,1);assert.equal(h.requests.length,2);
+});
+test('local return does not offer data discard for unrelated failures',async()=>{
+ const h=await localReturnHost([{status:409,body:{error:'page changed during transfer; retry'}}],true);
+ await assert.rejects(h.transport.returnClient(),/page changed/);
+ assert.equal(h.prompts.length,0);assert.equal(h.requests.length,1);
+});
+
+test('local return requires fresh consent when retrying an uncertain explicit transition',async()=>{
+ const h=await localReturnHost([unsupportedReturn,{status:503,body:{error:'transition outcome uncertain'}},unsupportedReturn,localReturnReady],true);
+ await assert.rejects(h.transport.returnClient(),/outcome uncertain/);
+ assert.equal(h.prompts.length,1);assert.equal(h.requests.length,2);
+ assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
+ assert.equal(h.prompts.length,2);assert.equal(h.requests.length,4);
+ assert.equal(h.requests[2].body.discardUnsupportedStorage,undefined);
+ assert.equal(h.requests[3].body.discardUnsupportedStorage,true);
 });

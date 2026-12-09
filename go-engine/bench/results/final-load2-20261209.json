@@ -1,0 +1,231 @@
+{
+  "scenario": "100 allocated local clients;2 real server handoffs;2 Go workers on one host",
+  "started": "2026-12-09T05:52:42.705Z",
+  "binary_sha256": "6cfb33b7cc23f9af45830f2da0ab9aafe12ad03fa314c338b7204631b869436b",
+  "canonical_assets_sha256": {
+    "viewer.html": "a15e30a42da269adfe53686abeee49b496ead2d986334dd6ff61a365a5ac2b58",
+    "widget.html": "122b50405803bc413c37e5a632cdfc332f9f3143066c128c16aa92e887c71639",
+    "rewrite.js": "6d36d4b673336988f922bead8417701d4c0f530bf80f7ad5baa2eabf420d38a4",
+    "storage.js": "6bf271b283c9ccbc93f2049089f33fd630736c7750c347bc5d3449ba701644ac",
+    "frame-dom.js": "c680848bbba9f1b6c1b7d968eaeeeb3e18745aabe53f62aa71f836b8701b5c54",
+    "media-control.js": "4dae8284923688ce54df6a1c4b0fc054b7428f123014afadb2bec418849cd020",
+    "pixel-geometry.js": "381dbb787258d56002aa50e08e89343fb8ee8918be8b3b8093910b53ea23fb7f"
+  },
+  "phase": "complete",
+  "local": {
+    "clients": 100,
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ],
+    "cgroupBytes": {
+      "current": 103452672,
+      "peak": 103452672
+    },
+    "workerGoHeapBytes": [
+      3207880,
+      2896928
+    ]
+  },
+  "hold": {
+    "requestedMs": 30000,
+    "actualMs": 30259,
+    "target": "https://www.iana.org/domains/reserved",
+    "activity": "DOM/pixel mode, resize and scroll",
+    "activityRounds": 3,
+    "samples": [
+      {
+        "elapsedMs": 10244,
+        "openViewers": 2,
+        "perWorker": [
+          1,
+          1
+        ],
+        "workerGoHeapBytes": [
+          20013536,
+          20727256
+        ],
+        "historyLogicalBytes": 0,
+        "historyStoredBytes": 0,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 958881792,
+          "peak": 982077440
+        },
+        "tasks": {
+          "current": 436,
+          "limit": "2048",
+          "rejected": 0
+        },
+        "binaryFrames": 4,
+        "binaryBytes": 229316,
+        "textFrames": 7,
+        "textBytes": 95676
+      },
+      {
+        "elapsedMs": 20569,
+        "openViewers": 2,
+        "perWorker": [
+          1,
+          1
+        ],
+        "workerGoHeapBytes": [
+          20968016,
+          21704192
+        ],
+        "historyLogicalBytes": 0,
+        "historyStoredBytes": 0,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 943099904,
+          "peak": 982077440
+        },
+        "tasks": {
+          "current": 417,
+          "limit": "2048",
+          "rejected": 0
+        },
+        "binaryFrames": 8,
+        "binaryBytes": 531944,
+        "textFrames": 10,
+        "textBytes": 97856
+      },
+      {
+        "elapsedMs": 30259,
+        "openViewers": 2,
+        "perWorker": [
+          1,
+          1
+        ],
+        "workerGoHeapBytes": [
+          18023128,
+          20195928
+        ],
+        "historyLogicalBytes": 0,
+        "historyStoredBytes": 0,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 2,
+            "tunnels": 2,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 854933504,
+          "peak": 982077440
+        },
+        "tasks": {
+          "current": 471,
+          "limit": "2048",
+          "rejected": 0
+        },
+        "binaryFrames": 12,
+        "binaryBytes": 801792,
+        "textFrames": 17,
+        "textBytes": 193780
+      }
+    ]
+  },
+  "mixed": {
+    "localClients": 98,
+    "serverContexts": 2,
+    "perWorker": [
+      1,
+      1
+    ],
+    "viewersWithBinaryFrame": 2,
+    "binaryFramesReceived": 12,
+    "binaryBytesReceived": 801792,
+    "textFramesReceived": 18,
+    "textBytesReceived": 194558,
+    "simultaneousViewers": 2,
+    "concurrentHandoffs": 4,
+    "liveViewerHoldMs": 30259,
+    "workerChromiumProcesses": [
+      12,
+      12
+    ],
+    "publicProxy": [
+      {
+        "limit": 64,
+        "active": 2,
+        "tunnels": 2,
+        "rejected": 0
+      },
+      {
+        "limit": 64,
+        "active": 2,
+        "tunnels": 2,
+        "rejected": 0
+      }
+    ],
+    "cgroupBytes": {
+      "current": 851054592,
+      "peak": 982077440
+    },
+    "tasks": {
+      "current": 484,
+      "limit": "2048",
+      "rejected": 0
+    },
+    "handoffLatencyMs": {
+      "p50": 1145,
+      "p95": 1145
+    },
+    "historyLogicalBytes": 276982,
+    "historyStoredBytes": 69137,
+    "busySessionMetricsSkipped": 0
+  },
+  "released": {
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ],
+    "cgroupBytes": {
+      "current": 148205568,
+      "peak": 982077440
+    }
+  },
+  "finished": "2026-12-09T05:53:17.770Z",
+  "success": true,
+  "isolated_systemd_exit_code": 0,
+  "source_commit": "46dc355"
+}

@@ -322,8 +322,27 @@ func (p *profileStore) saveLast(name, scope, raw string) error {
 	return p.store(filename, body, func(old []byte) error { _, err := decodeLastProfile(old); return err })
 }
 
+// Legacy Node and Go consumers resolve a public profile from an HTTP(S) URL
+// before reading its saved tabs. Keep that hint usable while the saved active
+// tab remains about:blank; neither creating nor resuming Go needs to fetch it.
+func profileResumeURL(plan sitePlan, current string, previous *lastProfile) string {
+	if current == "about:blank" {
+		current = plan.Start
+	}
+	if plan.Name == "public" && current == "about:blank" {
+		if previous != nil && previous.Scope == "public" && engine.ValidatePublicURL(previous.URL) == nil {
+			return previous.URL
+		}
+		// This was the legacy public start URL. It is only a restore hint,
+		// not a destination loaded by the current blank session.
+		return "https://example.com/"
+	}
+	return current
+}
+
 func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 	store := s.profiles
+	var previous *lastProfile
 	if a.Profile != "" {
 		if store == nil {
 			return "", nil, errors.New("persistent profiles are not configured")
@@ -333,7 +352,7 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 			return "", nil, err
 		}
 		defer release()
-		previous, err := store.loadLast(a.Profile)
+		previous, err = store.loadLast(a.Profile)
 		if err != nil {
 			return "", nil, err
 		}
@@ -345,7 +364,10 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 					return "", nil, err
 				}
 				a.URL = previous.URL
-				if saved != nil && saved.Tabs[saved.Active] != "about:blank" {
+				if saved != nil {
+					// Go understands a blank public start. The saved active tab
+					// is authoritative; keep the HTTP compatibility hint only
+					// in lastProfile, never in the runtime navigation plan.
 					a.URL = saved.Tabs[saved.Active]
 				}
 			}
@@ -412,10 +434,7 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 				var current string
 				current, err = active.URL()
 				if err == nil {
-					if current == "about:blank" {
-						current = plan.Start
-					}
-					err = store.saveLast(a.Profile, plan.Name, current)
+					err = store.saveLast(a.Profile, plan.Name, profileResumeURL(plan, current, previous))
 				}
 			}
 		}
@@ -485,10 +504,7 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 	if err != nil {
 		return failed(err)
 	}
-	if current == "about:blank" {
-		current = plan.Start
-	}
-	if err = store.saveLast(a.Profile, plan.Name, current); err != nil {
+	if err = store.saveLast(a.Profile, plan.Name, profileResumeURL(plan, current, previous)); err != nil {
 		return failed(err)
 	}
 	return id, st, nil
@@ -522,6 +538,16 @@ func (s *stage) saveSessionProfile(st *session) error {
 			value.Active = len(value.Tabs)
 		}
 		value.Tabs = append(value.Tabs, raw)
+	}
+	if len(value.Tabs) == 0 {
+		// A script may close its last window before the final checkpoint.
+		// StorageState above still captures that live context's latest data.
+		// Save a restore destination without opening or navigating a new tab.
+		fallback := st.startURL
+		if fallback == "" {
+			fallback = "about:blank"
+		}
+		value.Tabs = append(value.Tabs, fallback)
 	}
 	return s.profiles.save(st.profile, st.profileScope, value)
 }

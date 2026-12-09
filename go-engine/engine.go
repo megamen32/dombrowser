@@ -41,6 +41,8 @@ type Engine struct {
 	sessions           map[*Session]struct{}
 	maxSessions        int
 	maxTabs            int
+	helperLimit        int
+	helperCleanup      *helperCleanup
 	fixtures           map[string][]byte
 	recorder           string
 	allowPublic        bool
@@ -58,6 +60,7 @@ type Engine struct {
 }
 
 type Session struct {
+	closeMu         sync.Mutex // Serialize remote disposal without holding the engine lock.
 	mu              sync.Mutex
 	engine          *Engine
 	id              cdp.BrowserContextID
@@ -65,6 +68,7 @@ type Session struct {
 	pages           *pageGuard
 	rewriter        *resourceRewriter
 	frameRunner     *resourceRewriter
+	helperCleanup   *helperCleanup
 	environment     ClientEnvironment
 	stateMu         sync.Mutex
 	origins         map[string]struct{}
@@ -83,6 +87,7 @@ func (s *Session) Public() bool { return s.public }
 type Tab struct {
 	session       *Session
 	rewriter      *resourceRewriter
+	helperOwner   *helperOwner
 	bootstrap     *popupBootstrap
 	activity      tabActivity
 	frames        *frameRegistry
@@ -112,7 +117,11 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
 		return nil, errors.New("invalid engine configuration")
 	}
-	e := &Engine{parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
+	helperLimit, err := helperOwnerCapacity(maxSessions, maxTabs)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{helperLimit: helperLimit, parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
 	for _, option := range options {
 		if err := option(e); err != nil {
 			return nil, err
@@ -175,7 +184,7 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 	if err != nil {
 		return nil, fmt.Errorf("create browser context: %w", err)
 	}
-	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
+	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, helperCleanup: e.helperCleanup, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
 	if environment != nil {
 		s.environment = sanitizeEnvironment(*environment)
 	}
@@ -186,7 +195,11 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 		err = s.importStorageLocked(*state)
 		s.mu.Unlock()
 		if err != nil {
-			_ = s.closeLocked()
+			// Close may wait for CDP. Keep the failed context accounted for,
+			// but let unrelated contexts proceed while cleanup is confirmed.
+			e.mu.Unlock()
+			_ = s.Close()
+			e.mu.Lock()
 			return nil, err
 		}
 	}
@@ -233,7 +246,17 @@ func (s *Session) newTabLocked(existing target.ID) (*Tab, error) {
 // instrumentPage installs all target hooks before the caller resumes or
 // publishes a popup. It uses only immutable session policy/configuration.
 func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) (*Tab, error) {
-	t := &Tab{session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	owner, err := s.helperCleanup.reserve()
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			owner.close()
+		}
+	}()
+	t := &Tab{helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
 	ref := &frameTarget{ready: make(chan struct{})}
 	t.frames.main = ref
 	contextOptions := []chromedp.ContextOption{chromedp.WithListener(func(event any) { t.onFrameTargetEvent(ref, event) })}
@@ -261,7 +284,7 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 	if s.rewriter != nil || s.frameRunner != nil {
 		t.recorderQueue = &recorderQueue{wake: make(chan struct{}, 1)}
 	}
-	err := initializeWithDeadline(ctx, cancel, func() error {
+	err = initializeWithDeadline(ctx, cancel, func() error {
 		if existing != "" {
 			return initializePausedTarget(ctx)
 		}
@@ -270,6 +293,9 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 	if err == nil {
 		ref.client = chromedp.FromContext(ctx).Target
 		ref.id = ref.client.TargetID
+		if !owner.bind(string(ref.id), t.helperResourceKey()) {
+			err = ErrClosed
+		}
 	}
 	close(ref.ready)
 	if err != nil {
@@ -308,9 +334,10 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 		s.engine.assets.register(t.resourceToken)
 		go t.captureResources()
 	}
-	if t.recorderQueue != nil {
+	if t.recorderQueue != nil && t.helperOwner.beginWorker() {
 		go t.processMirror()
 	}
+	ready = true
 	return t, nil
 }
 
@@ -439,18 +466,19 @@ func (t *Tab) Close() {
 // Close disposes the complete browser context, including unexpected popups.
 // A failed disposal stays accounted for until retry or engine shutdown.
 func (s *Session) Close() error {
+	// Never wait for this session's disposal while holding Engine.mu.
+	// Engine shutdown takes Engine.mu then Session.mu, and must remain able
+	// to cancel the old browser generation while a CDP call is pending.
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
 	e := s.engine
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return s.closeLocked()
-}
-
-func (s *Session) closeLocked() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.engine.sessions[s]; !ok {
+	_, accounted := e.sessions[s]
+	e.mu.Unlock()
+	if !accounted {
 		return nil
 	}
+	s.mu.Lock()
 	s.closed = true
 	s.pages.closeSession(s)
 	s.tabsNotifyLocked()
@@ -461,13 +489,41 @@ func (s *Session) closeLocked() error {
 		t.releaseAssets()
 		delete(s.tabs, t)
 	}
+	s.mu.Unlock()
+	// The slot remains reserved, but no shared state mutex is held across
+	// the remote disposal or its confirmation query.
 	ctx, cancel := context.WithTimeout(s.root, timeout)
 	defer cancel()
 	browser := chromedp.FromContext(s.root).Browser
 	_, err := cdp.Call(ctx, browser, target.DisposeBrowserContext, target.DisposeBrowserContextParams{BrowserContextID: s.id})
+	if err != nil && ctx.Err() == nil {
+		// The first disposal may have succeeded before its response was lost.
+		// Confirm absence on the same live browser instead of interpreting
+		// arbitrary CDP errors as success. An expired deadline stays a failure
+		// until the caller can retry with a responsive browser.
+		contexts, checkErr := cdp.Call(ctx, browser, target.GetBrowserContexts, cdp.Empty{})
+		if checkErr == nil {
+			present := false
+			for _, id := range contexts.BrowserContextIDs {
+				if id == s.id {
+					present = true
+					break
+				}
+			}
+			if !present {
+				err = nil
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if err == nil || s.root.Err() != nil {
-		delete(s.engine.sessions, s)
-		s.engine.scheduleIdleLocked()
+		if _, present := e.sessions[s]; present {
+			delete(e.sessions, s)
+			if e.root == s.root {
+				e.scheduleIdleLocked()
+			}
+		}
 		return nil
 	}
 	return err

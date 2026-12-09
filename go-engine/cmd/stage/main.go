@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,7 @@ type stage struct {
 	sessions      map[string]*session
 	pending       int
 	pendingMCP    int
+	reapAfter     string // last pending-disposal ID attempted; guarded by mu
 	stopping      bool
 	mcpHandler    http.Handler
 	sockets       chan struct{}
@@ -126,7 +128,7 @@ func (s *session) add() (string, error) {
 		return s.addURL(s.startURL)
 	}
 	if s.browser.Public() {
-		return s.addURL("https://example.com/")
+		return s.addURL("about:blank")
 	}
 	return s.addURL(engine.FixtureURL)
 }
@@ -228,15 +230,58 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if oldID, old := s.get(r); old != nil {
+	oldID, old := s.get(r)
+	if old != nil && a.URL == "" {
 		old.mu.Lock()
 		if !old.closed {
-			if a.URL == "" {
-				old.last = time.Now()
-				writeJSON(w, s.openState(oldID, old))
+			// Failed disposal keeps the stage record charged for the reaper,
+			// but its engine handle can no longer serve a viewer or new tabs.
+			if !old.browser.Alive() {
 				old.mu.Unlock()
+				problem(w, http.StatusServiceUnavailable, errors.New("browser session is closing; retry shortly"))
 				return
 			}
+			old.syncTabs()
+			if old.tabs[old.active] == nil {
+				// A page may close its last script-owned window while the
+				// context remains usable. Recover its original policy and URL.
+				active, err := old.add()
+				if err != nil {
+					old.mu.Unlock()
+					problem(w, http.StatusServiceUnavailable, err)
+					return
+				}
+				old.active = active
+				old.view.wake()
+			}
+			old.last = time.Now()
+			writeJSON(w, s.openState(oldID, old))
+			old.mu.Unlock()
+			return
+		}
+		old.mu.Unlock()
+	}
+	requestedURL := a.URL
+	if requestedURL == "" {
+		if a.Public {
+			requestedURL = "about:blank"
+		} else {
+			requestedURL = engine.FixtureURL
+		}
+	}
+	public := a.Public || !fixtureURL(requestedURL)
+	// Reject known policy errors before discarding an existing browser.
+	if public && !s.engine.PublicWebEnabled() {
+		problem(w, http.StatusBadRequest, errors.New("public web is not enabled"))
+		return
+	}
+	if public && requestedURL != "about:blank" && fixtureURL(requestedURL) {
+		problem(w, http.StatusBadRequest, errors.New("public sessions cannot use fixture URLs"))
+		return
+	}
+	if old != nil {
+		old.mu.Lock()
+		if !old.closed {
 			if !a.Replace {
 				old.mu.Unlock()
 				problem(w, 409, errors.New("explicit replace is required to switch browser contexts"))
@@ -251,14 +296,9 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 		}
 		old.mu.Unlock()
 	}
-	if a.URL == "" {
-		if a.Public {
-			a.URL = "https://example.com/"
-		} else {
-			a.URL = engine.FixtureURL
-		}
-	}
-	id, st, err := s.createSession(false, a.URL)
+	// The blank initial page must retain its public network policy without
+	// requiring DNS or an external HTTP request to create the session.
+	id, st, err := s.createWithState(false, requestedURL, nil, nil, public)
 	if err != nil {
 		problem(w, 503, err)
 		return
@@ -351,6 +391,87 @@ func (s *stage) expire(id string, st *session) {
 	}
 	s.mu.Unlock()
 }
+func (s *stage) reapSessions() {
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return
+	}
+	copyMap := make(map[string]*session, len(s.sessions))
+	for k, v := range s.sessions {
+		copyMap[k] = v
+	}
+	after := s.reapAfter
+	s.mu.Unlock()
+	var pending []string
+	for id, st := range copyMap {
+		if st.mu.TryLock() {
+			if !st.browser.Alive() {
+				pending = append(pending, id)
+				st.mu.Unlock()
+				continue
+			}
+			st.clearExpiredReturn()
+			idle := s.idleTimeout
+			if idle == 0 {
+				idle = 30 * time.Minute
+			}
+			if (!st.handoff && st.viewers == 0 && st.returning == nil && time.Since(st.last) > idle) || (st.profile == "" && !st.expires.IsZero() && time.Now().After(st.expires)) {
+				s.expire(id, st)
+			}
+			st.mu.Unlock()
+		}
+	}
+
+	// Check live-session expiry before retrying remote disposal. Fast
+	// confirmations can retire a dead browser's contexts together; a slow
+	// retry may use one CDP deadline, but no further retry starts after this
+	// pass-wide budget. Advance even after failure so another handle gets the
+	// next turn, independent of map iteration order.
+	sort.Strings(pending)
+	start := sort.Search(len(pending), func(i int) bool { return pending[i] > after })
+	retryUntil := time.Now().Add(100 * time.Millisecond)
+	for offset := 0; offset < len(pending); offset++ {
+		if time.Now().After(retryUntil) {
+			return
+		}
+		id := pending[(start+offset)%len(pending)]
+		st := copyMap[id]
+		if !st.mu.TryLock() {
+			continue
+		}
+		s.mu.Lock()
+		stopping := s.stopping
+		current := s.sessions[id] == st
+		if current && !stopping {
+			s.reapAfter = id
+		}
+		s.mu.Unlock()
+		if stopping || !current {
+			st.mu.Unlock()
+			if stopping {
+				return
+			}
+			continue
+		}
+		// Keep both the retry handle and its admission slot until disposal is
+		// confirmed or the browser launch has actually ended.
+		if !st.closed {
+			if err := st.browser.Close(); err != nil {
+				log.Printf("context disposal retry: %v", err)
+				st.mu.Unlock()
+				continue
+			}
+			st.closed = true
+		}
+		s.mu.Lock()
+		if s.sessions[id] == st {
+			delete(s.sessions, id)
+		}
+		s.mu.Unlock()
+		st.mu.Unlock()
+	}
+}
 func (s *stage) reap(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -359,35 +480,7 @@ func (s *stage) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.mu.Lock()
-			copyMap := make(map[string]*session, len(s.sessions))
-			for k, v := range s.sessions {
-				copyMap[k] = v
-			}
-			s.mu.Unlock()
-			for id, st := range copyMap {
-				if st.mu.TryLock() {
-					if !st.browser.Alive() {
-						st.closed = true
-						s.mu.Lock()
-						if s.sessions[id] == st {
-							delete(s.sessions, id)
-						}
-						s.mu.Unlock()
-						st.mu.Unlock()
-						continue
-					}
-					st.clearExpiredReturn()
-					idle := s.idleTimeout
-					if idle == 0 {
-						idle = 30 * time.Minute
-					}
-					if (!st.handoff && st.viewers == 0 && st.returning == nil && time.Since(st.last) > idle) || (st.profile == "" && !st.expires.IsZero() && time.Now().After(st.expires)) {
-						s.expire(id, st)
-					}
-					st.mu.Unlock()
-				}
-			}
+			s.reapSessions()
 		}
 	}
 }

@@ -96,6 +96,9 @@ func (e *Engine) launchLocked() error {
 		}
 		e.frameRunner = runner
 	}
+	if e.rewriter != nil || e.frameRunner != nil {
+		e.helperCleanup = newHelperCleanup(root, e.frameRunner, e.rewriter, e.helperLimit)
+	}
 	if err := e.startTargetGuard(); err != nil {
 		e.stopBrowserLocked()
 		return err
@@ -150,6 +153,7 @@ func (e *Engine) stopBrowserLocked() {
 	}
 	clear(e.sessions)
 	stop := e.stop
+	e.helperCleanup = nil
 	e.root, e.stop, e.rewriter, e.frameRunner, e.bootstrap = nil, nil, nil, nil, nil
 	if stop != nil {
 		stop()

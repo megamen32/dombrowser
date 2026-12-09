@@ -327,7 +327,7 @@ func (s *stage) lockMCP(id string) (*session, error) {
 }
 func tabState(id string, st *session) map[string]any {
 	tabs, info, _ := st.tabInfo()
-	return map[string]any{"session_id": id, "active_tab": st.active, "tabs": tabs, "url": info.URL, "title": info.Title, "public": st.browser.Public()}
+	return map[string]any{"session_id": id, "service": st.siteName, "active_tab": st.active, "tabs": tabs, "url": info.URL, "title": info.Title, "public": st.browser.Public()}
 }
 func observation(id string, st *session, a toolArgs) (*mcp.CallToolResult, error) {
 	st.syncTabs()
@@ -376,7 +376,9 @@ func observation(id string, st *session, a toolArgs) (*mcp.CallToolResult, error
 	}
 	all = filterAX(all, a.Query, a.Role)
 	page := paginate(all, a.Offset, a.Limit)
-	v["ax"] = page
+	// Keep the original MCP response field consumed by the JavaScript App
+	// and external clients. Preserve ax for existing Go-engine consumers.
+	v["nodes"], v["ax"] = page, page
 	v["total"] = len(all)
 	return result(v, "session_id="+id+"\n"+compact(page)), nil
 }
@@ -429,11 +431,17 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	if st.profile != "" && name != "browser_snapshot" && name != "browser_screenshot" && name != "browser_read" {
 		st.profileDirty = true
 	}
-	if a.ExpectedTab != "" && a.ExpectedTab != st.active {
+	tab := st.tabs[st.active]
+	// A script may close its last window while the client still owns the
+	// context. Listing, creating a replacement, and closing the context need
+	// no live tab. Keep stale-tab protection whenever a page still exists.
+	tabIndependent := (name == "browser_tabs" && (a.Action == "" || a.Action == "list" || a.Action == "new" || a.Action == "close_session")) ||
+		(name == "browser_action" && (a.Action == "tab_new" || a.Action == "close"))
+	recovering := tab == nil && tabIndependent
+	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering {
 		return nil, errors.New("active tab changed")
 	}
-	tab := st.tabs[st.active]
-	if tab == nil {
+	if tab == nil && !tabIndependent {
 		return nil, errors.New("no active tab")
 	}
 	if name == "browser_action" {
@@ -657,6 +665,9 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	case "browser_tabs":
 		switch a.Action {
 		case "", "list":
+			if tab == nil {
+				return result(tabState(a.SessionID, st), "no open tabs"), nil
+			}
 		case "new":
 			u := a.URL
 			if u == "" {
@@ -664,7 +675,7 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 			}
 			if u == "" {
 				if st.browser.Public() {
-					u = "https://example.com/"
+					u = "about:blank"
 				} else {
 					u = engine.FixtureURL
 				}

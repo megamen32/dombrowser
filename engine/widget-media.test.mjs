@@ -8,7 +8,7 @@ const start=source.indexOf('  const mediaEventNames='),end=source.indexOf('  fun
 assert.ok(start>0&&end>start,'original widget media section is present');
 
 function fixture(){
-  let now=1000,nextTimer=0;
+  let now=1000,nextTimer=0,readonly=false;
   const calls=[],errors=[],timers=new Map();
   const v={tagName:'VIDEO',isConnected:true,currentSrc:'https://assets.test/p/cap/movie.mp4',
     readyState:4,error:null,paused:true,currentTime:.224016,playbackRate:1,volume:1,muted:false};
@@ -16,7 +16,7 @@ function fixture(){
   const context={nativeMedia:true,mediaOrigin:'https://assets.test',mediaStates,
     player:{getMirror:()=>({getId:el=>el===v?7:-1,getNode:id=>id===7?v:null,getMeta:()=>({attributes:{}})})},
     generation:1,session:'s',activeTab:'t',disposed:false,pixelMode:false,
-    document:{body:{hasAttribute:()=>false}},performance:{now:()=>now},URL,
+    document:{body:{hasAttribute:()=>readonly}},performance:{now:()=>now},URL,
     setTimeout(fn,ms){const id=++nextTimer;timers.set(id,{fn,at:now+ms});return id},
     clearTimeout(id){timers.delete(id)},schedulePixelRefresh(){},fail(e){errors.push(e.message)},
     call(name,args){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});calls.push({name,args,resolve,reject});return promise}
@@ -29,7 +29,7 @@ function fixture(){
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
   async function ready(){api.mediaReport(v);ack(calls[0],v.currentTime);await flush();assert.equal(mediaStates.get(v).ready,true);calls.length=0}
   function advance(ms){now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn()}}
-  return {api,v,calls,errors,timers,mediaStates,event,cast,seek,ack,flush,ready,advance};
+  return {api,v,calls,errors,timers,mediaStates,event,cast,seek,ack,flush,ready,advance,readOnly:value=>{readonly=value}};
 }
 
 test('local seek survives old replay before and after ACK without duplicate RPCs',async()=>{
@@ -50,6 +50,42 @@ test('local seek survives old replay before and after ACK without duplicate RPCs
   f.cast(5);
   assert.equal(f.v.currentTime,5,'later authoritative seeking remains functional');
   assert.equal(f.calls.length,1);
+});
+
+test('readiness scan records a local seek before its queued native event',async()=>{
+  const f=fixture();await f.ready();f.cast(.224016,1);
+  // currentTime changes synchronously, but seeking is a queued browser event.
+  // A normal bind/animation-frame scan can see HAVE_METADATA before that event.
+  f.v.currentTime=2.2;f.v.readyState=1;f.v.seeking=true;
+  f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,1,'scan must capture the visible local seek before replay can overwrite it');
+  assert.equal(f.calls[0].args.media_time,2.2);
+  f.cast(.224016,1);
+  assert.equal(f.v.currentTime,2.2,'old cast cannot erase intent before native seeking dispatch');
+  f.event('seeking');f.event('seeked');
+  assert.equal(f.calls.length,1,'queued native events must not duplicate the captured seek');
+  f.ack(f.calls[0]);await f.flush();f.cast(2.2);
+  assert.equal(f.timers.size,0);
+  assert.equal(f.calls.length,1);
+});
+
+test('repeated readiness scans do not resend a seek while decoding is stalled',async()=>{
+  const f=fixture();await f.ready();f.v.paused=false;f.cast(.224016,0);
+  f.v.currentTime=2.2;f.v.readyState=1;f.v.seeking=true;f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,1);
+  f.advance(2000);f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,1,'unchanged seek position is not a second local action');
+  f.v.currentTime=5.5;f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,2,'a newer local seek still replaces pending intent');
+  assert.equal(f.calls[1].args.media_time,5.5);
+});
+
+test('readiness scan does not send playback drift or read-only seek intent',async()=>{
+  const f=fixture();await f.ready();
+  f.v.currentTime=2.2;f.v.readyState=1;f.v.seeking=false;f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,0,'only active native seeking is captured');
+  f.readOnly(true);f.v.seeking=true;f.api.mediaReport(f.v);
+  assert.equal(f.calls.length,0,'watch-only viewer cannot send actions from a scan');
 });
 
 test('older seek ACK and casts cannot release a newer intent',async()=>{

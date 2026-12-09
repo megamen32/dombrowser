@@ -18,7 +18,10 @@ const binary=process.env.STAGE_BINARY,assets=process.env.CANONICAL_ASSETS;
 if(!binary||!assets)throw Error('Set STAGE_BINARY and CANONICAL_ASSETS for an isolated Go candidate');
 await access(binary);await access(assets);
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-const target='https://example.com/';
+const target=process.env.PUBLIC_WEB_TEST_URL||'https://example.com/';
+const targetURL=new URL(target);
+if(!['http:','https:'].includes(targetURL.protocol)||targetURL.username||targetURL.password||targetURL.port)throw Error('PUBLIC_WEB_TEST_URL must be an ordinary public HTTP(S) URL');
+const cookieDomain=net.isIP(targetURL.hostname)?targetURL.hostname:'.'+targetURL.hostname;
 const logs=[],children=[],ports=[];
 let dir,watch;
 function spawnOwned(command,args,env,cwd){
@@ -84,7 +87,7 @@ try{
  await waitFor(async()=>{if(node.exitCode!==null)throw Error('Client adapter exited');try{return (await fetch(clientURL)).ok;}catch{return false;}},'Client adapter did not start');
  const local=await mint(socketPath,target),oldToken=tokenOf(local),instance=randomUUID();
  assert.equal((await post(clientURL+'/hello','Client '+oldToken,{},instance)).status,200);
- const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:'.example.com',hostOnly:true,path:'/',secure:true,httpOnly:true,sameSite:'lax'}},storage:[['handoff_key','kept']],mode:'pixels'};
+ const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storage:[['handoff_key','kept']],mode:'pixels'};
  const opened=await post(clientURL+'/handoff','Client '+oldToken,state,instance);
  assert.equal(opened.status,200,JSON.stringify(opened.body));
  const viewer=opened.body.viewer_url,viewToken=tokenOf(viewer);

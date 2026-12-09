@@ -2,20 +2,26 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {waitForAXText} from './test-widget-ax.mjs';
 import {chromium} from 'playwright-core';
 
 const endpoint=process.env.DOM_MIRROR_MCP_URL||'http://127.0.0.1:37863/mcp';
+const publicURL=new URL(process.env.WIDGET_PUBLIC_URL||'https://example.com/');
+const publicText=(process.env.WIDGET_PUBLIC_TEXT??(process.env.WIDGET_PUBLIC_URL?'':'Example Domain')).trim();
+if(!publicText)throw Error('Set non-empty WIDGET_PUBLIC_TEXT when overriding WIDGET_PUBLIC_URL');
+if(!['http:','https:'].includes(publicURL.protocol)||publicURL.username||publicURL.password)throw Error('WIDGET_PUBLIC_URL must be an ordinary HTTP(S) URL');
+
 const secretFile=process.env.DOM_MIRROR_SECRET_FILE||(process.env.CREDENTIALS_DIRECTORY&&join(process.env.CREDENTIALS_DIRECTORY,'mcp.token'));
 if(!secretFile)throw Error('Set DOM_MIRROR_SECRET_FILE for the isolated test server');
 const auth=readFileSync(secretFile,'utf8').trim();
 const owner=randomBytes(32).toString('hex'),second=randomBytes(32).toString('hex');
 let id=0;
-async function request(method,params,authorized=true,url=endpoint){
-  const res=await fetch(url,{method:'POST',headers:{Accept:'application/json, text/event-stream','Content-Type':'application/json',...(authorized?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})});
+async function request(method,params,authorized=true,url=endpoint,signal){
+  const res=await fetch(url,{method:'POST',signal,headers:{Accept:'application/json, text/event-stream','Content-Type':'application/json',...(authorized?{Authorization:'Bearer '+auth}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})});
   if(!res.ok)throw Error('MCP HTTP '+res.status);
   const body=await res.json();if(body.error)throw Error(body.error.message);return body.result;
 }
-const call=(name,args,subject=owner)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':subject}});
+const call=(name,args,subject=owner,signal)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':subject}},true,endpoint,signal);
 const resource='ui://dom-mirror/browser-v1.html';
 const opened=[];
 let browser;
@@ -141,9 +147,14 @@ try{
   const input=ax.nodes.find(n=>n.role==='textbox'&&n.name==='Поиск').ref;
   assert.ok(!(await call('browser_action',{session_id:sid,action:'fill',target:input,value:'model input'})).isError);
   await page.waitForFunction(()=>document.querySelector('iframe').contentDocument.querySelector('#surface iframe').contentDocument.querySelector('input[type="text"]')?.value==='model input',null,{timeout:8000});
-  const real=await call('browser_open',{service:'example'},second);
+  const real=await call('browser_open',{service:'public',url:publicURL.href},second);
   assert.ok(!real.isError,JSON.stringify(real.content));opened.push([second,real.structuredContent.session_id]);
-  assert.ok(real.structuredContent.nodes.some(n=>n.role==='link'&&n.name==='Learn more'));
+  const publicPage=real.structuredContent;
+  assert.equal(publicPage.service,'public');
+  assert.equal(publicPage.public,true);
+  assert.ok(['http:','https:'].includes(new URL(publicPage.url).protocol),'Public page must finish at an HTTP(S) URL');
+  assert.ok(Array.isArray(publicPage.nodes),'Public page must return the original AX nodes array');
+  await waitForAXText(publicPage,publicText,(args,signal)=>call('browser_snapshot',{session_id:publicPage.session_id,...args},second,signal));
   const bySite=(site,name,args)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':owner}},true,new URL('/sites/'+site+'/mcp',endpoint));
   const catalog=JSON.parse((await request('resources/read',{uri:'dom-mirror://sites'})).contents[0].text);
   for(const alias of ['demo','example'])assert.ok(catalog.sites.some(s=>s.alias===alias));
@@ -154,7 +165,7 @@ try{
   assert.ok((await bySite('example','browser_snapshot',{session_id:sid})).isError);
   assert.ok((await bySite('example','browser_action',{session_id:sid,action:'close'})).isError);
   assert.ok(!(await bySite('demo','browser_snapshot',{session_id:sid})).isError);
-  console.log('PASS: authenticated MCP Apps resource, two-way interactive HTML and AX, server-owned identity, real example.com, site-scoped MCPs');
+  console.log('PASS: authenticated MCP Apps resource, two-way interactive HTML and AX, server-owned identity, real public page '+publicURL.href+', site-scoped MCPs');
 }finally{
   if(browser)await browser.close();
   for(const [subject,sid] of opened)await call('browser_action',{session_id:sid,action:'close'},subject).catch(()=>{});

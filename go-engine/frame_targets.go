@@ -31,6 +31,7 @@ type frameTarget struct {
 	bootstrap cdp.Session
 	ready     chan struct{}
 	id        target.ID
+	retired   bool // protected by frameRegistry.mu
 }
 type frameDocument struct {
 	id        cdp.FrameID
@@ -51,15 +52,17 @@ func (d frameDocument) handle() string {
 }
 
 type frameRegistry struct {
-	mu        sync.Mutex
-	main      *frameTarget
-	mainID    cdp.FrameID
-	targets   map[target.ID]*frameTarget
-	attaching map[target.ID]chan struct{}
-	docs      map[cdp.FrameID]*frameDocument
-	contexts  map[*frameTarget]map[runtime.ExecutionContextID]cdp.FrameID
-	nextAlias uint64
-	mirror    frameMirror
+	mu          sync.Mutex
+	main        *frameTarget
+	mainID      cdp.FrameID
+	targets     map[target.ID]*frameTarget
+	attaching   map[target.ID]chan struct{}
+	docs        map[cdp.FrameID]*frameDocument
+	contexts    map[*frameTarget]map[runtime.ExecutionContextID]*frameExecution
+	removing    map[cdp.FrameID]bool
+	nextContext uint64
+	nextAlias   uint64
+	mirror      frameMirror
 }
 type nativeCall struct {
 	tab *Tab
@@ -81,7 +84,7 @@ func nativeInputTarget(ctx context.Context, c *chromedp.Target) *chromedp.Target
 }
 
 func newFrameRegistry() *frameRegistry {
-	return &frameRegistry{targets: map[target.ID]*frameTarget{}, attaching: map[target.ID]chan struct{}{}, docs: map[cdp.FrameID]*frameDocument{}, contexts: map[*frameTarget]map[runtime.ExecutionContextID]cdp.FrameID{}}
+	return &frameRegistry{targets: map[target.ID]*frameTarget{}, attaching: map[target.ID]chan struct{}{}, docs: map[cdp.FrameID]*frameDocument{}, contexts: map[*frameTarget]map[runtime.ExecutionContextID]*frameExecution{}, removing: map[cdp.FrameID]bool{}}
 }
 func (h *frameRegistry) documentLocked(id cdp.FrameID, main bool) *frameDocument {
 	if d := h.docs[id]; d != nil {
@@ -121,7 +124,7 @@ func (t *Tab) frameCurrent(d frameDocument) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := h.docs[d.id]
-	return t.ctx.Err() == nil && now != nil && now.unique == d.unique && now.token == d.token && now.execution == d.execution && now.target == d.target
+	return t.ctx.Err() == nil && now != nil && now.unique == d.unique && now.token == d.token && now.execution == d.execution && now.target == d.target && h.frameTargetCurrentLocked(now.target)
 }
 func (t *Tab) withNativeTarget(frameID string, fn func(context.Context, *chromedp.Target) error) error {
 	return t.withTab(func() error {
@@ -147,7 +150,22 @@ func (t *Tab) documentContext(ctx context.Context, d frameDocument) context.Cont
 }
 
 func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
-	if t.ctx == nil || t.ctx.Err() != nil {
+	if t.ctx == nil || t.ctx.Err() != nil || ref == nil {
+		return
+	}
+	h := t.frames
+	h.mu.Lock()
+	live := h.frameTargetCurrentLocked(ref)
+	refresh := false
+	if !live {
+		refresh = h.retireFrameTargetLocked(ref)
+	}
+	epoch := h.mirror.epoch
+	h.mu.Unlock()
+	if !live {
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
+		}
 		return
 	}
 	t.trackActivity(event)
@@ -162,7 +180,6 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		default:
 		}
 	}
-	h := t.frames
 	switch p := event.(type) {
 	case *runtime.EventExecutionContextCreated:
 		if p.Context == nil {
@@ -180,66 +197,87 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 			main = aux.FrameID == cdp.FrameID(chromedp.FromContext(ref.ctx).Target.TargetID)
 		}
 		h.mu.Lock()
-		d := h.documentLocked(aux.FrameID, main)
-		if d != nil {
-			if d.unique != "" && d.unique != p.Context.UniqueID {
-				d.token = ""
-				h.removeMirrorLocked(d.id)
+		refresh := false
+		if h.frameTargetCurrentLocked(ref) {
+			if d := h.documentLocked(aux.FrameID, main); d != nil {
+				refresh = h.setFrameContextLocked(ref, aux.FrameID, p.Context.ID, p.Context.UniqueID)
 			}
-			d.execution, d.unique, d.target = p.Context.ID, p.Context.UniqueID, ref
-			if h.contexts[ref] == nil {
-				h.contexts[ref] = map[runtime.ExecutionContextID]cdp.FrameID{}
-			}
-			h.contexts[ref][p.Context.ID] = aux.FrameID
 		}
+		epoch := h.mirror.epoch
 		h.mu.Unlock()
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
+		}
 	case *runtime.EventExecutionContextDestroyed:
 		h.mu.Lock()
-		for _, d := range h.docs {
-			if d.target == ref && d.unique == p.ExecutionContextUniqueID {
-				delete(h.contexts[ref], d.execution)
-				d.execution = 0
-				h.removeMirrorLocked(d.id)
-			}
-		}
+		refresh := h.destroyFrameContextLocked(ref, p.ExecutionContextUniqueID)
+		epoch := h.mirror.epoch
 		h.mu.Unlock()
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
+		}
 	case *runtime.EventExecutionContextsCleared:
 		h.mu.Lock()
-		for _, d := range h.docs {
-			if d.target == ref {
-				d.execution = 0
-				h.removeMirrorLocked(d.id)
-			}
-		}
-		delete(h.contexts, ref)
+		refresh := h.clearFrameContextsLocked(ref)
+		epoch := h.mirror.epoch
 		h.mu.Unlock()
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
+		}
 	case *page.EventDomContentEventFired:
 		go t.ensureRecorderDocument(ref)
 	case *page.EventFrameAttached:
 		h.mu.Lock()
-		if d := h.documentLocked(p.FrameID, false); d != nil {
-			d.parent = p.ParentFrameID
+		refresh := false
+		if h.frameTargetCurrentLocked(ref) {
+			if d := h.documentLocked(p.FrameID, false); d != nil {
+				d.parent = p.ParentFrameID
+				delete(h.removing, p.FrameID)
+				refresh = h.selectFrameContextsLocked()
+			}
 		}
+		epoch := h.mirror.epoch
 		h.mu.Unlock()
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
+		}
 	case *page.EventFrameNavigated:
 		if p.Frame == nil {
 			return
 		}
 		h.mu.Lock()
-		d := h.documentLocked(p.Frame.ID, ref == h.main && p.Frame.ID == h.mainID)
-		if d != nil {
-			d.url = p.Frame.URL
-			if p.Frame.ParentID != "" {
-				d.parent = p.Frame.ParentID
+		refresh := false
+		if h.frameTargetCurrentLocked(ref) {
+			d := h.documentLocked(p.Frame.ID, ref == h.main && p.Frame.ID == h.mainID)
+			if d != nil {
+				d.url = p.Frame.URL
+				if p.Frame.ParentID != "" {
+					d.parent = p.Frame.ParentID
+				}
+				delete(h.removing, p.Frame.ID)
+				refresh = h.selectFrameContextsLocked()
 			}
 		}
+		epoch := h.mirror.epoch
 		h.mu.Unlock()
-	case *page.EventFrameDetached:
-		if p.Reason != page.FrameDetachedReasonRemove {
-			return
+		if refresh {
+			go t.refreshFrameSnapshots(epoch)
 		}
+	case *page.EventFrameDetached:
 		h.mu.Lock()
-		h.removeDocumentLocked(p.FrameID)
+		if h.frameTargetCurrentLocked(ref) {
+			if p.Reason != page.FrameDetachedReasonRemove {
+				delete(h.removing, p.FrameID)
+			} else if h.hasDedicatedFrameOwnerLocked(h.docs[p.FrameID], ref) {
+				// The ancestor can finish removing its old in-process view
+				// after the live OOPIF has taken ownership. Keep that owner;
+				// if the frame really disappears, target/context retirement
+				// removes it once no surviving candidate remains.
+				h.removing[p.FrameID] = true
+			} else {
+				h.removeDocumentLocked(p.FrameID)
+			}
+		}
 		h.mu.Unlock()
 	case *runtime.EventBindingCalled:
 		if p.Name == mirrorBinding {
@@ -277,7 +315,7 @@ func (h *frameRegistry) removeDocumentLocked(id cdp.FrameID) {
 	}
 	if d := h.docs[id]; d != nil {
 		h.cancelFrameQueueLocked(id)
-		delete(h.contexts[d.target], d.execution)
+		h.removeFrameContextsLocked(id)
 		h.removeMirrorLocked(id)
 		delete(h.docs, id)
 	}
@@ -286,17 +324,15 @@ func (t *Tab) forgetFrameTarget(id target.ID) {
 	h := t.frames
 	h.mu.Lock()
 	ref := h.targets[id]
+	refresh := false
 	if ref != nil && ref != h.main {
-		delete(h.targets, id)
-		delete(h.contexts, ref)
-		for _, d := range h.docs {
-			if d.target == ref {
-				d.execution = 0
-				h.removeMirrorLocked(d.id)
-			}
-		}
+		refresh = h.retireFrameTargetLocked(ref)
 	}
+	epoch := h.mirror.epoch
 	h.mu.Unlock()
+	if refresh {
+		go t.refreshFrameSnapshots(epoch)
+	}
 	if ref != nil && ref != h.main {
 		ref.cancel()
 	}
@@ -410,10 +446,17 @@ func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarg
 	h.mu.Lock()
 	delete(h.attaching, id)
 	close(pending)
+	refresh := false
 	if err == nil && t.ctx.Err() == nil {
 		h.targets[id] = ref
+	} else {
+		refresh = h.retireFrameTargetLocked(ref)
 	}
+	epoch := h.mirror.epoch
 	h.mu.Unlock()
+	if refresh {
+		go t.refreshFrameSnapshots(epoch)
+	}
 	if err == nil {
 		_, _ = cdp.Call(call, ref.client, runtime.RunIfWaitingForDebugger, cdp.Empty{})
 	}
@@ -552,7 +595,12 @@ func (t *Tab) seedFrameTree(ref *frameTarget, tree *page.FrameTree, parent cdp.F
 	}
 	h := t.frames
 	h.mu.Lock()
+	if !h.frameTargetCurrentLocked(ref) {
+		h.mu.Unlock()
+		return
+	}
 	d := h.documentLocked(tree.Frame.ID, ref == h.main && tree.Frame.ID == h.mainID)
+	refresh := false
 	if d != nil {
 		d.url = tree.Frame.URL
 		if tree.Frame.ParentID != "" {
@@ -560,8 +608,15 @@ func (t *Tab) seedFrameTree(ref *frameTarget, tree *page.FrameTree, parent cdp.F
 		} else if parent != "" {
 			d.parent = parent
 		}
+		// This unversioned snapshot may predate a Remove event. Only live
+		// Attached/Navigated events can supersede a deferred removal.
+		refresh = h.selectFrameContextsLocked()
 	}
+	epoch := h.mirror.epoch
 	h.mu.Unlock()
+	if refresh {
+		go t.refreshFrameSnapshots(epoch)
+	}
 	for _, child := range tree.ChildFrames {
 		t.seedFrameTree(ref, child, tree.Frame.ID)
 	}

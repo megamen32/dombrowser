@@ -22,8 +22,27 @@ async function readBody(req,limit=65536){
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid request');
  return {raw,value};
 }
-function engineError(status){
- const error=Error(status?'Go browser request failed (HTTP '+status+')':'Go browser is unavailable');
+const returnConflicts=new Map([
+ ['IndexedDB cannot be returned to the local browser','Не удалось перенести базу данных сайта в локальный браузер. Серверная сессия сохранена.'],
+ ['partitioned cookies cannot be returned to the local browser','Перенос изолированных cookies этого сайта пока не поддерживается. Серверная сессия сохранена.'],
+ ['the page still has active writes; retry when they complete','Страница ещё отправляет данные. Дождитесь завершения и попробуйте переключиться снова.'],
+ ['leave one tab open before returning to the client','Оставьте одну вкладку открытой, затем переключитесь в локальный режим.'],
+ ['storage exceeds the handoff budget','Данные сайта превышают допустимый размер переноса. Серверная сессия сохранена.'],
+ ...['page changed during transfer; retry','browser changed during transfer; retry','storage changed during transfer; retry','browser tabs changed during transfer; retry','return preparation expired or changed']
+  .map(reason=>[reason,'Страница изменилась во время переноса. Повторите переключение; серверная сессия сохранена.'])
+]);
+function engineError(status,action='',body=''){
+ let message=status?'Go browser request failed (HTTP '+status+')':'Go browser is unavailable';
+ let code;
+ // Only exact, static handoff conflicts can reach the public viewer. Backend
+ // messages outside this allowlist may contain URLs or browser storage data.
+ if(status===409&&(action==='prepare-return'||action==='commit-return'))try{
+  const value=JSON.parse(body);
+  message=returnConflicts.get(value?.error)||message;
+  if(value?.error==='IndexedDB cannot be returned to the local browser'||value?.error==='partitioned cookies cannot be returned to the local browser')code='unsupported_client_storage';
+ }catch{}
+ const error=Error(message);
+ if(code)error.code=code;
  if(status)error.status=status;
  return error;
 }
@@ -74,7 +93,7 @@ export async function createGoBackend({
     res.on('data',part=>{size+=part.length;if(size>MAX_STATE){res.destroy();q.destroy();finish(engineError());}else chunks.push(part);});
     res.once('error',()=>finish(engineError()));res.once('aborted',()=>finish(engineError()));
     res.once('end',()=>{
-     if(res.statusCode<200||res.statusCode>=300)return finish(engineError(res.statusCode));
+     if(res.statusCode<200||res.statusCode>=300)return finish(engineError(res.statusCode,action,Buffer.concat(chunks).toString('utf8')));
      try{finish(null,JSON.parse(Buffer.concat(chunks).toString('utf8')));}catch{finish(engineError());}
     });
    });
@@ -145,7 +164,7 @@ export async function createGoBackend({
     }
     const query=new URL(req.url,'http://localhost').search;
     return proxy(req,res,pathname+query,raw);
-   }catch(e){if(!res.headersSent)json(res,409,{error:String(e.message).slice(0,300)});else res.end();return true;}
+   }catch(e){if(!res.headersSent)json(res,409,{error:String(e.message).slice(0,300),...(e.code==='unsupported_client_storage'?{code:e.code}:{})});else res.end();return true;}
   },
   attach(server,host){
    const expected=publicBase?new URL(publicBase).origin:null;
@@ -205,14 +224,27 @@ export async function createGoBackend({
    known.set(result.session_id,{expires:now()+ttlSeconds,pending:null});
    return result;
   },
-  async returnHandoff(_owner,id,convert,{idleMs=0}={}){
+  async returnHandoff(_owner,id,convert,{idleMs=0,discardUnsupportedStorage=false}={}){
+   if(typeof discardUnsupportedStorage!=='boolean')throw Error('Invalid storage discard consent');
+   if(discardUnsupportedStorage&&idleMs>0)throw Error('Storage discard consent requires a manual return');
    const item=validate(id);
+   // A manual non-discard retry can finish an automatic ticket. The engine
+   // still enforces that ticket's original idle policy or commit receipt.
+   const manualRetry=idleMs===0&&!discardUnsupportedStorage;
+   if(item.pending&&(item.pending.discardUnsupportedStorage!==discardUnsupportedStorage||(item.pending.idleMs!==idleMs&&!manualRetry))){
+    // An uncertain explicit commit keeps its exact ticket/result, but a new
+    // manual attempt must confirm again before that ticket can be retried.
+    if(item.pending.discardUnsupportedStorage&&!discardUnsupportedStorage&&idleMs===0){
+     throw Object.assign(Error('Для повторной попытки перехода подтвердите продолжение без IndexedDB и изолированных cookies.'),{status:409,code:'unsupported_client_storage'});
+    }
+    throw Error('Return consent or idle mode changed; retry with the original confirmation');
+   }
    if(!item.pending){
-    const prepared=await request('prepare-return',{session_id:id,idleMs});
+    const prepared=await request('prepare-return',{session_id:id,idleMs,...(discardUnsupportedStorage?{discardUnsupportedStorage:true}:{})});
     if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
     try{
      const result=await convert(prepared.url,prepared.storageState);
-     item.pending={return_token:prepared.return_token,result};
+     item.pending={return_token:prepared.return_token,result,discardUnsupportedStorage,idleMs};
     }catch(error){await request('cancel-return',{session_id:id,return_token:prepared.return_token}).catch(()=>{});throw error;}
    }
    const pending=item.pending;
