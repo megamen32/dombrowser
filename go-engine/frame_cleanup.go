@@ -51,6 +51,7 @@ func (h *frameRegistry) cancelFrameQueueLocked(id cdp.FrameID) {
 	}
 }
 func (t *Tab) processFrameCleanup() {
+	defer t.helperOwner.endWorker()
 	h := t.frames
 	retryDelay := 100 * time.Millisecond
 	for {
@@ -95,7 +96,7 @@ func (t *Tab) processFrameCleanup() {
 					_, releaseErr = runner.invoke(releaseCtx, "resetFrameTab", t.frameTabKey(), epoch)
 				}
 				if releaseErr == nil && t.rewriter != nil {
-					_, releaseErr = t.rewriter.invoke(releaseCtx, "releaseRewritePrefix", t.resourceToken+":")
+					_, releaseErr = t.rewriter.invoke(releaseCtx, "releaseRewritePrefix", t.helperResourceKey()+":")
 				}
 			} else {
 				if runner != nil {
@@ -143,21 +144,5 @@ func (t *Tab) processFrameCleanup() {
 	}
 }
 func (t *Tab) releaseAllFrameHelpers() {
-	runner := t.session.frameRunner
-	if runner == nil || t.frames.main.client == nil {
-		return
-	}
-	key := t.frameTabKey()
-	rewriter := t.rewriter
-	prefix := t.resourceToken + ":"
-	// The page is closed, but the shared trusted target may still serve other
-	// contexts. Release only this tab's helper state on that existing generation.
-	go func() {
-		ctx, cancel := context.WithTimeout(runner.root, 2*time.Second)
-		defer cancel()
-		_, _ = runner.invoke(ctx, "releaseFrameTab", key)
-		if rewriter != nil {
-			_, _ = rewriter.invoke(ctx, "releaseRewritePrefix", prefix)
-		}
-	}()
+	t.helperOwner.close()
 }

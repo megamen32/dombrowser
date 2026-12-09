@@ -41,6 +41,8 @@ type Engine struct {
 	sessions           map[*Session]struct{}
 	maxSessions        int
 	maxTabs            int
+	helperLimit        int
+	helperCleanup      *helperCleanup
 	fixtures           map[string][]byte
 	recorder           string
 	allowPublic        bool
@@ -66,6 +68,7 @@ type Session struct {
 	pages           *pageGuard
 	rewriter        *resourceRewriter
 	frameRunner     *resourceRewriter
+	helperCleanup   *helperCleanup
 	environment     ClientEnvironment
 	stateMu         sync.Mutex
 	origins         map[string]struct{}
@@ -84,6 +87,7 @@ func (s *Session) Public() bool { return s.public }
 type Tab struct {
 	session       *Session
 	rewriter      *resourceRewriter
+	helperOwner   *helperOwner
 	bootstrap     *popupBootstrap
 	activity      tabActivity
 	frames        *frameRegistry
@@ -113,7 +117,11 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 	if chrome == "" || len(fixture) == 0 || maxSessions < 1 || maxTabs < 1 {
 		return nil, errors.New("invalid engine configuration")
 	}
-	e := &Engine{parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
+	helperLimit, err := helperOwnerCapacity(maxSessions, maxTabs)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{helperLimit: helperLimit, parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
 	for _, option := range options {
 		if err := option(e); err != nil {
 			return nil, err
@@ -176,7 +184,7 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 	if err != nil {
 		return nil, fmt.Errorf("create browser context: %w", err)
 	}
-	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
+	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, helperCleanup: e.helperCleanup, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
 	if environment != nil {
 		s.environment = sanitizeEnvironment(*environment)
 	}
@@ -238,7 +246,17 @@ func (s *Session) newTabLocked(existing target.ID) (*Tab, error) {
 // instrumentPage installs all target hooks before the caller resumes or
 // publishes a popup. It uses only immutable session policy/configuration.
 func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) (*Tab, error) {
-	t := &Tab{session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	owner, err := s.helperCleanup.reserve()
+	if err != nil {
+		return nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			owner.close()
+		}
+	}()
+	t := &Tab{helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
 	ref := &frameTarget{ready: make(chan struct{})}
 	t.frames.main = ref
 	contextOptions := []chromedp.ContextOption{chromedp.WithListener(func(event any) { t.onFrameTargetEvent(ref, event) })}
@@ -266,7 +284,7 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 	if s.rewriter != nil || s.frameRunner != nil {
 		t.recorderQueue = &recorderQueue{wake: make(chan struct{}, 1)}
 	}
-	err := initializeWithDeadline(ctx, cancel, func() error {
+	err = initializeWithDeadline(ctx, cancel, func() error {
 		if existing != "" {
 			return initializePausedTarget(ctx)
 		}
@@ -275,6 +293,9 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 	if err == nil {
 		ref.client = chromedp.FromContext(ctx).Target
 		ref.id = ref.client.TargetID
+		if !owner.bind(string(ref.id), t.helperResourceKey()) {
+			err = ErrClosed
+		}
 	}
 	close(ref.ready)
 	if err != nil {
@@ -313,9 +334,10 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 		s.engine.assets.register(t.resourceToken)
 		go t.captureResources()
 	}
-	if t.recorderQueue != nil {
+	if t.recorderQueue != nil && t.helperOwner.beginWorker() {
 		go t.processMirror()
 	}
+	ready = true
 	return t, nil
 }
 

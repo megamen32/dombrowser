@@ -249,6 +249,10 @@ func (t *Tab) enqueueFrame(p framePacket) {
 	p.epoch = h.mirror.epoch
 	q := h.mirror.queues[p.doc.id]
 	if q == nil {
+		if !t.helperOwner.beginWorker() {
+			h.mu.Unlock()
+			return
+		}
 		ctx, cancel := context.WithCancel(t.ctx)
 		q = &frameQueue{ctx: ctx, cancel: cancel, jobs: make(chan framePacket, 64)}
 		h.mirror.queues[p.doc.id] = q
@@ -263,6 +267,7 @@ func (t *Tab) enqueueFrame(p framePacket) {
 	h.mu.Unlock()
 }
 func (t *Tab) processFrame(q *frameQueue) {
+	defer t.helperOwner.endWorker()
 	for {
 		select {
 		case <-q.ctx.Done():
@@ -284,7 +289,11 @@ func (t *Tab) resetFrameRoot(raw, token string) {
 	}
 	h.mu.Lock()
 	h.initMirrorLocked()
-	h.mirror.cleanupOnce.Do(func() { go t.processFrameCleanup() })
+	h.mirror.cleanupOnce.Do(func() {
+		if t.helperOwner.beginWorker() {
+			go t.processFrameCleanup()
+		}
+	})
 	for _, old := range h.mirror.states {
 		h.discardFrameStateLocked(old)
 	}
@@ -454,7 +463,7 @@ func (t *Tab) acceptFrame(caller context.Context, p framePacket) {
 		if state == nil || state.token != p.token || state.epoch != p.epoch || state.parentNodeID != parentID {
 			h.removeMirrorLocked(p.doc.id)
 			h.mirror.nextState++
-			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, generation: h.mirror.nextState, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s:%d", t.resourceToken, p.epoch, p.token, h.mirror.nextState)}
+			state = &frameState{doc: p.doc, token: p.token, epoch: p.epoch, generation: h.mirror.nextState, parentToken: parentToken, parentNodeID: parentID, nodes: map[int64]int64{}, resourceKey: fmt.Sprintf("%s:%d:%s:%d", t.helperResourceKey(), p.epoch, p.token, h.mirror.nextState)}
 			h.mirror.states[p.doc.id] = state
 		}
 		h.mu.Unlock()

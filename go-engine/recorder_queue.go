@@ -53,10 +53,11 @@ func (t *Tab) enqueueMirror(p rootRecord) {
 	}
 }
 func (t *Tab) processMirror() {
+	defer t.helperOwner.endWorker()
 	q := t.recorderQueue
 	resetIndex := true
-	if t.rewriter != nil {
-		defer t.rewriter.release(t.resourceToken)
+	if t.rewriter != nil && t.helperOwner == nil {
+		defer t.rewriter.release(t.helperResourceKey())
 	}
 	var base string
 	var seen uint64
@@ -101,7 +102,7 @@ func (t *Tab) processMirror() {
 			}
 			if t.rewriter != nil && (*head.Type == 2 || *head.Type == 3) {
 				var err error
-				raw, err = t.rewriter.rewrite(t.ctx, raw, base, t.resourcePrefix(), t.resourceToken, resetIndex)
+				raw, err = t.rewriter.rewrite(t.ctx, raw, base, t.resourcePrefix(), t.helperResourceKey(), resetIndex)
 				if err != nil {
 					q.mu.Lock()
 					if rev == q.revision {

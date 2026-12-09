@@ -119,6 +119,9 @@ function chromePreferences(p){
  return {tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
 }
 async function returnClient(id,data={},idleMs=0){
+ if(data.discardUnsupportedStorage!==undefined&&typeof data.discardUnsupportedStorage!=='boolean')throw Error('Invalid storage discard consent');
+ const discardUnsupportedStorage=data.discardUnsupportedStorage===true;
+ if(discardUnsupportedStorage&&idleMs>0)throw Error('Storage discard consent requires a manual return');
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
@@ -131,7 +134,7 @@ async function returnClient(id,data={},idleMs=0){
    const result=fromStorageState(url,storage);
    if(Buffer.byteLength(JSON.stringify(result))>6*1024*1024)throw Error('Storage exceeds the handoff budget');
    return result;
-  },{idleMs});
+  },{idleMs,discardUnsupportedStorage});
   // Rotate the client capability; the old local executor cannot resume.
   sessions.delete(s.token);
   s.token=capability(32);
