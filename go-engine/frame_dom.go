@@ -122,7 +122,7 @@ func (t *Tab) frameReadyIDs() []int64 {
 	out := []int64{}
 	for _, s := range h.mirror.states {
 		d := h.docs[s.doc.id]
-		if s.rootID > 0 && s.parentToken == h.mirror.rootToken && d != nil && d.unique == s.doc.unique && d.execution != 0 {
+		if s.rootID > 0 && s.parentToken == h.mirror.rootToken && d != nil && d.unique == s.doc.unique && d.execution != 0 && d.target == s.doc.target && d.token == s.doc.token && h.frameTargetCurrentLocked(d.target) {
 			out = append(out, s.parentNodeID)
 		}
 	}
@@ -144,6 +144,7 @@ func (t *Tab) closeFrames() {
 	clear(h.mirror.reverse)
 	clear(h.mirror.queues)
 	for _, ref := range h.targets {
+		ref.retired = true
 		if ref != h.main {
 			refs = append(refs, ref)
 		}
@@ -151,6 +152,7 @@ func (t *Tab) closeFrames() {
 	clear(h.docs)
 	clear(h.targets)
 	clear(h.contexts)
+	clear(h.removing)
 	h.mu.Unlock()
 	for _, ref := range refs {
 		ref.cancel()
@@ -161,13 +163,18 @@ func (t *Tab) closeFrames() {
 func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCalled) {
 	h := t.frames
 	h.mu.Lock()
-	id := h.contexts[ref][p.ExecutionContextID]
-	d := h.docs[id]
-	if d == nil || d.target != ref || d.execution != p.ExecutionContextID {
+	candidate := h.contexts[ref][p.ExecutionContextID]
+	if candidate == nil {
 		h.mu.Unlock()
 		return
 	}
-	doc := *d
+	id, unique := candidate.frame, candidate.unique
+	d := h.docs[id]
+	selected := d != nil && d.target == ref && d.execution == p.ExecutionContextID && d.unique == unique
+	var doc frameDocument
+	if selected {
+		doc = *d
+	}
 	h.mu.Unlock()
 	var envelope struct {
 		Event        json.RawMessage `json:"event"`
@@ -179,24 +186,34 @@ func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCal
 	}
 	if len(envelope.ContextToken) > 0 && len(envelope.ContextToken) <= 128 {
 		h.mu.Lock()
-		if current := h.docs[id]; current != nil && current.unique == doc.unique {
-			changed := current.token != "" && current.token != envelope.ContextToken
-			if changed {
-				h.removeMirrorLocked(id)
-				if id == h.mainID {
-					h.mirror.epoch++
-					h.mirror.rootToken = ""
-					for _, old := range h.mirror.states {
-						h.discardFrameStateLocked(old)
+		if h.contexts[ref][p.ExecutionContextID] == candidate && h.docs[id] != nil {
+			// A candidate may become authoritative only after its old OOPIF
+			// retires. Preserve its recorder identity without changing the
+			// currently selected document or accepting inactive events.
+			candidate.token = envelope.ContextToken
+			current := h.docs[id]
+			if current.target == ref && current.execution == p.ExecutionContextID && current.unique == unique {
+				changed := current.token != "" && current.token != envelope.ContextToken
+				if changed {
+					h.removeMirrorLocked(id)
+					if id == h.mainID {
+						h.mirror.epoch++
+						h.mirror.rootToken = ""
+						for _, old := range h.mirror.states {
+							h.discardFrameStateLocked(old)
+						}
+						clear(h.mirror.states)
+						clear(h.mirror.reverse)
+						t.mirror.drop()
 					}
-					clear(h.mirror.states)
-					clear(h.mirror.reverse)
-					t.mirror.drop()
 				}
+				current.token = envelope.ContextToken
 			}
-			current.token = envelope.ContextToken
 		}
 		h.mu.Unlock()
+		return
+	}
+	if !selected {
 		return
 	}
 	raw := string(envelope.Event)
@@ -216,6 +233,7 @@ func (t *Tab) acceptRecorderBinding(ref *frameTarget, p *runtime.EventBindingCal
 		t.enqueueFrame(framePacket{doc: doc, raw: raw, token: envelope.Token})
 	}
 }
+
 func (t *Tab) enqueueFrame(p framePacket) {
 	h := t.frames
 	h.mu.Lock()

@@ -6,7 +6,8 @@ import {chromium} from 'playwright-core';
 
 const endpoint=process.env.DOM_MIRROR_MCP_URL||'http://127.0.0.1:37863/mcp';
 const publicURL=new URL(process.env.WIDGET_PUBLIC_URL||'https://example.com/');
-const publicText=process.env.WIDGET_PUBLIC_TEXT??(process.env.WIDGET_PUBLIC_URL?'':'Example Domain');
+const publicText=(process.env.WIDGET_PUBLIC_TEXT??(process.env.WIDGET_PUBLIC_URL?'':'Example Domain')).trim();
+if(!publicText)throw Error('Set non-empty WIDGET_PUBLIC_TEXT when overriding WIDGET_PUBLIC_URL');
 if(!['http:','https:'].includes(publicURL.protocol)||publicURL.username||publicURL.password)throw Error('WIDGET_PUBLIC_URL must be an ordinary HTTP(S) URL');
 
 const secretFile=process.env.DOM_MIRROR_SECRET_FILE||(process.env.CREDENTIALS_DIRECTORY&&join(process.env.CREDENTIALS_DIRECTORY,'mcp.token'));
@@ -152,7 +153,7 @@ try{
   assert.equal(publicPage.public,true);
   assert.ok(['http:','https:'].includes(new URL(publicPage.url).protocol),'Public page must finish at an HTTP(S) URL');
   assert.ok(Array.isArray(publicPage.nodes),'Public page must return the original AX nodes array');
-  if(publicText)assert.ok(publicPage.nodes.some(n=>typeof n.name==='string'&&n.name.includes(publicText)),'Public page must expose WIDGET_PUBLIC_TEXT');
+  assert.ok(publicPage.nodes.some(n=>typeof n.name==='string'&&n.name.includes(publicText)),'Public page must expose WIDGET_PUBLIC_TEXT');
   const bySite=(site,name,args)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':owner}},true,new URL('/sites/'+site+'/mcp',endpoint));
   const catalog=JSON.parse((await request('resources/read',{uri:'dom-mirror://sites'})).contents[0].text);
   for(const alias of ['demo','example'])assert.ok(catalog.sites.some(s=>s.alias===alias));

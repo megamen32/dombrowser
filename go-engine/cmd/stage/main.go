@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,7 @@ type stage struct {
 	sessions      map[string]*session
 	pending       int
 	pendingMCP    int
+	reapAfter     string // last pending-disposal ID attempted; guarded by mu
 	stopping      bool
 	mcpHandler    http.Handler
 	sockets       chan struct{}
@@ -391,28 +393,21 @@ func (s *stage) expire(id string, st *session) {
 }
 func (s *stage) reapSessions() {
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		return
+	}
 	copyMap := make(map[string]*session, len(s.sessions))
 	for k, v := range s.sessions {
 		copyMap[k] = v
 	}
+	after := s.reapAfter
 	s.mu.Unlock()
+	var pending []string
 	for id, st := range copyMap {
 		if st.mu.TryLock() {
 			if !st.browser.Alive() {
-				// Closing marks the engine handle unusable before CDP confirms
-				// disposal. Keep this retry handle and its admission slot until
-				// disposal succeeds or the browser launch has actually ended.
-				if err := st.browser.Close(); err != nil {
-					log.Printf("context disposal retry: %v", err)
-					st.mu.Unlock()
-					continue
-				}
-				st.closed = true
-				s.mu.Lock()
-				if s.sessions[id] == st {
-					delete(s.sessions, id)
-				}
-				s.mu.Unlock()
+				pending = append(pending, id)
 				st.mu.Unlock()
 				continue
 			}
@@ -426,6 +421,55 @@ func (s *stage) reapSessions() {
 			}
 			st.mu.Unlock()
 		}
+	}
+
+	// Check live-session expiry before retrying remote disposal. Fast
+	// confirmations can retire a dead browser's contexts together; a slow
+	// retry may use one CDP deadline, but no further retry starts after this
+	// pass-wide budget. Advance even after failure so another handle gets the
+	// next turn, independent of map iteration order.
+	sort.Strings(pending)
+	start := sort.Search(len(pending), func(i int) bool { return pending[i] > after })
+	retryUntil := time.Now().Add(100 * time.Millisecond)
+	for offset := 0; offset < len(pending); offset++ {
+		if time.Now().After(retryUntil) {
+			return
+		}
+		id := pending[(start+offset)%len(pending)]
+		st := copyMap[id]
+		if !st.mu.TryLock() {
+			continue
+		}
+		s.mu.Lock()
+		stopping := s.stopping
+		current := s.sessions[id] == st
+		if current && !stopping {
+			s.reapAfter = id
+		}
+		s.mu.Unlock()
+		if stopping || !current {
+			st.mu.Unlock()
+			if stopping {
+				return
+			}
+			continue
+		}
+		// Keep both the retry handle and its admission slot until disposal is
+		// confirmed or the browser launch has actually ended.
+		if !st.closed {
+			if err := st.browser.Close(); err != nil {
+				log.Printf("context disposal retry: %v", err)
+				st.mu.Unlock()
+				continue
+			}
+			st.closed = true
+		}
+		s.mu.Lock()
+		if s.sessions[id] == st {
+			delete(s.sessions, id)
+		}
+		s.mu.Unlock()
+		st.mu.Unlock()
 	}
 }
 func (s *stage) reap(ctx context.Context) {

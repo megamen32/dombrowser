@@ -14,6 +14,7 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createRequire} from 'node:module';
 import {createGateway} from '../pool/gateway.mjs';
+import {urlForReport,redactURLDetails,reportJSON} from './load-report.mjs';
 const {WebSocket}=createRequire(new URL('../engine/package.json',import.meta.url))('ws');
 if(process.env.GO_LOAD_TEST!=='1'){console.log('SKIP set GO_LOAD_TEST=1');process.exit(0);}
 const binary=resolve(process.env.STAGE_BINARY||''),assets=resolve(process.env.CANONICAL_ASSETS||'');
@@ -23,7 +24,8 @@ if(!Number.isInteger(serverCount)||serverCount<2||serverCount>100)throw Error('G
 const holdMs=Number(process.env.GO_LOAD_HOLD_MS||5000);
 if(!Number.isInteger(holdMs)||holdMs<5000||holdMs>900000)throw Error('GO_LOAD_HOLD_MS must be an integer from5000 through900000');
 const target=process.env.GO_LOAD_TARGET||'https://example.com/';
-const targetURL=new URL(target);
+let targetURL;
+try{targetURL=new URL(target)}catch{throw Error('GO_LOAD_TARGET must be a valid public HTTP(S) URL')}
 if(!['http:','https:'].includes(targetURL.protocol)||targetURL.username||targetURL.password||targetURL.port)throw Error('GO_LOAD_TARGET must be an ordinary public HTTP(S) URL');
 if(process.env.GO_LOAD_ACTIVITY&&!['0','1'].includes(process.env.GO_LOAD_ACTIVITY))throw Error('GO_LOAD_ACTIVITY must be0 or1');
 const activeViewers=process.env.GO_LOAD_ACTIVITY==='1';
@@ -124,7 +126,7 @@ try{
    publicProxy:current.map(s=>s.publicProxy),cgroupBytes:memory,tasks,binaryFrames:wireStats.frames,binaryBytes:wireStats.bytes,textFrames:wireStats.textFrames,textBytes:wireStats.textBytes});
   if(holdMs>5000)console.log('hold sample',JSON.stringify(samples.at(-1)));
  }
- report.hold={requestedMs:holdMs,actualMs:Date.now()-holdStart,target,activity:activeViewers?'DOM/pixel mode, resize and scroll':'none',activityRounds,samples};
+ report.hold={requestedMs:holdMs,actualMs:Date.now()-holdStart,target:urlForReport(targetURL),activity:activeViewers?'DOM/pixel mode, resize and scroll':'none',activityRounds,samples};
  const simultaneousViewers=[...sockets].filter(ws=>ws.readyState===WebSocket.OPEN).length;assert.equal(simultaneousViewers,serverCount);
  stats=await metrics();const count=stats.reduce((n,s)=>n+s.capacity.sessions,0);assert.equal(count,serverCount);assert.ok(stats.every(s=>s.capacity.sessions>0));assert.equal(frames,serverCount);
  assert.ok(stats.every(s=>s.publicProxy&&s.publicProxy.rejected===0),'public proxy rejected a request under the configured load');
@@ -138,9 +140,9 @@ try{
  await until(async()=>{const s=await metrics();return s.every(x=>!x.chromiumRunning&&x.capacity.sessions===0)&&workers.every(w=>chromeCount(w.process.pid)===0)},'empty workers did not release Chromium',30000);
  report.released={serverContexts:0,workerChromiumProcesses:workers.map(w=>chromeCount(w.process.pid)),cgroupBytes:await cgroupMemory()};report.finished=new Date().toISOString();report.phase='complete';report.success=true;
  console.log(`PASS all${serverCount} contexts returned; both shared Chromium processes released`);
- console.log(JSON.stringify(report,null,2));
- if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,JSON.stringify(report,null,2)+'\n');
-}catch(error){report.success=false;report.failure={message:String(error.message||error),handoffsCompleted,upstreamErrors};try{report.failure.state=await diagnosticMetrics?.()}catch(e){report.failure.diagnosticsError=String(e.message)}console.error(error.stack||error);console.error(JSON.stringify(report,null,2));console.error(logs.slice(-12).join('\n'));if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,JSON.stringify(report,null,2)+'\n');process.exitCode=1}
+ console.log(reportJSON(report));
+ if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,reportJSON(report)+'\n');
+}catch(error){report.success=false;report.failure={message:String(error.message||error),handoffsCompleted,upstreamErrors};try{report.failure.state=await diagnosticMetrics?.()}catch(e){report.failure.diagnosticsError=String(e.message)}console.error(redactURLDetails(error.stack||error));console.error(reportJSON(report));console.error(redactURLDetails(logs.slice(-12).join('\n')));if(process.env.LOAD_REPORT_FILE)await writeFile(process.env.LOAD_REPORT_FILE,reportJSON(report)+'\n');process.exitCode=1}
 finally{
  for(const s of sockets)s.terminate();
  for(const p of children.reverse()){if(p.exitCode!==null||p.signalCode!==null)continue;const exited=once(p,'exit');p.kill('SIGTERM');await Promise.race([exited,delay(8000)]);if(p.exitCode===null&&p.signalCode===null){p.kill('SIGKILL');await exited}}
