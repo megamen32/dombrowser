@@ -53,7 +53,7 @@ docker run --rm --network none --read-only \
 
 ## K3s deployment gate
 
-The profile can be installed beneath each selected node's configured kubelet seccomp directory, for example as `dombrowser/chromium-amd64.json`. Select it with a worker-only container security context:
+The profile can be installed beneath each selected node's configured kubelet seccomp directory, for example as `dombrowser/chromium-amd64.json`. On the tested K3s nodes this directory is `/var/lib/rancher/k3s/kubelet/seccomp`, not `/var/lib/kubelet/seccomp`. Confirm the configured kubelet root before installing. Select it with a worker-only container security context:
 
 ```yaml
 securityContext:
@@ -79,4 +79,12 @@ On server-100, Ubuntu kernel `6.8.0-149-generic`, Docker `29.7.0`, runc `1.3.6`,
 - The Go worker under that exact static profile opened the demo through authenticated MCP, returned canonical DOM and expected test-form text, and closed the session successfully. Credentials were generated inside the disposable container.
 - The negative mount-namespace probe still returned EPERM after entering a user namespace. All probe containers were removed.
 
-This validates the Linux amd64 sandbox profile and the candidate image on Docker. It does not replace acceptance of a freshly built final release or verification on K3s/containerd.
+This validates the Linux amd64 sandbox profile and the candidate image on Docker. It does not replace acceptance of a freshly built final release.
+
+## K3s and physical-host followup, 2026-12-09
+
+The same static profile passed the real Go worker on server-44 with K3s v1.35.9+k3s1 and containerd 2.2.7-k3s1: namespace and renderer sandboxes, negative mount-namespace boundary, canonical DOM, real form readback, binary WebSocket and session cleanup. Non-root execution, zero capabilities, no privilege escalation, runtime AppArmor and a read-only root filesystem were retained.
+
+Server-100 K3s has an existing per-pod ancestor `pids.max=64`; both diagnostic Chromium and real MCP open failed with thread-creation EAGAIN. That policy was not changed. Physical two-host pool placement and affinity instead passed with native Go on 100 and the sandboxed K3s worker on 44 through an authenticated API port-forward. This is not all-K3s or direct CNI acceptance. Server-88 was excluded.
+
+See [the exact artifacts, results, deployment prerequisites and cleanup record](go-k3s-acceptance-20261209.md).

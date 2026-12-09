@@ -58,6 +58,7 @@ type Engine struct {
 }
 
 type Session struct {
+	closeMu         sync.Mutex // Serialize remote disposal without holding the engine lock.
 	mu              sync.Mutex
 	engine          *Engine
 	id              cdp.BrowserContextID
@@ -186,7 +187,11 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 		err = s.importStorageLocked(*state)
 		s.mu.Unlock()
 		if err != nil {
-			_ = s.closeLocked()
+			// Close may wait for CDP. Keep the failed context accounted for,
+			// but let unrelated contexts proceed while cleanup is confirmed.
+			e.mu.Unlock()
+			_ = s.Close()
+			e.mu.Lock()
 			return nil, err
 		}
 	}
@@ -439,18 +444,19 @@ func (t *Tab) Close() {
 // Close disposes the complete browser context, including unexpected popups.
 // A failed disposal stays accounted for until retry or engine shutdown.
 func (s *Session) Close() error {
+	// Never wait for this session's disposal while holding Engine.mu.
+	// Engine shutdown takes Engine.mu then Session.mu, and must remain able
+	// to cancel the old browser generation while a CDP call is pending.
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
 	e := s.engine
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return s.closeLocked()
-}
-
-func (s *Session) closeLocked() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.engine.sessions[s]; !ok {
+	_, accounted := e.sessions[s]
+	e.mu.Unlock()
+	if !accounted {
 		return nil
 	}
+	s.mu.Lock()
 	s.closed = true
 	s.pages.closeSession(s)
 	s.tabsNotifyLocked()
@@ -461,6 +467,9 @@ func (s *Session) closeLocked() error {
 		t.releaseAssets()
 		delete(s.tabs, t)
 	}
+	s.mu.Unlock()
+	// The slot remains reserved, but no shared state mutex is held across
+	// the remote disposal or its confirmation query.
 	ctx, cancel := context.WithTimeout(s.root, timeout)
 	defer cancel()
 	browser := chromedp.FromContext(s.root).Browser
@@ -484,9 +493,15 @@ func (s *Session) closeLocked() error {
 			}
 		}
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if err == nil || s.root.Err() != nil {
-		delete(s.engine.sessions, s)
-		s.engine.scheduleIdleLocked()
+		if _, present := e.sessions[s]; present {
+			delete(e.sessions, s)
+			if e.root == s.root {
+				e.scheduleIdleLocked()
+			}
+		}
 		return nil
 	}
 	return err

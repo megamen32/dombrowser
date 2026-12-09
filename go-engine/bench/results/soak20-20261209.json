@@ -1,0 +1,2457 @@
+{
+  "scenario": "100 allocated local clients;20 real server handoffs;2 Go workers on one host",
+  "started": "2026-12-09T05:39:47.469Z",
+  "binary_sha256": "885d0d7dc1cee62b4fe6eea4813cc5201e77d41e00d2895299ea925459c388ff",
+  "phase": "complete",
+  "local": {
+    "clients": 100,
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ],
+    "cgroupBytes": {
+      "current": 93892608,
+      "peak": 94150656
+    },
+    "workerGoHeapBytes": [
+      3088664,
+      3379688
+    ]
+  },
+  "hold": {
+    "requestedMs": 600000,
+    "actualMs": 601868,
+    "target": "https://www.iana.org/domains/reserved",
+    "activity": "DOM/pixel mode, resize and scroll",
+    "activityRounds": 56,
+    "samples": [
+      {
+        "elapsedMs": 10727,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          51851112,
+          52234288
+        ],
+        "historyLogicalBytes": 2625325,
+        "historyStoredBytes": 650751,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3403988992,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1044,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 20,
+        "binaryBytes": 1146580,
+        "textFrames": 85,
+        "textBytes": 967964
+      },
+      {
+        "elapsedMs": 21866,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          65101584,
+          65774088
+        ],
+        "historyLogicalBytes": 1659984,
+        "historyStoredBytes": 412882,
+        "busySessionMetricsSkipped": 8,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3546157056,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1053,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 93,
+        "binaryBytes": 6399106,
+        "textFrames": 106,
+        "textBytes": 982762
+      },
+      {
+        "elapsedMs": 32311,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          50222440,
+          54311600
+        ],
+        "historyLogicalBytes": 2631252,
+        "historyStoredBytes": 656678,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3145723904,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1641,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 100,
+        "binaryBytes": 6871340,
+        "textFrames": 188,
+        "textBytes": 1951026
+      },
+      {
+        "elapsedMs": 43333,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          63320616,
+          67413808
+        ],
+        "historyLogicalBytes": 1386480,
+        "historyStoredBytes": 347231,
+        "busySessionMetricsSkipped": 10,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3223109632,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1644,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 172,
+        "binaryBytes": 12056404,
+        "textFrames": 210,
+        "textBytes": 1966602
+      },
+      {
+        "elapsedMs": 53697,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          49800960,
+          50490912
+        ],
+        "historyLogicalBytes": 2637179,
+        "historyStoredBytes": 662605,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3172806656,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1647,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 180,
+        "binaryBytes": 12596100,
+        "textFrames": 286,
+        "textBytes": 2931759
+      },
+      {
+        "elapsedMs": 64707,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          62587544,
+          63471456
+        ],
+        "historyLogicalBytes": 1250676,
+        "historyStoredBytes": 315350,
+        "busySessionMetricsSkipped": 11,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3203125248,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 252,
+        "binaryBytes": 17781164,
+        "textFrames": 309,
+        "textBytes": 2948113
+      },
+      {
+        "elapsedMs": 75382,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          47335968,
+          76002984
+        ],
+        "historyLogicalBytes": 2643106,
+        "historyStoredBytes": 668524,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3139932160,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 260,
+        "binaryBytes": 18320860,
+        "textFrames": 385,
+        "textBytes": 3914353
+      },
+      {
+        "elapsedMs": 86411,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          60424256,
+          51389368
+        ],
+        "historyLogicalBytes": 1392800,
+        "historyStoredBytes": 353548,
+        "busySessionMetricsSkipped": 10,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3222315008,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 332,
+        "binaryBytes": 23506068,
+        "textFrames": 409,
+        "textBytes": 3931485
+      },
+      {
+        "elapsedMs": 96829,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          41390392,
+          68013920
+        ],
+        "historyLogicalBytes": 2370463,
+        "historyStoredBytes": 603729,
+        "busySessionMetricsSkipped": 3,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3103293440,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 340,
+        "binaryBytes": 24045780,
+        "textFrames": 489,
+        "textBytes": 4902007
+      },
+      {
+        "elapsedMs": 107953,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          55285008,
+          44304544
+        ],
+        "historyLogicalBytes": 1954344,
+        "historyStoredBytes": 499390,
+        "busySessionMetricsSkipped": 6,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3183075328,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 415,
+        "binaryBytes": 29433530,
+        "textFrames": 511,
+        "textBytes": 4917649
+      },
+      {
+        "elapsedMs": 118320,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          72900152,
+          61210992
+        ],
+        "historyLogicalBytes": 2375758,
+        "historyStoredBytes": 609034,
+        "busySessionMetricsSkipped": 3,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3122323456,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 420,
+        "binaryBytes": 29770860,
+        "textFrames": 592,
+        "textBytes": 5890065
+      },
+      {
+        "elapsedMs": 129530,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          48420208,
+          74430112
+        ],
+        "historyLogicalBytes": 1539032,
+        "historyStoredBytes": 395860,
+        "busySessionMetricsSkipped": 9,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3200086016,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 492,
+        "binaryBytes": 34956212,
+        "textFrames": 614,
+        "textBytes": 5905729
+      },
+      {
+        "elapsedMs": 140015,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          64538104,
+          54356720
+        ],
+        "historyLogicalBytes": 2661272,
+        "historyStoredBytes": 686698,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3121868800,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 500,
+        "binaryBytes": 35495940,
+        "textFrames": 696,
+        "textBytes": 6879877
+      },
+      {
+        "elapsedMs": 151178,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          40825568,
+          68021304
+        ],
+        "historyLogicalBytes": 1963192,
+        "historyStoredBytes": 508234,
+        "busySessionMetricsSkipped": 6,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3210584064,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1669,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 572,
+        "binaryBytes": 40681292,
+        "textFrames": 718,
+        "textBytes": 6895541
+      },
+      {
+        "elapsedMs": 161607,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          45824456,
+          72257944
+        ],
+        "historyLogicalBytes": 2667353,
+        "historyStoredBytes": 692779,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3135348736,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1673,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 580,
+        "binaryBytes": 41221020,
+        "textFrames": 798,
+        "textBytes": 7869364
+      },
+      {
+        "elapsedMs": 172628,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          58967656,
+          48951944
+        ],
+        "historyLogicalBytes": 1827072,
+        "historyStoredBytes": 476048,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3222061056,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 652,
+        "binaryBytes": 46406372,
+        "textFrames": 819,
+        "textBytes": 7884246
+      },
+      {
+        "elapsedMs": 183095,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          76523232,
+          69206512
+        ],
+        "historyLogicalBytes": 2673357,
+        "historyStoredBytes": 698783,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3147472896,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 660,
+        "binaryBytes": 46946100,
+        "textFrames": 898,
+        "textBytes": 8858384
+      },
+      {
+        "elapsedMs": 194364,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          52236128,
+          44667816
+        ],
+        "historyLogicalBytes": 1549460,
+        "historyStoredBytes": 406288,
+        "busySessionMetricsSkipped": 9,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3251261440,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 732,
+        "binaryBytes": 52131452,
+        "textFrames": 919,
+        "textBytes": 8873266
+      },
+      {
+        "elapsedMs": 205397,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          62259256,
+          55428992
+        ],
+        "historyLogicalBytes": 2679284,
+        "historyStoredBytes": 704710,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3173748736,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 740,
+        "binaryBytes": 52671180,
+        "textFrames": 993,
+        "textBytes": 9844887
+      },
+      {
+        "elapsedMs": 216451,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          75171592,
+          68678136
+        ],
+        "historyLogicalBytes": 1694112,
+        "historyStoredBytes": 447004,
+        "busySessionMetricsSkipped": 8,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3254341632,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 813,
+        "binaryBytes": 57923998,
+        "textFrames": 1015,
+        "textBytes": 9860551
+      },
+      {
+        "elapsedMs": 226859,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          49291624,
+          41318296
+        ],
+        "historyLogicalBytes": 2826392,
+        "historyStoredBytes": 747885,
+        "busySessionMetricsSkipped": 0,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 20,
+            "tunnels": 20,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3193061376,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 820,
+        "binaryBytes": 58396260,
+        "textFrames": 1092,
+        "textBytes": 10835196
+      },
+      {
+        "elapsedMs": 238018,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          62382232,
+          54501480
+        ],
+        "historyLogicalBytes": 1697904,
+        "historyStoredBytes": 450802,
+        "busySessionMetricsSkipped": 8,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 13,
+            "tunnels": 13,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 13,
+            "tunnels": 13,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3278098432,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 891,
+        "binaryBytes": 63514146,
+        "textFrames": 1116,
+        "textBytes": 10852424
+      },
+      {
+        "elapsedMs": 248452,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          47390088,
+          68667096
+        ],
+        "historyLogicalBytes": 2691215,
+        "historyStoredBytes": 716636,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3201142784,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 900,
+        "binaryBytes": 64121340,
+        "textFrames": 1193,
+        "textBytes": 11828126
+      },
+      {
+        "elapsedMs": 259447,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          60435568,
+          45305680
+        ],
+        "historyLogicalBytes": 1559888,
+        "historyStoredBytes": 416712,
+        "busySessionMetricsSkipped": 9,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3271684096,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 972,
+        "binaryBytes": 69306692,
+        "textFrames": 1216,
+        "textBytes": 11844572
+      },
+      {
+        "elapsedMs": 269916,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          47088480,
+          63943056
+        ],
+        "historyLogicalBytes": 2839263,
+        "historyStoredBytes": 760756,
+        "busySessionMetricsSkipped": 0,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3213754368,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 980,
+        "binaryBytes": 69846420,
+        "textFrames": 1293,
+        "textBytes": 12821428
+      },
+      {
+        "elapsedMs": 281013,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          60349080,
+          40988216
+        ],
+        "historyLogicalBytes": 1847612,
+        "historyStoredBytes": 496590,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3304390656,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1688,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1052,
+        "binaryBytes": 75031772,
+        "textFrames": 1314,
+        "textBytes": 12836310
+      },
+      {
+        "elapsedMs": 291426,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          41528824,
+          60650304
+        ],
+        "historyLogicalBytes": 2845506,
+        "historyStoredBytes": 766999,
+        "busySessionMetricsSkipped": 0,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 10,
+            "tunnels": 10,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3239501824,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1716,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1060,
+        "binaryBytes": 75571500,
+        "textFrames": 1393,
+        "textBytes": 13815440
+      },
+      {
+        "elapsedMs": 302444,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          54971184,
+          73697840
+        ],
+        "historyLogicalBytes": 1851720,
+        "historyStoredBytes": 500685,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3312713728,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1758,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1132,
+        "binaryBytes": 80756852,
+        "textFrames": 1415,
+        "textBytes": 13831104
+      },
+      {
+        "elapsedMs": 312880,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          68369416,
+          54045272
+        ],
+        "historyLogicalBytes": 2424183,
+        "historyStoredBytes": 657456,
+        "busySessionMetricsSkipped": 3,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3235090432,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1140,
+        "binaryBytes": 81296580,
+        "textFrames": 1491,
+        "textBytes": 14809200
+      },
+      {
+        "elapsedMs": 324273,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          47131952,
+          67632464
+        ],
+        "historyLogicalBytes": 1998584,
+        "historyStoredBytes": 543624,
+        "busySessionMetricsSkipped": 6,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3301511168,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1212,
+        "binaryBytes": 86482076,
+        "textFrames": 1512,
+        "textBytes": 14824082
+      },
+      {
+        "elapsedMs": 335005,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          63674384,
+          42738272
+        ],
+        "historyLogicalBytes": 2286640,
+        "historyStoredBytes": 623834,
+        "busySessionMetricsSkipped": 4,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3237777408,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1220,
+        "binaryBytes": 87021820,
+        "textFrames": 1590,
+        "textBytes": 15804711
+      },
+      {
+        "elapsedMs": 346465,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          41135712,
+          56629384
+        ],
+        "historyLogicalBytes": 2289152,
+        "historyStoredBytes": 626346,
+        "busySessionMetricsSkipped": 4,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3316191232,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1293,
+        "binaryBytes": 92274784,
+        "textFrames": 1611,
+        "textBytes": 15819635
+      },
+      {
+        "elapsedMs": 356878,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          57748936,
+          74236584
+        ],
+        "historyLogicalBytes": 2721312,
+        "historyStoredBytes": 746738,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3242999808,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1300,
+        "binaryBytes": 92747060,
+        "textFrames": 1689,
+        "textBytes": 16801175
+      },
+      {
+        "elapsedMs": 367985,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          71565896,
+          51163136
+        ],
+        "historyLogicalBytes": 1864044,
+        "historyStoredBytes": 513011,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3339714560,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1374,
+        "binaryBytes": 98067492,
+        "textFrames": 1711,
+        "textBytes": 16816883
+      },
+      {
+        "elapsedMs": 378369,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          51006616,
+          70127752
+        ],
+        "historyLogicalBytes": 2727393,
+        "historyStoredBytes": 752811,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3247362048,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1380,
+        "binaryBytes": 98472300,
+        "textFrames": 1789,
+        "textBytes": 17799400
+      },
+      {
+        "elapsedMs": 389417,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          64207744,
+          46550792
+        ],
+        "historyLogicalBytes": 1580744,
+        "historyStoredBytes": 437570,
+        "busySessionMetricsSkipped": 9,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3325845504,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1452,
+        "binaryBytes": 103657796,
+        "textFrames": 1810,
+        "textBytes": 17814324
+      },
+      {
+        "elapsedMs": 399837,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          46779696,
+          66961424
+        ],
+        "historyLogicalBytes": 2733397,
+        "historyStoredBytes": 758805,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3239448576,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1460,
+        "binaryBytes": 104197540,
+        "textFrames": 1883,
+        "textBytes": 18794234
+      },
+      {
+        "elapsedMs": 410944,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          60321840,
+          43811184
+        ],
+        "historyLogicalBytes": 1872260,
+        "historyStoredBytes": 521229,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3323056128,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1533,
+        "binaryBytes": 109450504,
+        "textFrames": 1904,
+        "textBytes": 18809158
+      },
+      {
+        "elapsedMs": 421368,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          43259936,
+          62176616
+        ],
+        "historyLogicalBytes": 2739170,
+        "historyStoredBytes": 764596,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3231105024,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1540,
+        "binaryBytes": 109922780,
+        "textFrames": 1977,
+        "textBytes": 19789809
+      },
+      {
+        "elapsedMs": 432446,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          56510584,
+          75705968
+        ],
+        "historyLogicalBytes": 1732032,
+        "historyStoredBytes": 484928,
+        "busySessionMetricsSkipped": 8,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3330416640,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1612,
+        "binaryBytes": 115108276,
+        "textFrames": 2001,
+        "textBytes": 19807085
+      },
+      {
+        "elapsedMs": 442827,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          42704352,
+          58546736
+        ],
+        "historyLogicalBytes": 2600910,
+        "historyStoredBytes": 730261,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3239571456,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1620,
+        "binaryBytes": 115648020,
+        "textFrames": 2075,
+        "textBytes": 20789602
+      },
+      {
+        "elapsedMs": 453838,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          55651448,
+          71651432
+        ],
+        "historyLogicalBytes": 1446520,
+        "historyStoredBytes": 407269,
+        "busySessionMetricsSkipped": 10,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3319840768,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1692,
+        "binaryBytes": 120833516,
+        "textFrames": 2096,
+        "textBytes": 20804526
+      },
+      {
+        "elapsedMs": 464232,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          72334152,
+          53128400
+        ],
+        "historyLogicalBytes": 2751409,
+        "historyStoredBytes": 776827,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3248177152,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1700,
+        "binaryBytes": 121373260,
+        "textFrames": 2175,
+        "textBytes": 21791466
+      },
+      {
+        "elapsedMs": 475266,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          50485360,
+          66616128
+        ],
+        "historyLogicalBytes": 1884584,
+        "historyStoredBytes": 533554,
+        "busySessionMetricsSkipped": 7,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3346202624,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1772,
+        "binaryBytes": 126558756,
+        "textFrames": 2196,
+        "textBytes": 21806390
+      },
+      {
+        "elapsedMs": 485678,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          71621168,
+          48659024
+        ],
+        "historyLogicalBytes": 2321955,
+        "historyStoredBytes": 659149,
+        "busySessionMetricsSkipped": 4,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3256827904,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1780,
+        "binaryBytes": 127098500,
+        "textFrames": 2266,
+        "textBytes": 22787858
+      },
+      {
+        "elapsedMs": 496760,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          50463632,
+          62704920
+        ],
+        "historyLogicalBytes": 1743408,
+        "historyStoredBytes": 496301,
+        "busySessionMetricsSkipped": 8,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3340374016,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1854,
+        "binaryBytes": 132418932,
+        "textFrames": 2288,
+        "textBytes": 22803566
+      },
+      {
+        "elapsedMs": 507205,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          69122016,
+          46885336
+        ],
+        "historyLogicalBytes": 2763340,
+        "historyStoredBytes": 788766,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3260653568,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1860,
+        "binaryBytes": 132823740,
+        "textFrames": 2364,
+        "textBytes": 23790212
+      },
+      {
+        "elapsedMs": 518169,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          45052608,
+          60063672
+        ],
+        "historyLogicalBytes": 1601600,
+        "historyStoredBytes": 458414,
+        "busySessionMetricsSkipped": 9,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3350962176,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1930,
+        "binaryBytes": 137874300,
+        "textFrames": 2386,
+        "textBytes": 23805920
+      },
+      {
+        "elapsedMs": 528560,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          61767736,
+          42627480
+        ],
+        "historyLogicalBytes": 2623585,
+        "historyStoredBytes": 752939,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3269238784,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 1940,
+        "binaryBytes": 138548980,
+        "textFrames": 2465,
+        "textBytes": 24795712
+      },
+      {
+        "elapsedMs": 539847,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          39085000,
+          57167328
+        ],
+        "historyLogicalBytes": 2042824,
+        "historyStoredBytes": 587862,
+        "busySessionMetricsSkipped": 6,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3346857984,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2014,
+        "binaryBytes": 143869412,
+        "textFrames": 2486,
+        "textBytes": 24810636
+      },
+      {
+        "elapsedMs": 550235,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          58024552,
+          42456784
+        ],
+        "historyLogicalBytes": 2775271,
+        "historyStoredBytes": 800697,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3281686528,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2020,
+        "binaryBytes": 144274220,
+        "textFrames": 2562,
+        "textBytes": 25798989
+      },
+      {
+        "elapsedMs": 561259,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          70941728,
+          55361272
+        ],
+        "historyLogicalBytes": 1316088,
+        "historyStoredBytes": 380762,
+        "busySessionMetricsSkipped": 11,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3364454400,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1771,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2091,
+        "binaryBytes": 149392248,
+        "textFrames": 2585,
+        "textBytes": 25815481
+      },
+      {
+        "elapsedMs": 571643,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          49062960,
+          69498064
+        ],
+        "historyLogicalBytes": 2781275,
+        "historyStoredBytes": 806701,
+        "busySessionMetricsSkipped": 1,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3283144704,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1789,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2100,
+        "binaryBytes": 149999460,
+        "textFrames": 2657,
+        "textBytes": 26801918
+      },
+      {
+        "elapsedMs": 582656,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          62308584,
+          46913192
+        ],
+        "historyLogicalBytes": 1465480,
+        "historyStoredBytes": 426228,
+        "busySessionMetricsSkipped": 10,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3339988992,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1796,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2172,
+        "binaryBytes": 155184956,
+        "textFrames": 2680,
+        "textBytes": 26818410
+      },
+      {
+        "elapsedMs": 593065,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          40392936,
+          66726496
+        ],
+        "historyLogicalBytes": 2640726,
+        "historyStoredBytes": 770067,
+        "busySessionMetricsSkipped": 2,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3255353344,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1796,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2180,
+        "binaryBytes": 155724700,
+        "textFrames": 2757,
+        "textBytes": 27809396
+      },
+      {
+        "elapsedMs": 601868,
+        "openViewers": 20,
+        "perWorker": [
+          10,
+          10
+        ],
+        "workerGoHeapBytes": [
+          55272840,
+          45247536
+        ],
+        "historyLogicalBytes": 2349824,
+        "historyStoredBytes": 687018,
+        "busySessionMetricsSkipped": 4,
+        "publicProxy": [
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          },
+          {
+            "limit": 64,
+            "active": 0,
+            "tunnels": 0,
+            "rejected": 0
+          }
+        ],
+        "cgroupBytes": {
+          "current": 3336843264,
+          "peak": 3641602048
+        },
+        "tasks": {
+          "current": 1790,
+          "limit": "4096",
+          "rejected": 0
+        },
+        "binaryFrames": 2254,
+        "binaryBytes": 161045132,
+        "textFrames": 2758,
+        "textBytes": 27810180
+      }
+    ]
+  },
+  "mixed": {
+    "localClients": 80,
+    "serverContexts": 20,
+    "perWorker": [
+      10,
+      10
+    ],
+    "viewersWithBinaryFrame": 20,
+    "binaryFramesReceived": 2254,
+    "binaryBytesReceived": 161045132,
+    "textFramesReceived": 2758,
+    "textBytesReceived": 27810180,
+    "simultaneousViewers": 20,
+    "concurrentHandoffs": 4,
+    "liveViewerHoldMs": 601868,
+    "workerChromiumProcesses": [
+      30,
+      30
+    ],
+    "publicProxy": [
+      {
+        "limit": 64,
+        "active": 0,
+        "tunnels": 0,
+        "rejected": 0
+      },
+      {
+        "limit": 64,
+        "active": 0,
+        "tunnels": 0,
+        "rejected": 0
+      }
+    ],
+    "cgroupBytes": {
+      "current": 3350573056,
+      "peak": 3641602048
+    },
+    "tasks": {
+      "current": 1790,
+      "limit": "4096",
+      "rejected": 0
+    },
+    "handoffLatencyMs": {
+      "p50": 1109,
+      "p95": 1601
+    },
+    "historyLogicalBytes": 1615504,
+    "historyStoredBytes": 472330,
+    "busySessionMetricsSkipped": 9
+  },
+  "released": {
+    "serverContexts": 0,
+    "workerChromiumProcesses": [
+      0,
+      0
+    ],
+    "cgroupBytes": {
+      "current": 279429120,
+      "peak": 3641602048
+    }
+  },
+  "finished": "2026-12-09T05:50:02.323Z",
+  "success": true,
+  "captured_at": "2026-12-09T05:41:08.816923+00:00",
+  "canonical_assets_sha256": {
+    "frame-dom.js": "c680848bbba9f1b6c1b7d968eaeeeb3e18745aabe53f62aa71f836b8701b5c54",
+    "media-control.js": "4dae8284923688ce54df6a1c4b0fc054b7428f123014afadb2bec418849cd020",
+    "pixel-geometry.js": "381dbb787258d56002aa50e08e89343fb8ee8918be8b3b8093910b53ea23fb7f",
+    "rewrite.js": "6d36d4b673336988f922bead8417701d4c0f530bf80f7ad5baa2eabf420d38a4",
+    "storage.js": "6bf271b283c9ccbc93f2049089f33fd630736c7750c347bc5d3449ba701644ac",
+    "viewer.html": "cf6c9323738203695abb7f52e41302e1016fb6a04303c30a7101c8d67d3cefbe",
+    "widget.html": "c59ae5fb40bc113a9cf47c7c2f3e323db5ec86c9bd215c69b517114949f3b780"
+  },
+  "isolated_systemd_exit_code": 0
+}

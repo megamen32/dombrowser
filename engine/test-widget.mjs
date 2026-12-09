@@ -144,7 +144,7 @@ try{
   const input=ax.nodes.find(n=>n.role==='textbox'&&n.name==='Поиск').ref;
   assert.ok(!(await call('browser_action',{session_id:sid,action:'fill',target:input,value:'model input'})).isError);
   await page.waitForFunction(()=>document.querySelector('iframe').contentDocument.querySelector('#surface iframe').contentDocument.querySelector('input[type="text"]')?.value==='model input',null,{timeout:8000});
-  const real=await call('browser_open',{service:'example',url:publicURL.href},second);
+  const real=await call('browser_open',{service:'public',url:publicURL.href},second);
   assert.ok(!real.isError,JSON.stringify(real.content));opened.push([second,real.structuredContent.session_id]);
   assert.ok(real.structuredContent.nodes.some(n=>n.role==='link'&&n.name),'Public page must expose actual links');
   const bySite=(site,name,args)=>request('tools/call',{name,arguments:args,_meta:{'dombrowser/test-owner':owner}},true,new URL('/sites/'+site+'/mcp',endpoint));

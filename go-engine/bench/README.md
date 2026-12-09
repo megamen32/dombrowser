@@ -83,3 +83,46 @@ The non-root units have a 600-second lifetime limit and control-group cleanup. E
 These are short functional/load checks, not 100 rendered Scramjet client tabs, a continuous-video test, a three-host/K3s test or a long-duration capacity guarantee. Each unchanged page produced one binary frame; static JPEG deduplication can suppress later frames. Cgroup memory includes the Go workers, their Chrome process trees and the Node front/gateway, and cannot be compared directly to the PSS-only engine measurements above. The history-byte aggregates are partial: the respective samples skipped 2 and 60 busy session rows. No production service was replaced by these runs.
 
 An earlier 100-context run exposed a fixed 64-CONNECT proxy budget despite available RAM. The budget now scales with session capacity, and the final runs recorded zero proxy rejections. An intermediate run also stalled during initialization; its cause was not established. A separate real-Chrome regression demonstrated unbounded first-target initialization and blocked browser-state diagnostics, both of which are now bounded and covered. The later successful runs do not prove the cause of that intermediate stall.
+
+## Ten-minute active viewer soak — 2026-12-09
+
+[The full report](results/soak20-20261209.json) records 100 allocated local client links, followed by 20 server contexts on two Go workers on one physical host. The target was `https://www.iana.org/domains/reserved`. All 20 viewers stayed connected for 601.868 seconds; 56 rounds switched DOM/pixel mode, resized the viewport and scrolled each page, totaling 3,360 successful viewer actions.
+
+| Measurement | Result |
+| --- | ---: |
+| Contexts per Go worker | 10 / 10 |
+| Concurrent viewers throughout hold | 20 |
+| Binary JPEG / DOM text frames | 2,254 / 2,758 |
+| Handoff p50 / p95 | 1,109 / 1,601 ms |
+| Cgroup memory during hold | 2.890–3.303 GiB |
+| Peak cgroup memory | 3.392 GiB |
+| Task / public-proxy rejections | 0 / 0 |
+| Contexts / Chromium descendants after return | 0 / 0 |
+
+The isolated non-root unit used a 6 GiB memory ceiling, 4,096-task ceiling, 900-second lifetime limit and control-group cleanup. It exited successfully and left no cgroup. The Node frontend owned no Chromium. The first and last hold samples were 3.170 and 3.108 GiB; the last sample was below the first. History-byte samples are partial whenever their `busySessionMetricsSkipped` field is nonzero.
+
+**Artifact scope:** the tested binary SHA-256 was `885d0d7dc1cee62b4fe6eea4813cc5201e77d41e00d2895299ea925459c388ff`, with `assets-readiness-20261209`. All seven asset hashes are in the report and remained unchanged during the run. This binary/assets pair preceded the later MCP observation compatibility fields and native-media UI fixes. The harness exercised client handoff, viewer RPC, DOM/pixel transport and return/release; it did not render the widget or call the affected MCP observations. The recorded backend load result applies to that measured path and artifact; final MCP/UI acceptance must use the final artifacts.
+
+An initial attempt failed because the new harness incorrectly required binary frames after switching to DOM mode. The transport correctly sends DOM-only updates as text messages. After correcting that assertion, a short two-context run passed both modes and cleanup, then the ten-minute run above passed. Every viewer received an initial binary frame and fresh application frames during subsequent activity.
+
+To repeat with a selected candidate, run the existing harness inside an isolated unit with the limits above:
+
+```sh
+STAGE_BINARY=/absolute/path/to/candidate \
+CANONICAL_ASSETS=/absolute/path/to/candidate-assets \
+GO_LOAD_TEST=1 GO_LOAD_SERVER_CONTEXTS=20 \
+GO_LOAD_HOLD_MS=600000 GO_LOAD_ACTIVITY=1 \
+GO_LOAD_TARGET=https://www.iana.org/domains/reserved \
+LOAD_REPORT_FILE=/absolute/path/to/report.json \
+node go-engine/test-load.mjs
+```
+
+This is a bounded 20-context test on one physical host. It does not establish 100 rendered client tabs, three-host/K3s capacity, continuous-video behavior or an indefinite production capacity guarantee.
+
+### Final native artifact sanity — 2026-12-09
+
+[The separate final-candidate report](results/final-load2-20261209.json) uses source `46dc355`, binary SHA-256 `6cfb33b7cc23f9af45830f2da0ab9aafe12ad03fa314c338b7204631b869436b`, and the matching immutable release assets. It includes the later MCP observation compatibility fields and native-media UI fixes; all asset hashes are recorded in the JSON.
+
+Two contexts, one on each worker, passed a 30.259-second hold with three activity rounds and 18 successful viewer actions. Both streams remained connected, delivering 12 binary frames and 18 DOM text frames. Task/proxy rejections remained zero. Both sessions returned successfully, leaving zero contexts and zero Chromium descendants. The isolated unit exited successfully and its cgroup was removed; its limits were 3 GiB, 2,048 tasks and 180 seconds.
+
+This short final-artifact check supplements the earlier ten-minute measurement without relabeling its binary or assets. It verifies the final handoff, activity, transport and release path; rendering the updated widget remains part of the separate MCP/UI acceptance.

@@ -228,15 +228,38 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if oldID, old := s.get(r); old != nil {
+	oldID, old := s.get(r)
+	if old != nil && a.URL == "" {
 		old.mu.Lock()
 		if !old.closed {
-			if a.URL == "" {
-				old.last = time.Now()
-				writeJSON(w, s.openState(oldID, old))
-				old.mu.Unlock()
-				return
-			}
+			old.last = time.Now()
+			writeJSON(w, s.openState(oldID, old))
+			old.mu.Unlock()
+			return
+		}
+		old.mu.Unlock()
+	}
+	requestedURL := a.URL
+	if requestedURL == "" {
+		if a.Public {
+			requestedURL = "about:blank"
+		} else {
+			requestedURL = engine.FixtureURL
+		}
+	}
+	public := a.Public || !fixtureURL(requestedURL)
+	// Reject known policy errors before discarding an existing browser.
+	if public && !s.engine.PublicWebEnabled() {
+		problem(w, http.StatusBadRequest, errors.New("public web is not enabled"))
+		return
+	}
+	if public && requestedURL != "about:blank" && fixtureURL(requestedURL) {
+		problem(w, http.StatusBadRequest, errors.New("public sessions cannot use fixture URLs"))
+		return
+	}
+	if old != nil {
+		old.mu.Lock()
+		if !old.closed {
 			if !a.Replace {
 				old.mu.Unlock()
 				problem(w, 409, errors.New("explicit replace is required to switch browser contexts"))
@@ -251,16 +274,9 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 		}
 		old.mu.Unlock()
 	}
-	if a.URL == "" {
-		if a.Public {
-			a.URL = "about:blank"
-		} else {
-			a.URL = engine.FixtureURL
-		}
-	}
 	// The blank initial page must retain its public network policy without
 	// requiring DNS or an external HTTP request to create the session.
-	id, st, err := s.createWithState(false, a.URL, nil, nil, a.Public || !fixtureURL(a.URL))
+	id, st, err := s.createWithState(false, requestedURL, nil, nil, public)
 	if err != nil {
 		problem(w, 503, err)
 		return

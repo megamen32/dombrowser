@@ -58,6 +58,12 @@ func ValidateOrigins(origins []string) error {
 	return nil
 }
 
+// PublicWebEnabled reports the immutable configuration without starting
+// Chromium or allocating a browser context.
+func (e *Engine) PublicWebEnabled() bool {
+	return e != nil && e.allowPublic
+}
+
 // OpenWithPolicy applies an exact-origin policy to a public-style context.
 // Restricted contexts retain the dead browser proxy: only Go may fetch an
 // allowed paused HTTP request. Browser WebSockets and unattached targets have
