@@ -97,6 +97,9 @@ func (s *stage) shutdownSessions() {
 	for id, st := range s.sessions {
 		copyMap[id] = st
 	}
+	for id, st := range s.openCleanup {
+		copyMap[id] = st
+	}
 	s.mu.Unlock()
 	for id, st := range copyMap {
 		st.mu.Lock()

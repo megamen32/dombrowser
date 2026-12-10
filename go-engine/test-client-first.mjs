@@ -2,6 +2,7 @@
 // with synthetic credentials; production services and browser profiles are untouched.
 import assert from 'node:assert/strict';
 import {createStorageReturnConsumer} from './storage-return-consumer.mjs';
+import {activateHandoffFixture,createHandoffOperationId} from './handoff-fixture.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
@@ -88,13 +89,16 @@ try{
  await waitFor(async()=>{if(node.exitCode!==null)throw Error('Client adapter exited');try{return (await fetch(clientURL)).ok;}catch{return false;}},'Client adapter did not start');
  const local=await mint(socketPath,target),oldToken=tokenOf(local),instance=randomUUID();
  const initial=await post(clientURL+'/hello','Client '+oldToken,{},instance);assert.equal(initial.status,200);
- const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storageVersion:2,storageScope:initial.body.storageScope,origins:[{origin:targetURL.origin,localStorage:[{name:'handoff_key',value:'kept'}],indexedDB:[]}],mode:'pixels'};
- const opened=await post(clientURL+'/handoff','Client '+oldToken,state,instance);
+ const state={openOperationId:createHandoffOperationId(),sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[{origin:targetURL.origin,entries:[{name:'handoff_tab',value:'kept'}]}]},url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storageVersion:2,storageScope:initial.body.storageScope,origins:[{origin:targetURL.origin,localStorage:[{name:'handoff_key',value:'kept'}],indexedDB:[]}],mode:'pixels'};
+ // The source here is test-owned JSON; genuine site acceptance uses viewer.js.
+ const source={value:state};
+ const opened=await post(clientURL+'/handoff','Client '+oldToken,source.value,instance);
  assert.equal(opened.status,200,JSON.stringify(opened.body));
  assert.equal(opened.body.phase,'handoff-prepared');
- const forwardCommit=await post(clientURL+'/complete-handoff','Client '+oldToken,{revision:opened.body.handoffRevision,storageScope:opened.body.storageScope},instance);
- assert.equal(forwardCommit.status,200);assert.equal(forwardCommit.body.handoffStatus,'completed');
- const viewer=forwardCommit.body.viewer_url,viewToken=tokenOf(viewer);
+ const forwardCommit=await activateHandoffFixture({prepared:opened.body,operationId:state.openOperationId,owner:instance,scope:state.storageScope,
+  post:(path,body)=>post(clientURL+path,'Client '+oldToken,body,instance),retireSource(){source.value=null;return source.value===null;}});
+ assert.equal(forwardCommit.handoffActivationState,'activated');
+ const viewer=forwardCommit.viewer_url,viewToken=tokenOf(viewer);
  assert.equal(chromeChildren(node.pid),0,'Node adapter must not own Chromium');
  assert.ok(chromeChildren(go.pid)>0,'Go must own the server browser');
  let binaryFrame=false;
@@ -115,17 +119,20 @@ try{
  consumer=await createStorageReturnConsumer();
  const resumed=await consumer.complete(returned.body.viewer_url),nextInstance=resumed.instance,bootstrap=resumed.bootstrap;
  assert.ok(bootstrap.origins.some(o=>o.localStorage.some(v=>v.name==='handoff_key'&&v.value==='kept')));
+ assert.equal(bootstrap.sessionStorageTransferVersion,1);assert.deepEqual(bootstrap.sessionStorage,state.sessionStorage);
  assert.ok(Object.values(bootstrap.cookies).some(c=>c.name==='handoff_cookie'&&c.value==='kept'&&c.httpOnly));
  watch.terminate();watch=null;
  await waitFor(()=>chromeChildren(go.pid)===0,'Go did not release its idle Chromium');
  console.log('PASS cookies/localStorage returned; client capability rotated; empty Go Chromium released');
- const reopened=await post(clientURL+'/handoff','Client '+nextToken,{...bootstrap,storageScope:resumed.storageScope,mode:'dom'},nextInstance);
+ const nextState={...bootstrap,openOperationId:createHandoffOperationId(),storageScope:resumed.storageScope,mode:'dom'},nextSource={value:nextState};
+ const reopened=await post(clientURL+'/handoff','Client '+nextToken,nextSource.value,nextInstance);
  assert.equal(reopened.status,200,JSON.stringify(reopened.body));
  assert.equal(reopened.body.phase,'handoff-prepared');
- const reopenedCommit=await post(clientURL+'/complete-handoff','Client '+nextToken,{revision:reopened.body.handoffRevision,storageScope:reopened.body.storageScope},nextInstance);
- assert.equal(reopenedCommit.status,200);assert.equal(reopenedCommit.body.handoffStatus,'completed');
+ const reopenedCommit=await activateHandoffFixture({prepared:reopened.body,operationId:nextState.openOperationId,owner:nextInstance,scope:resumed.storageScope,
+  post:(path,body)=>post(clientURL+path,'Client '+nextToken,body,nextInstance),retireSource(){nextSource.value=null;return nextSource.value===null;}});
+ assert.equal(reopenedCommit.handoffActivationState,'activated');
  assert.ok(chromeChildren(go.pid)>0,'second handoff must lazily restart Chromium');
- const reopenedToken=tokenOf(reopened.body.viewer_url);
+ const reopenedToken=tokenOf(reopenedCommit.viewer_url);
  let autoURL;
  await waitFor(async()=>{
   const hello=await post(mirrorURL+'/view-api/hello','View '+reopenedToken);

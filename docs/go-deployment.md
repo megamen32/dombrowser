@@ -65,7 +65,7 @@ CLIENT_FIRST_MIRROR_ORIGIN=https://mirror-browser.example.com
 DOM_MIRROR_RESOURCE_ORIGIN=https://assets-browser.example.com
 ```
 
-Omitting `DOM_GO_ENGINE_URL` preserves the existing JavaScript browser backend. A local Scramjet link allocates no server Chromium; handoff starts a Go browser context. A return rotates the local capability and stages complete storage restoration. The Go context closes only after the actual local browser restores and acknowledges the prepared revision; the shared Chromium can then stop after its configured empty interval.
+Omitting `DOM_GO_ENGINE_URL` preserves the existing JavaScript browser backend. A local Scramjet link allocates no server Chromium. DAV1 prepares an inert Go context, confirms exact source retirement and then activates that copy. The source backup stays until live activation is confirmed. A return rotates the local capability and stages complete storage restoration. The Go context closes only after the actual local browser restores and acknowledges the prepared revision; the shared Chromium can then stop after its configured empty interval.
 
 ## Three private hosts, without K3s
 
@@ -94,12 +94,29 @@ DOM_POOL_MIRROR_ORIGIN=https://mirror-browser.example.com
 DOM_POOL_RESOURCE_ORIGIN=https://assets-browser.example.com
 DOM_POOL_BIND=10.10.0.100
 DOM_POOL_SOCKET=/run/dombrowser-pool/control.sock
+DOM_POOL_OPEN_OPERATIONS_DIR=/var/lib/dombrowser-pool/open-operations
 PORT=37866
 ```
 
 Run `node pool/gateway.mjs` with that environment; the client host uses `DOM_GO_ENGINE_URL=http://10.10.0.100:37866`. Firewall worker listeners so only the gateway can reach them. A public reverse proxy reaches the gateway's allowlisted public routes.
 
 The front link stays on its original client host. Each server handoff is placed among eligible Go workers using current capacity. The Go session's route prefix keeps commands, binary WebSocket, resources and return operations on that worker. After return, the next handoff can select another worker. A worker failure never causes an action to be replayed elsewhere. See [the pool contract](worker-pool.md#go-workers-and-placement-at-server-handoff-opt-in).
+
+
+### Initialize the private recovery journal once
+
+The Go adapter gateway requires `DOM_POOL_OPEN_OPERATIONS_DIR`. The systemd template reserves `/var/lib/dombrowser-pool` with private ownership; provision its `open-operations` child once as the gateway user:
+
+```sh
+node pool/open-operations.mjs init /var/lib/dombrowser-pool/open-operations
+```
+
+Run this as an explicit provisioning step before opening the service to handoffs. It is not a startup hook. Do not add it to `ExecStartPre`, an init container, or crash recovery. Missing, corrupt or locked state must stop DAV1 traffic. Keep the existing journal through ordinary restart and release replacement; restore a verified journal or coordinate a drain before replacing lost state.
+
+The journal uses private files, atomic rename, fsync and kernel `flock`; the runtime image includes `util-linux`. It stores operation routing/binding hashes and published session IDs, not browser storage or credentials. One gateway owns each journal. Bounded timestamped operations retain their original worker process and fixed twelve-hour deadline across gateway restart. A worker restart at the same address does not inherit the original operation, and unknown or expired session bindings do not fall back to another process.
+
+For the optional Go K3s overlay, provision the separate `dombrowser-open-operations` PVC before starting the gateway. Choose a storage class with durable data and the required filesystem operations. Mount it in an explicit one-off operator pod using the release image and the gateway's uid/gid, run the initialization command against `/var/lib/dombrowser-pool/open-operations`, and remove that pod before starting the gateway Deployment. The overlay mounts the same claim, uses one replica and Recreate, and does not initialize it. The original Node-only overlay needs no recovery journal.
+
 
 ## K3s overlay, explicitly optional
 

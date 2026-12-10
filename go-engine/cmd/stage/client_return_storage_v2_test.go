@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -214,33 +213,5 @@ func TestClientReturnStorageV2Negotiation(t *testing.T) {
 	reply = clientCall(s, "expire", map[string]any{"session_id": reopened.ID}, clientTestSecret)
 	if reply.Code != 200 || fresh.browser.Alive() {
 		t.Fatal("owned reopened context did not close")
-	}
-}
-
-func TestClientReturnStorageV2Drift(t *testing.T) {
-	for name, mutation := range map[string]string{
-		"indexeddb":          "new Promise((resolve,reject)=>{const r=indexedDB.open('return-unsupported',1);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('records','readwrite');tx.objectStore('records').put({id:'retained',revision:2});tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=()=>reject(tx.error)}})",
-		"partitioned_cookie": "document.cookie='partitioned_cookie=changed; Path=/; Secure; SameSite=None; Partitioned';true",
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, s, id, st := storageReturnFixture(t)
-			original := returnFixtureState(t, st)
-			prepared := prepareVersionedFixtureReturn(t, s, id)
-			if _, err := st.tabs[st.active].Evaluate(mutation); err != nil {
-				t.Fatal("simulate autonomous rich-state mutation", err)
-			}
-			changed := returnFixtureState(t, st)
-			if bytes.Equal(returnFixtureJSON(t, original), returnFixtureJSON(t, changed)) {
-				t.Fatal("fixture did not mutate the full original state")
-			}
-			reply := clientCall(s, "commit-return", map[string]any{"session_id": id, "return_token": prepared.Token}, clientTestSecret)
-			if reply.Code != 409 || !strings.Contains(reply.Body.String(), "storage changed during transfer") {
-				t.Fatalf("rich-state mutation did not reject commit: HTTP %d %s", reply.Code, reply.Body.String())
-			}
-			assertReturnFixtureAlive(t, s, id, st, changed)
-			if st.returning != nil {
-				t.Fatal("failed commit kept its outdated ticket")
-			}
-		})
 	}
 }

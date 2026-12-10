@@ -10,7 +10,7 @@ partial-transfer option.
 | --- | --- |
 | Cookies | Entire jar, including domains not currently displayed; name, value, path, expiry, Secure, HttpOnly and SameSite; distinct host-only/domain cookies; CHIPS top-level site and ancestor bit |
 | localStorage | Every observed origin and storage partition; exact UTF-16 names and values |
-| sessionStorage (separately negotiated v1) | One native top-level tab namespace, including historical origin/partition scopes; exact UTF-16 wire values and supported destination keys, restored before the destination site's first script |
+| sessionStorage (separately negotiated v1) | One native top-level tab namespace with verified event coverage, including supported historical origin/partition scopes; exact UTF-16 wire values and supported destination keys, restored before the destination site's first script |
 | IndexedDB | Database names and versions, stores and key paths, indexes and options, record keys and structured-clone graphs, auto-increment next key or exhaustion |
 | IndexedDB values | Objects/arrays and cycles; Map/Set; Date; Blob/File; ArrayBuffer, typed arrays and DataView; supported errors, boxed values and BigInt |
 | Storage partitions | Native Chromium origin, schemeful top-level site and cross-site ancestor identity, including A → B → A frames and scopes retained after a frame navigates away |
@@ -56,13 +56,17 @@ the owner document preserves that namespace; closing the physical tab does not.
 1. **Local → Go:** check detectable unsupported runtime state, stop new transport
    work and wait for every outstanding response, including GET responses that
    can write cookies. Keep the original website iframe attached. Read back the
-   persisted cookie jar and collect the complete scoped storage. The adapter
-   imports a staged Go copy bound to an exact revision, client instance and
-   source storage scope. The original client captures and compares its state
-   again before acknowledging that revision. Only the successful, matching
-   completion receipt permits detaching the original iframe and retiring its
-   namespace. A failed transfer aborts only the staged Go copy and resumes the
-   same original iframe, including its existing DOM and JavaScript realm.
+   persisted cookie jar and collect the complete scoped storage. DAV1 prepares
+   a native copy on the same future application tab, verifies its persistent
+   storage and negotiated SS1 restoration, and leaves it on a controlled blank
+   document. Website JavaScript has not started. Completion confirms this
+   prepared copy, not activation. The Local owner repeats its synchronous source
+   seal, removes its exact source iframe, records retirement, then requests
+   explicit native activation. Persistent Local backup remains until activation
+   is confirmed. Before native activation dispatch, a confirmed abort may
+   dispose the inert copy and resume the still-attached original iframe.
+   After dispatch, uncertainty retains the destination and exact ticket for
+   recovery; it cannot authorize abort or a second navigation.
 2. **Go → Local prepare:** acquire the native startup fence, freeze the original
    page and wait for its actual hidden/freeze handlers. Stop the engine's own
    authenticated DOM recorders, then validate every current document and capture
@@ -113,8 +117,9 @@ the adapter confirms cancellation and a live Go source. The client reloads into
 a fresh namespace while retaining the previous local snapshot in a bounded,
 capability-scoped recovery ledger. The old website storage and cookie database
 are retired only after the replacement readback and matching acknowledgement.
-A successful Local → Go import retires its old local website storage and empties
-its controller cookie jar only after positive server ownership confirmation.
+A Local → Go transfer retires its old local website storage and empties its
+controller cookie jar only after positive native activation confirmation.
+Prepared ownership alone does not authorize persistent backup cleanup.
 
 Each live Local owner holds native exclusive Web Locks for its capability and
 then its issued storage scope. Both locks are acquired before restoring or
@@ -123,7 +128,12 @@ lock or unavailable Web Locks API cannot authorize a second source runtime.
 The final Local receipt identifies the exact `handoffOwner`, revision and scope.
 A synchronous final acknowledgement and immediate source check prevent a queued
 website task from running between the accepted snapshot and source retirement.
-An ambiguous response resolved only after yielding keeps the source attached.
+An ambiguous preparation response resolved only after yielding keeps the source
+attached until it can repeat the final seal or confirm cancellation of the inert
+copy. A capability-bound sessionStorage recovery record is admitted before
+preparation and records physical retirement before activation. Reload recovery
+reacquires the capability and scope locks and proves the exact owner; a generic
+new-client hello cannot activate or discard a prepared session.
 
 Each new returning client gets a different restoration scope. A client opening
 an already completed return reuses its active scope without replaying the old
@@ -179,6 +189,14 @@ original source's execution and visibility. Independent workers and worker
 startup are checked by the Go quiescence protocol. Startup requests are held
 only for an observed worker belonging to that exact browser-context lease;
 temporary target bookkeeping removal does not release its held Fetch request.
+Rollback retains the exact lease and request until native continuation is
+acknowledged. A failed command or a lost acknowledgement cannot prematurely
+resume the worker or erase the operation; retry uses the same retained request.
+
+Native form inspection includes author closed shadow roots and a private
+per-Document edit latch installed before site code. Missing capture tracking,
+including after document.open, is an inspection failure. Rewriting a control's
+default attribute cannot erase a previously observed native edit.
 
 Local activity includes cookie persistence, scoped localStorage/sessionStorage
 and IndexedDB work. An independent executor sets a persistent scope marker
@@ -196,11 +214,64 @@ document. A safe refusal that leaves the source in its current mode must not be
 reported as a completed round-trip. Cross-process durable transaction recovery
 remains outside this release.
 
-The Local → Go preparation endpoint still creates a running Go page. Keeping the
-original iframe attached and rechecking its complete supported state closes the
-failure/recreation path, but it does not provide a native freeze primitive for
-arbitrary local JavaScript execution. No literal all-browser-state or arbitrary
-heap atomicity claim is made by this protocol.
+DAV1 keeps the prepared Go application inert until the explicit activation
+operation. This removes application execution from the pre-retirement copy
+phase; it does not provide a native freeze primitive for arbitrary Local
+JavaScript. Local teardown callbacks can still make final writes when a frame
+is removed, so their presence remains a refusal boundary. There is no lifecycle
+listener whitelist or consent path that omits their state. No literal
+all-browser-state or arbitrary heap atomicity claim is made by this protocol.
+
+### Operation recovery and bounded return leases
+
+A deferred open carries a stable operation ID, source instance, storage scope
+and capability digest. Native admission binds that identity to the digest of
+the exact request bytes. Same-operation retries or status lookup must recover
+the same prepared copy; a different payload cannot reuse it. The adapter must
+compare the independently computed payload digest before accepting a recovered
+receipt. An operation-level abort records an atomic tombstone, including when
+the original open has not arrived yet. A missing status alone is not proof that
+a delayed open cannot still create a copy. Recovery records are bounded, and
+abort confirmation must remain available for the frontend's recovery lifetime.
+Native prepared copies and receipts remain process-local. For a Go worker pool,
+the gateway additionally persists a private routing journal before dispatch. It
+binds each operation to the exact worker process incarnation, request-byte digest
+and owner, then binds the published session ID to the same entry. Gateway restart
+reopens that journal; it never reallocates an uncertain operation to another
+worker. The native API checks the expected incarnation after authentication so a
+worker restart between a status probe and dispatch cannot create a false abort
+confirmation.
+
+New operation IDs carry their original issuance timestamp. Both gateway and
+native worker use that timestamp plus twelve hours as the fixed recovery deadline;
+retry, status and abort do not renew it. Expired, malformed or excessively future
+timestamps cannot create a native open or abort entry. Legacy UUID operation IDs
+remain compatible on direct native backends. A gateway configured for DAV1 requires
+DAV1 opens and a live durable session binding; a missing or expired binding is an
+error even when a replacement worker uses the same route ID.
+
+The routing journal has bounded capacity, private atomic writes and one kernel
+lock owner. Initialization is an explicit provisioning action, not a startup
+repair. Missing or corrupt state refuses DAV1 operations. This journal preserves
+routing metadata, not page storage, native Chromium state or the application heap;
+it does not provide cross-process durable data-transfer recovery.
+
+Return preparation uses an exact-ticket sliding lease with a bounded absolute
+lifetime. The adapter renews while destination restoration and readback remain
+active, without overlapping renewals. It stops and settles the heartbeat before
+commit. A stale or foreign token cannot extend a different lease. Native expiry
+or confirmed cancellation resumes the original source; an uncertain cancellation
+keeps the destination backup and the exact recovery record.
+
+### Native observer retirement is not a data acknowledgement
+
+An exact native target detach retires its CDP routing slot and client admission
+bookkeeping. Historical sessionStorage cursors, retained values, gaps and
+uncertainty remain separate. Chrome's detach notification does not by itself
+prove that the renderer flushed every queued storage notification, and navigation
+of a live session does not establish per-scope cache coverage. A retired routing
+entry therefore cannot be treated as evidence that a historical storage tail is
+complete. Unresolved coverage remains a refusal, never a successful transfer.
 
 ## Verification
 

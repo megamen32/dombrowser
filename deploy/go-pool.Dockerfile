@@ -17,7 +17,7 @@ COPY go-engine/build-assets.mjs ./go-engine/build-assets.mjs
 RUN node go-engine/build-assets.mjs /out/go-assets
 
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation fonts-noto-color-emoji dumb-init && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation fonts-noto-color-emoji dumb-init util-linux && rm -rf /var/lib/apt/lists/*
 # --no-install-recommends omits the Chromium sandbox helper.
 RUN apt-get update && apt-get install -y --no-install-recommends chromium-sandbox && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

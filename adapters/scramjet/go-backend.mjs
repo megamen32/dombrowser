@@ -48,6 +48,7 @@ function engineError(status,action='',body=''){
   }
  }catch{}
  const error=Error(message);
+  if(['open','open-status','abort-open'].includes(action))try{const value=JSON.parse(body);error.operationReceipt=value;if(status===409&&value?.code==='open_operation_conflict')code=value.code;}catch{}
  if(code)error.code=code;
  if(status)error.status=status;
  return error;
@@ -85,9 +86,52 @@ export async function createGoBackend({
   if(!item||item.expires<=now())throw Error('Browser session expired');
   return item;
  }
- function request(action,payload={},timeout=30000){
+  function activeSession(id){
+   const item=validate(id);
+   if(item.activation?.state!=='activated')throw Object.assign(Error('Browser activation is not confirmed'),{status:409,code:'handoff_activation_pending'});
+   return item;
+  }
+  const activationPending=()=>Object.assign(Error('Browser activation is still pending; retain the prepared state'),{status:503,code:'handoff_activation_pending'});
+  function activationReceipt(id,item,value){
+   if(value?.session_id!==id||value.closed===true||value.usable===false||!['prepared','activating','activated','aborted'].includes(value.activation_state))throw activationPending();
+   item.activation.state=value.activation_state;
+   return {session_id:id,activation_state:value.activation_state};
+  }
+  async function activateForward(_owner,id){
+   const item=validate(id),activation=item.activation;
+   if(!activation||typeof activation.token!=='string'||!activation.token||activation.state==='aborted')throw activationPending();
+   if(activation.state==='activated'){
+     let current;try{current=await request('activation-status',{session_id:id,activation_token:activation.token});}catch{throw activationPending();}
+     const receipt=activationReceipt(id,item,current);
+     if(receipt.activation_state!=='activated')throw activationPending();
+     return receipt;
+    }
+   // This sticky intent also protects a retired Local source when the native
+   // request never reached the engine. Only activation may now be retried.
+   activation.dispatchRequested=true;activation.state='activating';
+   let result;
+   try{result=await request('activate',{session_id:id,activation_token:activation.token});}
+   catch{
+    try{result=await request('activation-status',{session_id:id,activation_token:activation.token});}
+    catch{throw activationPending();}
+   }
+   const receipt=activationReceipt(id,item,result);
+   if(receipt.activation_state!=='activated')throw activationPending();
+   return receipt;
+  }
+  async function abortForward(_owner,id){
+   const item=validate(id),activation=item.activation;
+   if(!activation||!activation.token||activation.dispatchRequested||!['prepared','aborted'].includes(activation.state))throw activationPending();
+   if(activation.state==='aborted')return {session_id:id,activation_state:'aborted',closed:true};
+   const result=await request('abort-prepared',{session_id:id,activation_token:activation.token});
+   if(result?.session_id!==id||result.activation_state!=='aborted'||result.closed!==true)throw activationPending();
+   activation.state='aborted';
+   // Retain the exact disposal receipt so a lost public ACK is idempotent.
+   return {session_id:id,activation_state:'aborted',closed:true};
+  }
+ function request(action,payload={},timeout=30000,preparedRaw){
   if(stopped)return Promise.reject(engineError());
-  const raw=Buffer.from(JSON.stringify(payload));
+  const raw=preparedRaw??Buffer.from(JSON.stringify(payload));
   if(raw.length>MAX_STATE)return Promise.reject(Error('Browser state exceeds the handoff budget'));
   return new Promise((resolve,reject)=>{
    let done=false,q;
@@ -107,6 +151,118 @@ export async function createGoBackend({
    q.end(raw);
   });
  }
+  const openRequests=new Map();
+  const openPending=()=>Object.assign(Error('Browser preparation ownership is still pending; retain the source and its recovery record'),{status:503,code:'handoff_open_pending'});
+  const openConflict=()=>Object.assign(Error('The persistent browser preparation identity was reused with different data'),{status:409,code:'open_operation_conflict'});
+  function openIdentity(args){
+   const {open_operation_id,source_instance,storage_scope,owner_capability_digest}=args||{};
+   if(typeof open_operation_id!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(open_operation_id)||
+    [source_instance,storage_scope].some(v=>typeof v!=='string'||!v||v.length>256||/[\0\r\n]/.test(v))||
+    typeof owner_capability_digest!=='string'||!/^[a-f0-9]{64}$/.test(owner_capability_digest))throw openPending();
+   return {open_operation_id,source_instance,storage_scope,owner_capability_digest};
+  }
+  function expectedOpen(identity){
+   for(const [id,item] of openRequests)if(item.expires<=now()*1000)openRequests.delete(id);
+   const expected=openRequests.get(identity.open_operation_id);
+   if(expected&&Object.keys(identity).some(k=>expected.identity[k]!==identity[k]))throw openConflict();
+   return expected;
+  }
+  function checkedOpen(value,identity,expected){
+   if(!value||value.deferredActivationVersion!==1||Object.keys(identity).some(k=>value[k]!==identity[k])||
+    !Number.isSafeInteger(value.open_expires_at)||value.open_expires_at<=now()*1000)throw openPending();
+   const tombstone=value.activation_state==='aborted'&&value.closed===true&&!value.open_payload_digest;
+   if(!tombstone&&(!/^[a-f0-9]{64}$/.test(value.open_payload_digest||'')||expected?.digest&&value.open_payload_digest!==expected.digest))throw openPending();
+   if(expected?.nativeExpires!==undefined&&expected.nativeExpires!==value.open_expires_at)throw openPending();
+   if(!tombstone&&(typeof value.url!=='string'||!value.url))throw openPending();
+   if(!value.opening&&!value.abort_pending&&!['prepared','activating','activated','aborted'].includes(value.activation_state))throw openPending();
+   if(value.usable===false||value.closed===true&&value.activation_state!=='aborted')throw openPending();
+   if(expected){expected.nativeExpires=value.open_expires_at;expected.expires=value.open_expires_at;}
+   return value;
+  }
+  function adoptOpen(value,identity,expected){
+   checkedOpen(value,identity,expected);
+   if(expected)expected.expires=Math.min(expected.expires,value.open_expires_at);
+   if(value.opening||value.abort_pending||value.activation_state==='aborted'){
+    if(value.activation_state==='aborted'&&value.closed!==true)throw openPending();
+    return value;
+   }
+   if(typeof value.session_id!=='string'||!value.session_id||typeof value.activation_token!=='string'||!value.activation_token)throw openPending();
+   if(value.activation_state==='prepared'){
+    if(value.storage_verified!==true)throw openPending();
+    const actual=sessionStorageTransferOf(value);
+    if(expected?.tabDigest&&(expected.version!==actual?.sessionStorageTransferVersion||
+      expected.tabDigest!==createHash('sha256').update(JSON.stringify(actual||null)).digest('hex')))throw openPending();
+   }
+   const previous=known.get(value.session_id);
+   known.set(value.session_id,{...previous,expires:Math.min(previous?.expires??Infinity,Math.floor(value.open_expires_at/1000)),
+    pending:previous?.pending||null,sessionStorageTransferVersion:value.sessionStorageTransferVersion,
+    activation:{token:value.activation_token,state:value.activation_state,dispatchRequested:previous?.activation?.dispatchRequested===true||value.activation_state!=='prepared'}});
+   return value;
+  }
+  async function operationRequest(action,payload,raw){
+   try{return await request(action,payload,30000,raw);}
+   catch(error){
+    // A failure before publication may still carry a confirmed native cleanup
+    // receipt. All binding/digest checks apply before it can resume Local.
+    if(error.operationReceipt?.activation_state==='aborted'&&error.operationReceipt.closed===true)return error.operationReceipt;
+    throw error;
+   }
+  }
+  async function recoverOpen(args,{expectedDigest,expectedExpires}={}){
+   const identity=openIdentity(args),cached=expectedOpen(identity);
+   if(expectedDigest!==undefined&&!/^[a-f0-9]{64}$/.test(expectedDigest)||expectedExpires!==undefined&&!Number.isSafeInteger(expectedExpires))throw openPending();
+   if(cached&&(expectedDigest&&cached.digest!==expectedDigest||expectedExpires!==undefined&&cached.nativeExpires!==undefined&&cached.nativeExpires!==expectedExpires))throw openPending();
+   const expected=expectedDigest||expectedExpires!==undefined?{...cached,...(expectedDigest?{digest:expectedDigest}:{}),...(expectedExpires!==undefined?{nativeExpires:expectedExpires}:{})}:cached;
+   const result=await operationRequest('open-status',{open_operation_id:identity.open_operation_id});
+   return adoptOpen(result,identity,expected);
+  }
+  async function abortOpen(args){
+   const identity=openIdentity(args),expected=expectedOpen(identity);
+   // Query first so a colliding payload or foreign binding is never disposed.
+   // A 404 is only absence now; the following atomic native tombstone protects
+   // against the original request arriving after this query.
+   try{checkedOpen(await operationRequest('open-status',{open_operation_id:identity.open_operation_id}),identity,expected);}
+   catch(error){if(error.status!==404)throw error;}
+   const result=await operationRequest('abort-open',identity);
+   checkedOpen(result,identity,expected);
+   if(result.activation_state==='aborted'&&result.closed===true){
+    const item=known.get(result.session_id);if(item)item.activation.state='aborted';
+    return result;
+   }
+   if(result.opening||result.abort_pending)return result;
+   throw openPending();
+  }
+  async function openHandoff(_owner,args,storageState,mode='dom',environment,tabState){
+   const identity=openIdentity(args),transfer=sessionStorageTransferOf(tabState||{});
+   const payload={url:args.url,storageState,mode,environment,storageTransferVersion:2,deferredActivationVersion:1,...identity,...transfer};
+   const raw=Buffer.from(JSON.stringify(payload)),digest=createHash('sha256').update(raw).digest('hex');
+   const previous=expectedOpen(identity);
+   if(previous&&previous.digest!==digest)throw openConflict();
+   if(!previous&&openRequests.size>=1024)throw openPending();
+   const expected=previous||{identity,digest,expires:now()*1000+43200000,version:transfer?.sessionStorageTransferVersion,tabDigest:createHash('sha256').update(JSON.stringify(transfer||null)).digest('hex')};
+   openRequests.set(identity.open_operation_id,expected);
+   let result;
+   try{result=await operationRequest('open',payload,raw);}
+   catch(error){
+    if(error.code==='open_operation_conflict')throw error;
+    // Resolve a lost response using the exact persistent request identity.
+    // Never retry open with a fresh nonce or accept an unrelated state digest.
+    result=await operationRequest('open-status',{open_operation_id:identity.open_operation_id});
+   }
+   checkedOpen(result,identity,expected);
+   try{
+    if(['activating','activated'].includes(result.activation_state))throw openPending();
+    return adoptOpen(result,identity,expected);
+   }catch(error){
+    if(typeof result.session_id==='string'&&result.session_id&&typeof result.activation_token==='string'&&result.activation_token){
+     known.set(result.session_id,{expires:Math.floor(result.open_expires_at/1000),pending:null,sessionStorageTransferVersion:transfer?.sessionStorageTransferVersion,
+      activation:{token:result.activation_token,state:result.activation_state,dispatchRequested:result.activation_state!=='prepared'}});
+     try{await abortForward(_owner,result.session_id);}
+     catch{error.opened={session_id:result.session_id,url:result.url};}
+    }
+    throw error;
+   }
+  }
  // Only callers that already matched an exact public route can reach this.
  // Internal authentication is deliberately never attached to a public proxy.
  function proxy(req,res,path,raw,resource=false){
@@ -156,15 +312,16 @@ export async function createGoBackend({
     const {raw,value}=await readBody(req);
     if(pathname==='/view-api/hello'){
      const extra=onHello&&claims.mode==='control'?await onHello(claims.session_id):{};
-     if(!extra?.return_url)validate(claims.session_id);
+     if(!extra?.return_url)activeSession(claims.session_id);
      json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:'',...extra},content:[]});return true;
     }
     if(pathname==='/view-api/return-client'){
      if(claims.mode!=='control'){json(res,403,{error:'Control viewer required'});return true;}
      if(!onReturnClient){json(res,404,{error:'Unknown viewer route'});return true;}
+     if(known.has(claims.session_id))activeSession(claims.session_id);
      json(res,200,await onReturnClient(claims.session_id,value));return true;
     }
-    validate(claims.session_id);
+    activeSession(claims.session_id);
     if(pathname==='/view-api/rpc'&&!viewerMayCall(claims,value.name,value.arguments||{})){
      json(res,403,{isError:true,content:[{type:'text',text:'Not allowed by this viewer link'}]});return true;
     }
@@ -187,7 +344,7 @@ export async function createGoBackend({
     if(protocols.length!==2||!protocols.includes('dombrowser-v1')||tokens.length!==1)return reject(socket,'401 Unauthorized');
     const claims=verifyViewToken(key,tokens[0].slice(5),now());
     if(!claims||(claims.front_route!==undefined&&claims.front_route!==frontRoute))return reject(socket,'401 Unauthorized');
-    try{validate(claims.session_id);}catch{return reject(socket,'404 Not Found');}
+    try{activeSession(claims.session_id);}catch{return reject(socket,'409 Conflict');}
     const headers={...proxyHeaders(req.headers),Connection:'Upgrade',Upgrade:'websocket'};
     if(!/^View \S+$/.test(headers.authorization||''))delete headers.authorization;
     const q=client.request(backend,{path:'/view-api/ws',method:'GET',headers,agent:false});
@@ -221,12 +378,24 @@ export async function createGoBackend({
   if(Object.hasOwn(options,'discardUnsupportedStorage'))throw Error('Storage discard is not supported');
   const idleMs=options.idleMs??0;
   if(!Number.isSafeInteger(idleMs)||idleMs<0)throw Error('Invalid idle duration');
-  const item=validate(id);
+  const item=activeSession(id);
   // A client may finish an already prepared automatic return. The engine
   // retains the original idle checks and the exact validated state.
   if(item.pending&&item.pending.idleMs!==idleMs&&idleMs!==0)throw Error('Return idle mode changed');
-  if(!item.pending){
-   const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2,...(item.sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
+   if(item.pending&&!item.pending.commitRequested){
+    try{await renewHandoff(_owner,id,item.pending.revision);}
+    catch(error){
+     if(error.status!==409)throw error;
+     // An expired unsealed lease may only be replaced after cancellation and
+     // live-source confirmation; never recycle its cached bootstrap payload.
+     const cancelled=await request('cancel-return',{session_id:id,return_token:item.pending.return_token});
+     const status=await request('status',{session_id:id});
+     if(cancelled.cancelled!==true||status.closed!==false)throw error;
+     item.pending=null;
+    }
+   }
+   if(!item.pending){
+    const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2,...(item.sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
    if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
    try{
     const transfer=sessionStorageTransferOf(prepared);
@@ -243,9 +412,17 @@ export async function createGoBackend({
   if(!item.pending||typeof revision!=='string'||item.pending.revision!==revision)throw Object.assign(Error('Return revision is stale or invalid'),{status:409});
   return {item,pending:item.pending};
  }
+  async function renewHandoff(_owner,id,revision){
+   const {pending}=pendingHandoff(id,revision);
+   if(pending.commitRequested)throw Object.assign(Error('Return disposal already started'),{status:409});
+   const renewed=await request('renew-return',{session_id:id,return_token:pending.return_token},5000);
+   if(renewed?.renewed!==true)throw engineError();
+   return {renewed:true,revision};
+  }
  async function commitHandoff(_owner,id,revision){
   const {item,pending}=pendingHandoff(id,revision);
-  try{await request('commit-return',{session_id:id,return_token:pending.return_token},10000);}
+   pending.commitRequested=true;
+   try{await request('commit-return',{session_id:id,return_token:pending.return_token},10000);}
   catch(error){
    // A missing/expired receipt or authentication failure does not prove
    // that the source still exists. Keep the client's restored copy pinned.
@@ -277,27 +454,15 @@ export async function createGoBackend({
    if(!['GET','HEAD'].includes(req.method)){res.writeHead(405,{Allow:'GET, HEAD'}).end();return true;}
    return proxy(req,res,pathname+new URL(req.url,'http://localhost').search,undefined,true);
   },
-  async openHandoff(_owner,args,storageState,mode='dom',environment,tabState){
-   const transfer=sessionStorageTransferOf(tabState||{});
-   const result=await request('open',{url:args.url,storageState,mode,environment,storageTransferVersion:2,...transfer});
-   if(typeof result.session_id!=='string'||!result.session_id||typeof result.url!=='string')throw engineError();
-   known.set(result.session_id,{expires:now()+ttlSeconds,pending:null,sessionStorageTransferVersion:transfer?.sessionStorageTransferVersion});
-   if(transfer&&result.sessionStorageTransferVersion!==1||!transfer&&result.sessionStorageTransferVersion!==undefined&&result.sessionStorageTransferVersion!==0){
-    const error=engineError();
-    try{await expireHandoff(_owner,result.session_id);}
-    catch{error.opened=result;} // Let the owner retain and retry uncertain disposal.
-    throw error;
-   }
-   return result;
-  },
-  prepareHandoff,commitHandoff,cancelHandoff,
+   openHandoff,recoverOpen,abortOpen,
+  prepareHandoff,commitHandoff,cancelHandoff,renewHandoff,activateForward,abortForward,
   async returnHandoff(owner,id,convert,options={}){
    const prepared=await prepareHandoff(owner,id,convert,options);
    return commitHandoff(owner,id,prepared.revision);
   },
   async idleHandoff(_owner,id,idleMs){
    const item=known.get(id);
-   if(!item||item.pending)return false;
+   if(!item||item.pending||item.activation?.state!=='activated')return false;
    const result=await request('status',{session_id:id,idleMs});
    if(result.closed){known.delete(id);return false;}
    return result.idle===true;

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type returnState struct {
 	SessionStorageTransferVersion int                         `json:"sessionStorageTransferVersion,omitempty"`
 	sessionStorageJSON            []byte
 	Expires                       time.Time     `json:"-"`
+	RenewUntil                    time.Time     `json:"-"`
 	Activity                      uint64        `json:"-"`
 	Idle                          time.Duration `json:"-"`
 	stateJSON                     []byte
@@ -43,6 +45,12 @@ type returnReceipt struct {
 }
 type clientRequest struct {
 	SessionID                     string                      `json:"session_id"`
+	ActivationToken               string                      `json:"activation_token"`
+	DeferredActivationVersion     int                         `json:"deferredActivationVersion"`
+	OpenOperationID               string                      `json:"open_operation_id"`
+	SourceInstance                string                      `json:"source_instance"`
+	StorageScope                  string                      `json:"storage_scope"`
+	OwnerCapabilityDigest         string                      `json:"owner_capability_digest"`
 	Token                         string                      `json:"return_token"`
 	URL                           string                      `json:"url"`
 	Mode                          string                      `json:"mode"`
@@ -113,7 +121,7 @@ func (s *stage) lockClient(id string) (*session, error) {
 	st.clearExpiredReturn()
 	// A sealed return retains its validated payload while only disposal is
 	// pending. Its browser handle is already closed to ordinary tab access.
-	if st.returning == nil || !st.returning.closing {
+	if (st.returning == nil || !st.returning.closing) && !st.activationPending() {
 		st.syncTabs()
 	}
 	return st, nil
@@ -137,15 +145,33 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return true
 	}
+	if expected := r.Header.Get("X-DOMBrowser-Worker-Instance"); expected != "" && (!s.pool.enabled() || subtle.ConstantTimeCompare([]byte(expected), []byte(s.pool.instanceID)) != 1) {
+		problem(w, http.StatusServiceUnavailable, errors.New("the original browser process is unavailable"))
+		return true
+	}
 	if r.Method != "POST" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return true
 	}
+	body, bodyErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 8*1024*1024))
+	if bodyErr != nil {
+		problem(w, 400, errors.New("invalid client adapter request"))
+		return true
+	}
 	var a clientRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024*1024))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&a); err != nil {
 		problem(w, 400, errors.New("invalid client adapter request"))
+		return true
+	}
+	var trailing json.RawMessage
+	if dec.Decode(&trailing) != io.EOF {
+		problem(w, 400, errors.New("invalid client adapter request"))
+		return true
+	}
+	if a.DeferredActivationVersion != 0 && a.DeferredActivationVersion != engine.DeferredActivationVersion {
+		problem(w, 400, errors.New("unsupported deferred activation version"))
 		return true
 	}
 	if a.IdleMS < 0 || a.IdleMS > 86_400_000 {
@@ -173,6 +199,18 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		writeJSON(w, s.capacity())
 		return true
 	}
+	if op == "open-status" || op == "abort-open" {
+		var result map[string]any
+		var code int
+		var err error
+		if op == "open-status" {
+			result, code, err = s.openOperationStatus(a)
+		} else {
+			result, code, err = s.abortOpenOperation(a)
+		}
+		writeOpenOperation(w, result, code, err)
+		return true
+	}
 	if op == "open" {
 		if a.Mode == "" {
 			a.Mode = "dom"
@@ -197,7 +235,16 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 				return true
 			}
 		}
-		id, st, err := s.createWithTransferPolicy(false, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion)
+		if a.DeferredActivationVersion == engine.DeferredActivationVersion {
+			result, code, err := s.openOperation(a, sha256.Sum256(body))
+			writeOpenOperation(w, result, code, err)
+			return true
+		}
+		if a.OpenOperationID != "" || a.SourceInstance != "" || a.StorageScope != "" || a.OwnerCapabilityDigest != "" {
+			problem(w, 400, errors.New("open identity requires deferred activation"))
+			return true
+		}
+		id, st, err := s.createWithActivationPolicy(false, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, a.DeferredActivationVersion == engine.DeferredActivationVersion)
 		if err != nil {
 			problem(w, 503, err)
 			return true
@@ -218,11 +265,25 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		if a.SessionStorageTransferVersion == engine.SessionStorageTransferVersion {
 			response["sessionStorageTransferVersion"] = engine.SessionStorageTransferVersion
 		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
+		if p := st.activation; p != nil {
+			response["deferredActivationVersion"] = engine.DeferredActivationVersion
+			response["activation_token"], response["activation_state"] = p.token, p.state
+			response["storage_verified"] = true
+			if a.SessionStorageTransferVersion == engine.SessionStorageTransferVersion {
+				response["sessionStorage"] = p.sessionStorage
+			}
+		}
+		// A response-write failure can hide an already received prepared receipt.
+		// Keep the exact inert copy/token; only explicit abort or activation owns it.
+		if err := json.NewEncoder(w).Encode(response); err != nil && st.activation == nil {
 			st.mu.Lock()
 			s.expire(id, st)
 			st.mu.Unlock()
 		}
+		return true
+	}
+	if (op == "abort-prepared" || op == "activation-status") && s.activationAbortReceipt(a.SessionID, a.ActivationToken) {
+		writeJSON(w, map[string]any{"session_id": a.SessionID, "activation_state": "aborted", "closed": true})
 		return true
 	}
 	if op == "commit-return" && s.returnCommitted(a.SessionID, a.Token) {
@@ -231,6 +292,10 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 	}
 	st, err := s.lockClient(a.SessionID)
 	if err != nil {
+		if (op == "abort-prepared" || op == "activation-status") && s.activationAbortReceipt(a.SessionID, a.ActivationToken) {
+			writeJSON(w, map[string]any{"session_id": a.SessionID, "activation_state": "aborted", "closed": true})
+			return true
+		}
 		// A duplicate may have checked the receipt before the first commit
 		// completed, then waited for that commit's session lock.
 		if op == "commit-return" && s.returnCommitted(a.SessionID, a.Token) {
@@ -245,7 +310,20 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	defer st.mu.Unlock()
+	if op == "activate" || op == "activation-status" || op == "abort-prepared" {
+		s.clientActivationHTTP(w, st, a, op)
+		return true
+	}
+	if st.activationPending() {
+		if op == "status" {
+			writeJSON(w, map[string]any{"idle": false, "closed": false, "activation_state": st.activation.state})
+		} else {
+			problem(w, 409, errors.New("application activation is pending"))
+		}
+		return true
+	}
 	switch op {
+
 	case "status":
 		writeJSON(w, map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false})
 	case "prepare-return":
@@ -260,6 +338,12 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 			response["sessionStorage"] = prepared.SessionStorage
 		}
 		writeJSON(w, response)
+	case "renew-return":
+		if err := st.renewReturn(a.Token); err != nil {
+			problem(w, 409, err)
+			return true
+		}
+		writeJSON(w, map[string]bool{"renewed": true})
 	case "cancel-return":
 		if st.returning != nil && st.returning.closing {
 			problem(w, 409, errors.New("browser return is already closing and cannot be cancelled"))
@@ -412,7 +496,8 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) 
 	if err != nil || nowURL != u || st.browser.PendingWrites() != 0 {
 		return nil, errors.New("page changed during transfer; retry")
 	}
-	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: time.Now().Add(20 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, transferVersion: version, SessionStorage: sessionState, SessionStorageTransferVersion: sessionVersion, sessionStorageJSON: sessionRaw, quiescence: lease}
+	preparedAt := time.Now()
+	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: preparedAt.Add(20 * time.Second), RenewUntil: preparedAt.Add(120 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, transferVersion: version, SessionStorage: sessionState, SessionStorageTransferVersion: sessionVersion, sessionStorageJSON: sessionRaw, quiescence: lease}
 	retained = true
 	return st.returning, nil
 }
@@ -506,9 +591,7 @@ func (s *stage) finishReturnClose(id string, st *session, p *returnState) error 
 	// retry could observe neither while the first commit is completing.
 	s.pruneReturnsLocked()
 	s.returns[id] = returnReceipt{token: p.Token, expires: time.Now().Add(time.Minute)}
-	if s.sessions[id] == st {
-		delete(s.sessions, id)
-	}
+	s.forgetSessionLocked(id, st)
 	return nil
 }
 

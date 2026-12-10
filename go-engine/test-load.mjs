@@ -15,6 +15,8 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createRequire} from 'node:module';
 import {createGateway} from '../pool/gateway.mjs';
+import {initializeOpenOperations} from '../pool/open-operations.mjs';
+import {activateHandoffFixture,createHandoffOperationId} from './handoff-fixture.mjs';
 import {urlForReport,reportJSON,requestFailure,failureForReport} from './load-report.mjs';
 const {WebSocket}=createRequire(new URL('../engine/package.json',import.meta.url))('ws');
 if(process.env.GO_LOAD_TEST!=='1'){console.log('SKIP set GO_LOAD_TEST=1');process.exit(0);}
@@ -65,7 +67,8 @@ try{
   const process=child(binary,['--listen','127.0.0.1:'+p.port,'--fixture',join(root,'engine/fixture.html'),'--next',join(root,'engine/next.html'),'--rrweb',join(root,'engine/node_modules/rrweb/dist/rrweb.umd.min.cjs'),'--canonical-assets',assets,'--public-web','--public-base','https://mcp.load.test','--resource-origin','https://assets.load.test','--client-token-file',engineKey,'--mcp-token-file',mcpKey],env,root);
   await until(async()=>{if(process.exitCode!==null)throw Error('worker exited');try{return(await fetch(url+'/healthz',{signal:AbortSignal.timeout(3000)})).ok}catch{return false}},'worker unavailable');workers.push({url,process});
  }
- gateway=createGateway({hosts:{mcp:'mcp.load.test',client:new URL(clientURL).host,mirror:new URL(mirrorURL).host,resource:'assets.load.test'},secret:poolSecret,mcpSecret,engineSecret,discover:async()=>[...workers.map(w=>({kind:'mcp',url:w.url})),{kind:'client',url:clientURL}]});
+ const openOperationsDir=join(directory,'gateway-open-operations');await initializeOpenOperations(openOperationsDir);
+ gateway=createGateway({hosts:{mcp:'mcp.load.test',client:new URL(clientURL).host,mirror:new URL(mirrorURL).host,resource:'assets.load.test'},secret:poolSecret,mcpSecret,engineSecret,openOperationsDir,discover:async()=>[...workers.map(w=>({kind:'mcp',url:w.url})),{kind:'client',url:clientURL}]});
  // Failed internal opens retain only a local operation label and HTTP status.
  // Their response bodies may echo target secrets in arbitrary representations.
  gateway.server.prependListener('request',(req,res)=>{
@@ -88,7 +91,16 @@ try{
  console.log('PASS100 local capabilities allocate0 server Chromium contexts');
  const latency=[];
  report.phase='handoff';
- await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const prepared=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storageVersion:2,storageScope:c.storageScope,origins:[],mode:'pixels'},c.instance);assert.equal(prepared.phase,'handoff-prepared');const opened=await json(clientURL+'/complete-handoff','Client '+token(c.local),{revision:prepared.handoffRevision,storageScope:prepared.storageScope},c.instance);assert.equal(opened.handoffStatus,'completed');latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
+ await parallel(clients.slice(0,serverCount),4,async c=>{
+  const start=performance.now(),sourceState={openOperationId:createHandoffOperationId(),sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[]},url:target,cookies:{},storageVersion:2,storageScope:c.storageScope,origins:[],mode:'pixels'};
+  // Load fixtures retire owned JSON references; actual UI acceptance is separate.
+  const source={value:sourceState};
+  const prepared=await json(clientURL+'/handoff','Client '+token(c.local),source.value,c.instance);assert.equal(prepared.phase,'handoff-prepared');
+  const opened=await activateHandoffFixture({prepared,operationId:sourceState.openOperationId,owner:c.instance,scope:c.storageScope,
+   post:async(path,body)=>({status:200,body:await json(clientURL+path,'Client '+token(c.local),body,c.instance)}),retireSource(){source.value=null;return source.value===null;}});
+  assert.equal(opened.handoffActivationState,'activated');latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;
+  if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()));
+ });
  report.phase='viewers';
  let frames=0;await parallel(clients.slice(0,serverCount),4,async c=>{c.session=await binaryFrame(c.viewer);frames++});
  const holdStart=Date.now(),samples=[];
@@ -147,5 +159,6 @@ finally{
  for(const p of children.reverse()){if(p.exitCode!==null||p.signalCode!==null)continue;const exited=once(p,'exit');p.kill('SIGTERM');await Promise.race([exited,delay(8000)]);if(p.exitCode===null&&p.signalCode===null){p.kill('SIGKILL');await exited}}
  for(const s of [gateway?.server,gateway?.control])if(s?.listening){s.closeAllConnections();await new Promise(r=>s.close(r))}
  for(const s of reservations)if(s.listening)await new Promise(r=>s.close(r));
+ await gateway?.openOperations?.close();
  if(directory)await rm(directory,{recursive:true,force:true});
 }

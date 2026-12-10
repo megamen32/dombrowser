@@ -29,11 +29,11 @@ function failNavigation(tab,message){
  if(!tab?.navigationTicket)return;
  tab.navigationError=true;navigation?.finish(tab.navigationTicket,message,true);
 }
-let storageBridge,storageScope,cookieState,canonicalTabStorage,sessionStorageTransferVersion=0;
+let storageBridge,storageScope,cookieState,canonicalTabStorage,sessionStorageTransferVersion=0,deferredActivationVersion=0,forwardRecoveryKey='';
 const validScope=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const retirementPrefix='dombrowser:retired-storage:v2:';
 const retiringCurrent=new Set();
-const pendingRetirementMemory=new Set(),confirmedRetirementMemory=new Set();
+const pendingRetirementMemory=new Set(),confirmedRetirementMemory=new Set(),restoreWork=new WeakMap();
 let controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false,instance=crypto.randomUUID(),nextTab=0;
 const tabs=[];
 const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':message;error.textContent=failed?message:'';foot.hidden=hide&&!failed;document.body.dataset.phase=phase};
@@ -185,7 +185,7 @@ const decode=s=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s),c=>c
 const headers={'Content-Type':'application/json','Authorization':'Client '+token,'X-Client-Instance':instance};
 async function api(path,data={},signal){
  const r=await fetch(path,{method:'POST',headers,body:JSON.stringify(data),signal,cache:'no-store'});
- if(!r.ok){if(r.status===401)try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
+ if(!r.ok){if(r.status===401&&!readForwardRecord())try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
  return r;
 }
 const transport={ready:true,async init(){},
@@ -235,10 +235,73 @@ async function releaseLocalScope(){
  // A positive Go ownership response is required before retiring this copy.
  await confirmRetirements(true);
 }
+function rememberForward(data,stage){
+ if(deferredActivationVersion!==1)return;
+ if(!forwardRecoveryKey)throw Error('Не удалось подготовить восстановление переключения');
+ const previous=readForwardRecord(),operationId=data?.openOperationId||previous?.operationId;
+ const digest=data?.openPayloadDigest||previous?.digest||'',expires=data?.openExpiresAt||previous?.expires;
+ const url=data?.url||previous?.url;
+ if(!validOpenOperationId(operationId)||typeof url!=='string'||data?.handoffRevision&&data.handoffRevision!==operationId||
+   data?.handoffOwner&&data.handoffOwner!==instance||data?.storageScope&&data.storageScope!==storageScope||
+   previous&&(previous.operationId!==operationId||previous.owner!==instance||previous.scope!==storageScope||
+    previous.digest&&digest!==previous.digest||previous.expires&&expires!==previous.expires)||
+   stage!=='source'&&(!/^[a-f0-9]{64}$/.test(digest)||!Number.isSafeInteger(expires)))throw Error('Подтверждение подготовки не соответствует исходной сессии');
+ const record={version:2,operationId,owner:instance,scope:storageScope,revision:operationId,url,digest,...(expires?{expires}:{}),stage};
+ const raw=JSON.stringify(record);
+ sessionStorage.setItem(forwardRecoveryKey,raw);
+ if(sessionStorage.getItem(forwardRecoveryKey)!==raw)throw Error('Не удалось сохранить подтверждение переключения');
+}
+function validOpenOperationId(value){
+ // Legacy UUIDs remain recoverable on a direct Go backend; new pool operations
+ // carry their creation time so an expired bounded journal cannot place them again.
+ return typeof value==='string'&&/^(?:op-[1-9][0-9]{12}-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+}
+function readForwardRecord(){
+ try{
+  const record=JSON.parse(sessionStorage.getItem(forwardRecoveryKey)||'null');
+  if(record?.version!==2||!validScope(record.owner)||!validScope(record.scope)||!validOpenOperationId(record.operationId)||record.revision!==record.operationId||
+    typeof record.url!=='string'||!/^https?:\/\//.test(record.url)||!['source','retiring','retired'].includes(record.stage)||
+    typeof record.digest!=='string'||record.digest&&!/^[a-f0-9]{64}$/.test(record.digest)||
+    record.expires!==undefined&&!Number.isSafeInteger(record.expires))return null;
+  if(record.stage!=='source'&&(!record.digest||!record.expires))return null;
+  return record;
+ }catch{return null}
+}
+function clearForward(){try{sessionStorage.removeItem(forwardRecoveryKey)}catch{}}
+function matchesForwardRecord(data,record){
+ return data?.deferredActivationVersion===1&&data.openOperationId===record.operationId&&data.handoffOwner===record.owner&&
+  data.storageScope===record.scope&&data.handoffRevision===record.revision&&(!record.digest||data.openPayloadDigest===record.digest)&&
+  (!record.expires||data.openExpiresAt===record.expires);
+}
+async function recoverForward(record=readForwardRecord()){
+ if(!record||record.owner!==instance)throw Error('Нет точного подтверждения сохранённой подготовки');
+ const data=await (await api('/recover-handoff',{openOperationId:record.operationId,revision:record.revision,storageScope:record.scope,
+  url:record.url,stage:record.stage,...(record.digest?{openPayloadDigest:record.digest}:{}),...(record.expires?{openExpiresAt:record.expires}:{})})).json();
+ if(!matchesForwardRecord(data,record))throw Error('Сохранённая подготовка не соответствует подтверждению сервера');
+ return data;
+}
+async function activateRetiredForward(data){
+ const record=readForwardRecord();
+ if(!record||record.stage!=='retired'||record.owner!==instance||record.scope!==storageScope||!matchesForwardRecord(data,record)||data.phase!=='transferred'||data.handoffStatus!=='completed')throw Error('Нет точного подтверждения завершения исходной страницы');
+ setPhase('activating','Запускаю подготовленную серверную сессию…');
+ const until=Date.now()+55000;
+ for(;;){
+  try{
+   const active=await (await api('/activate-handoff',{revision:record.revision,storageScope,sourceRetired:true})).json();
+   if(!matchesForwardRecord(active,record)||active.phase!=='transferred'||active.handoffStatus!=='completed'||active.handoffActivationState!=='activated'||!active.viewer_url)throw Object.assign(Error('Запуск серверной сессии ещё не подтверждён'),{code:'handoff_activation_pending'});
+   return active;
+  }catch(error){
+   if(error.status===401&&Date.now()<until){await recoverForward(record);continue;}
+   if(Date.now()>=until||error.status&&error.status<500&&!['handoff_busy','handoff_activation_pending'].includes(error.code))throw error;
+   await new Promise(resolve=>setTimeout(resolve,750));
+  }
+ }
+}
 async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
- let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false;
+ let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false,sourceRetired=false;
+ const operationId=deferredActivationVersion===1?`op-${Date.now()}-${crypto.randomUUID()}`:'';
  const activityKey=Symbol('storage activity');
  const sourceTabs=tabs.slice(),sourceActive=active;
  const changed=()=>Object.assign(Error('Данные сайта изменились во время передачи. Исходная страница сохранена.'),{code:'source_changed'});
@@ -262,18 +325,23 @@ async function transfer(mode){
    :'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.';
  };
  const receipt=data=>data&&data.handoffOwner===instance&&data.storageScope===storageScope&&typeof data.handoffRevision==='string'&&
-  (!prepared||data.handoffRevision===prepared.handoffRevision);
+  (!prepared||data.handoffRevision===prepared.handoffRevision)&&(deferredActivationVersion!==1||data.openOperationId===operationId&&data.handoffRevision===operationId);
  async function finish(data){
   if(data.phase!=='transferred'||data.handoffStatus!=='completed'||!receipt(data)||!data.viewer_url)throw Error('Сервер не подтвердил точную передачу');
+  if(deferredActivationVersion===1&&(data.deferredActivationVersion!==1||data.handoffActivationState!=='prepared'))throw Error('Подготовленная серверная сессия не изолирована');
   if(!mayFinish||currentURL().href!==sourceState.url)throw changed();
+  rememberForward(data,'retiring');
   storageBridge.assertTransferableNow(storageScope,controller.frames);
   assertStamp(sealedStamp);
-  // No await is allowed between the final check and discarding the source
-  // realms. Pending native writes and independent executors were refused.
-  for(const tab of sourceTabs)tab.element.remove();
-  // Cleanup is best effort only after ownership; it must not prevent activation.
+  // No await is allowed between the final check and source realm removal.
+  // The native destination is still an inert, verified about:blank target.
+  for(const tab of sourceTabs){tab.element.remove();sourceRetired=true;}
+  if(sourceTabs.some(tab=>tab.element.isConnected))throw Error('Исходная страница ещё не завершена');
+  rememberForward(data,'retired');
+  const activated=deferredActivationVersion===1?await activateRetiredForward(data):data;
+  // Persistent Local backup survives every uncertain activation outcome.
   try{await releaseLocalScope()}catch{}
-  location.replace(data.viewer_url);
+  clearForward();location.replace(activated.viewer_url);
  }
  async function capture(){
   const before=stamp();
@@ -304,26 +372,46 @@ async function transfer(mode){
   if(request.status<200||request.status>=300)throw Object.assign(Error(value?.error||'HTTP '+request.status),{status:request.status,code:value?.code});
   return value;
  }
+ const unchanged=current=>sameActivity(current[activityKey],sourceState[activityKey])&&current.url===sourceState.url&&
+  canonicalJSON(storageSnapshot(current))===canonicalJSON(storageSnapshot(sourceState))&&
+  canonicalJSON(cookieSnapshot(current.cookies))===canonicalJSON(cookieSnapshot(sourceState.cookies));
+ async function sealAndFinish(current){
+  if(!unchanged(current))throw changed();
+  storageBridge.assertTransferableNow(storageScope,controller.frames);
+  sealedStamp=current[activityKey];assertStamp(sealedStamp);mayFinish=true;
+  let completed;
+  try{completed=sealedAPI('/complete-handoff',{revision:prepared.handoffRevision,storageScope})}
+  catch(error){
+   // Resolve a lost final ACK without executing another source task first.
+   try{
+    const known=sealedAPI('/hello');
+    if(known.phase!=='transferred'||known.handoffStatus!=='completed'||!receipt(known))throw error;
+    completed=known;
+   }catch{mayFinish=false;throw error;}
+  }
+  await finish(completed);return true;
+ }
  async function reconcile(){
   const until=Date.now()+55000;
   for(;;){
    try{
-    const data=await (await api('/hello')).json();
-    if(data.phase==='transferred'&&data.handoffStatus==='completed'&&receipt(data)){
-     // After yielding we cannot prove arbitrary DOM remained unchanged even
-     // when the persistent-storage epoch did not move. Preserve this source.
-     throw changed();
-    }
-    if(data.phase==='handoff-prepared'&&receipt(data)){
+    const data=deferredActivationVersion===1?await recoverForward():await (await api('/hello')).json();
+    if(['handoff-prepared','transferred'].includes(data.phase)&&receipt(data)){
      prepared=data;
+     if(deferredActivationVersion===1&&data.deferredActivationVersion===1&&data.handoffActivationState==='prepared'&&!data.handoffRecoveryOnly&&['prepared','completed'].includes(data.handoffStatus)){
+      // Re-capture after yielding, then repeat the same-task final seal.
+      // Drift cancels only a native-proven copy which never ran the app.
+      let current;try{current=await capture()}catch{}
+      if(current&&unchanged(current))return await sealAndFinish(current);
+     }else if(data.phase==='transferred')throw changed();
      const cancelled=await (await api('/abort-handoff',{revision:data.handoffRevision,storageScope})).json();
      if(cancelled.phase==='client'&&cancelled.handoffStatus==='aborted'&&receipt(cancelled))return false;
      throw Error('Отмена передачи ещё не подтверждена');
     }
-    if(data.phase==='client')return false;
+    if(data.phase==='client'&&data.storageScope===storageScope&&(deferredActivationVersion!==1||data.handoffStatus==='aborted'&&receipt(data)))return false;
     throw Error('Владелец сессии ещё не определён');
    }catch(e){
-    if(Date.now()>=until||['client_owner','handoff_revision','handoff_scope','source_changed'].includes(e.code))throw e;
+    if(sourceRetired||Date.now()>=until||['client_owner','handoff_revision','handoff_scope','source_changed','open_operation_conflict'].includes(e.code))throw e;
     await new Promise(resolve=>setTimeout(resolve,750));
    }
   }
@@ -339,37 +427,31 @@ async function transfer(mode){
   setPhase('transferring','Сохраняю данные сайта…');
   sourceState=await capture();
   const environment={userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
-  const state={...sourceState,mode,environment,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
+  const state={...sourceState,...(operationId?{openOperationId:operationId}:{}),mode,environment,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
   state.storage=(state.origins.find(o=>o.origin===new URL(state.url).origin&&!o.partition)?.localStorage||[]).map(({name,value})=>[name,value]);
+  rememberForward({openOperationId:operationId,handoffRevision:operationId,url:state.url},'source');
   sent=true;
   const data=await (await api('/handoff',state)).json();
   if(data.phase!=='handoff-prepared'||data.handoffStatus!=='prepared'||!receipt(data))throw Error('Сервер не подтвердил подготовку данных');
-  prepared=data;
+  prepared=data;rememberForward(data,'source');
   const current=await capture();
-  if(!sameActivity(current[activityKey],sourceState[activityKey])||current.url!==sourceState.url||
-    canonicalJSON(storageSnapshot(current))!==canonicalJSON(storageSnapshot(sourceState))||
-    canonicalJSON(cookieSnapshot(current.cookies))!==canonicalJSON(cookieSnapshot(sourceState.cookies)))throw changed();
-  storageBridge.assertTransferableNow(storageScope,controller.frames);
-  sealedStamp=current[activityKey];assertStamp(sealedStamp);mayFinish=true;
-  let completed;
-  try{completed=sealedAPI('/complete-handoff',{revision:prepared.handoffRevision,storageScope})}
-  catch(error){
-   // A successful but lost ACK can still be resolved without running another
-   // source task. If both reads fail, asynchronous recovery keeps the source.
-   try{
-    const known=sealedAPI('/hello');
-    if(known.phase!=='transferred'||known.handoffStatus!=='completed'||!receipt(known))throw error;
-    completed=known;
-   }catch{mayFinish=false;throw error;}
-  }
-  await finish(completed);
+  await sealAndFinish(current);
  }catch(e){
   mayFinish=false;
   if(sent){
-   try{await reconcile();}
-   catch{resume('Не удалось подтвердить переключение. Исходная страница и её данные сохранены.');return;}
+   try{
+    if(sourceRetired||e.code==='open_operation_conflict')throw e;
+    if(await reconcile())return;
+   }catch{
+    root.inert=true;root.style.pointerEvents='none';
+    setPhase('handoff-pending','Переключение не подтверждено');
+    say(sourceRetired
+     ?'Подготовленная серверная сессия сохранена. Подтверждение запуска пока недоступно; резервные данные остаются в браузере.'
+     :'Не удалось подтвердить переключение. Исходная страница сохранена; доступ к ней пока приостановлен.',true);
+    return;
+   }
   }
-  resume(unsupportedMessage(e));
+  clearForward();resume(unsupportedMessage(e));
  }
 }
 localButton.onclick=()=>{};
@@ -537,7 +619,7 @@ async function retirementBurst(only){
  }
  await pass();
 }
-async function confirmRetirements(includeCurrent=false){
+async function confirmRetirements(includeCurrent=false,deferCleanup=false){
  let key,saved={attempts:0,started:Date.now(),scopes:[]};
  try{key=await recoveryKey();saved=recoveryRecord(key)}catch{}
  const scopes=new Set([...saved.scopes,...pendingRetirementMemory]);
@@ -551,7 +633,9 @@ async function confirmRetirements(includeCurrent=false){
  // redirect; keep the ledger first and attempt each independent cleanup.
  try{if(key){if(saved.scopes.length)sessionStorage.setItem(key,JSON.stringify(saved));else sessionStorage.removeItem(key)}}catch{}
  for(const scope of scopes)try{localStorage.setItem(retirementPrefix+scope,'1')}catch{}
- await retirementBurst().catch(()=>{});
+ // An abandoned restore may still have native writes in flight. Preserve
+ // the confirmed cleanup flags until a later document can delete that scope.
+ if(!deferCleanup)await retirementBurst().catch(()=>{});
 }
 async function retireProvenRestore(data,error){
  if(data.phase!=='returning'||!['client_owner','return_scope'].includes(error.code)||error.retiredStorageScope!==data.storageScope)return;
@@ -564,34 +648,89 @@ async function retireProvenRestore(data,error){
  await retirementBurst([data.storageScope]).catch(()=>{});
 }
 async function abandonRestore(data){
+ const work=restoreWork.get(data);
+ await work?.lease?.stop(false);
  let cancelled;
  try{cancelled=await (await api('/cancel-return',{revision:data.returnRevision,storageScope:data.storageScope})).json()}
  catch(error){await retireProvenRestore(data,error);throw error}
  if(!cancelled.viewer_url)throw Error('Не удалось восстановить исходную серверную сессию');
- await confirmRetirements(true);
- location.replace(cancelled.viewer_url);return false;
+ await confirmRetirements(true,work?.pending===true);
+ restoreWork.delete(data);location.replace(cancelled.viewer_url);return false;
 }
-async function restoreClientState(data){
+function returnLease(data){
+ const until=Date.now()+120000;
+ let stopped=false,timer,budgetTimer,inFlight=Promise.resolve(),renewController,failure,rejectFailure;
+ const failed=new Promise((_,reject)=>rejectFailure=reject);
+ failed.catch(()=>{});
+ const timeoutError=()=>Error('Время восстановления истекло; подтверждение переключения не получено');
+ const fail=error=>{
+  if(failure)return;
+  failure=error;clearTimeout(timer);renewController?.abort();rejectFailure(error);
+ };
+ const check=()=>{
+  if(!failure&&Date.now()>=until)fail(timeoutError());
+  if(failure)throw failure;
+ };
+ function renew(){
+  check();
+  renewController=new AbortController();
+  const controller=renewController,deadline=setTimeout(()=>controller.abort(),5000);
+  inFlight=(async()=>{
+   try{
+    const result=await (await api('/renew-return',{revision:data.returnRevision,storageScope:data.storageScope},controller.signal)).json();
+    if(result.renewed!==true||result.revision!==data.returnRevision||result.storageScope!==data.storageScope)throw Error('Продление исходной сессии не подтверждено');
+    check();
+   }finally{clearTimeout(deadline);if(renewController===controller)renewController=null;}
+  })();
+  inFlight.catch(fail);return inFlight;
+ }
+ function schedule(){
+  if(stopped||failure)return;
+  timer=setTimeout(()=>{if(stopped)return;try{void renew().then(schedule,()=>{});}catch(error){fail(error);}},5000);
+ }
+ return {
+  async start(){
+   budgetTimer=setTimeout(()=>fail(timeoutError()),Math.max(0,until-Date.now()));
+   await renew();schedule();
+  },
+  check,
+  wait:promise=>Promise.race([promise,failed]),
+  async stop(requireValid=true){
+   stopped=true;clearTimeout(timer);clearTimeout(budgetTimer);
+   await inFlight.catch(fail);
+   if(requireValid)check();
+  }
+ };
+}
+async function restoreClientState(data,lease){
  setPhase('restoring','Восстанавливаю данные сайта…');
- try{
+ const work={lease,pending:true};restoreWork.set(data,work);
+ const restoring=(async()=>{
+  lease?.check();
   // Legacy native returns have already refused nonempty tab state. Their
   // explicit empty destination can use the current bridge without changing
   // the old consumer's safety contract.
   const legacyEmpty=sessionStorageTransferVersion===1&&!Object.hasOwn(data.bootstrap,'sessionStorageTransferVersion')&&!Object.hasOwn(data.bootstrap,'sessionStorage')
    ?{sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[]}}:{};
   const expected=storageSnapshot({...data.bootstrap,...legacyEmpty});
-  await storageBridge.restore(storageScope,expected);
+  await storageBridge.restore(storageScope,expected);lease?.check();
   controller.cookieJar.clear();controller.cookieJar.load(JSON.stringify(data.bootstrap.cookies));
-  await controller.persistCookies();
-  const actual=storageSnapshot(await storageBridge.collect(storageScope));
+  await controller.persistCookies();lease?.check();
+  const actual=storageSnapshot(await storageBridge.collect(storageScope));lease?.check();
   if(canonicalJSON(actual)!==canonicalJSON(expected))throw Error('Browser storage readback did not match the prepared state');
   const committed=JSON.parse(await globalThis.DOMBrowserCookieBridge.readPersistedCookies(storageScope));
   if(canonicalJSON(cookieSnapshot(committed))!==canonicalJSON(cookieSnapshot(data.bootstrap.cookies)))throw Error('Cookie readback did not match the prepared state');
+  lease?.check();
+ })();
+ restoring.then(()=>{work.pending=false;},()=>{work.pending=false;});
+ try{
+  await (lease?lease.wait(restoring):restoring);
+  await lease?.stop();
  }catch(error){
   if(data.phase==='returning')return abandonRestore(data);
   throw error;
  }
- if(data.phase!=='returning')return true;
+ if(data.phase!=='returning'){restoreWork.delete(data);return true;}
  setPhase('restoring','Завершаю переключение…');
  const started=Date.now();
  for(;;){
@@ -615,39 +754,82 @@ async function restoreClientState(data){
    throw error;
   }
   if(done.phase!=='client'||done.storageScope!==storageScope)throw Error('Invalid browser ownership acknowledgement');
-  await confirmRetirements();return true;
+  restoreWork.delete(data);await confirmRetirements();return true;
  }
 }
 async function start(){
  if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
- await retainRuntimeLock('capability',await capabilityHash());
- const data=await (await api('/hello')).json();
- if(data.viewer_url){location.replace(data.viewer_url);return}
+ const capability=await capabilityHash();
+ await retainRuntimeLock('capability',capability);
+ forwardRecoveryKey='dombrowser:forward-handoff:'+capability;
+ const recovery=readForwardRecord();
+ // A reload may recover only the exact owner recorded by this capability.
+ // The native Web Lock proves its old document no longer owns the runtime.
+ if(recovery){instance=recovery.owner;headers['X-Client-Instance']=instance;}
+  let lockedStorageScope;
+  if(recovery){
+   storageScope=recovery.scope;deferredActivationVersion=1;
+   await retainRuntimeLock('storage',storageScope);lockedStorageScope=storageScope;
+  }
+  let data=recovery?await recoverForward(recovery):await (await api('/hello')).json();
+  if(recovery){
+   if(data.phase==='client'&&data.handoffStatus==='aborted'&&matchesForwardRecord(data,recovery)&&recovery.stage!=='retired'){
+    clearForward();data=await (await api('/hello')).json();
+   }else{
+    if(!matchesForwardRecord(data,recovery)||!['handoff-prepared','transferred'].includes(data.phase))throw Error('Не удалось подтвердить сохранённое переключение');
+    if(recovery.stage==='retired'){
+     const activated=await activateRetiredForward(data);
+     await confirmRetirements(true);clearForward();location.replace(activated.viewer_url);return;
+    }
+    if(!['opening','prepared','unverified'].includes(data.handoffActivationState))throw Error('Запуск серверной сессии ещё не подтверждён; сохранённые данные остаются на месте');
+    const cancelled=await (await api('/abort-handoff',{revision:data.handoffRevision,storageScope})).json();
+    if(cancelled.phase!=='client'||cancelled.handoffStatus!=='aborted'||!matchesForwardRecord(cancelled,recovery))throw Error('Отмена подготовленной копии ещё не подтверждена');
+    clearForward();data=await (await api('/hello')).json();
+   }
+  }
+ if(data.viewer_url){
+  if(data.deferredActivationVersion===1&&data.handoffActivationState!=='activated')throw Error('Нет точного подтверждения завершения исходной страницы');
+  location.replace(data.viewer_url);return;
+ }
  if(data.storageTransferVersion!==2)throw Error('Требуется актуальная версия передачи данных');
  if(data.sessionStorageTransferVersion!==undefined&&data.sessionStorageTransferVersion!==1)throw Error('Неподдерживаемая версия передачи данных вкладки');
  sessionStorageTransferVersion=data.sessionStorageTransferVersion||0;
+ if(data.deferredActivationVersion!==undefined&&data.deferredActivationVersion!==1)throw Error('Неподдерживаемая версия запуска серверной сессии');
+ deferredActivationVersion=data.deferredActivationVersion||0;
  const {url,handoff:available,bootstrap,recent,chrome}=data;
  if(!['client','returning'].includes(data.phase)||(data.phase==='returning'&&(!bootstrap||typeof data.returnRevision!=='string')))throw Error('Некорректное состояние передачи браузера');
  canHandoff=available===true;home=url;startPage?.merge(recent);globalThis.DOMBrowserChrome?.restorePreferences(chrome);
  storageScope=data.storageScope;
  if(!validScope(storageScope))throw Error('Некорректная область хранения браузера');
- await retainRuntimeLock('storage',storageScope);
+ if(lockedStorageScope!==storageScope)await retainRuntimeLock('storage',storageScope);
  const retired=data.retiredStorageScopes??[];
  if(!Array.isArray(retired)||retired.length>64)throw Error('Invalid retired storage scopes');
- await rememberRetirements(retired,data.phase==='client');
- if(data.phase==='returning')await rememberRetirements([storageScope]);
+ try{
+  await rememberRetirements(retired,data.phase==='client');
+  if(data.phase==='returning')await rememberRetirements([storageScope]);
+ }catch(error){
+  // The destination has not started a website or restored data yet. Release
+  // only this exact prepared Go lease, and redirect only after confirmation.
+  if(data.phase==='returning')return abandonRestore(data);
+  throw error;
+ }
+ const lease=data.phase==='returning'?returnLease(data):null;
+ let restorationStarted=false;
+ const ready=promise=>lease?lease.wait(promise):promise;
+ try{
+  if(lease){restoreWork.set(data,{lease,pending:false});await lease.start();}
  for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  if(typeof data.clientAssetVersion!=='string'||!/^[a-f0-9]{64}$/.test(data.clientAssetVersion))throw Error('Некорректная версия браузера');
  const workerURL=new URL('/sw.js?v='+data.clientAssetVersion,location.href).href;
- await navigator.serviceWorker.register(workerURL,{scope:'/',updateViaCache:'none'});
- await navigator.serviceWorker.ready;
- if(navigator.serviceWorker.controller?.scriptURL!==workerURL)await new Promise((resolve,reject)=>{
+ await ready(navigator.serviceWorker.register(workerURL,{scope:'/',updateViaCache:'none'}));
+ await ready(navigator.serviceWorker.ready);
+ if(navigator.serviceWorker.controller?.scriptURL!==workerURL)await ready(new Promise((resolve,reject)=>{
   const finish=()=>{if(navigator.serviceWorker.controller?.scriptURL===workerURL){clearTimeout(timer);navigator.serviceWorker.removeEventListener('controllerchange',finish);resolve();}};
   const timer=setTimeout(()=>{navigator.serviceWorker.removeEventListener('controllerchange',finish);reject(Error('Service Worker не обновился'));},20000);
   navigator.serviceWorker.addEventListener('controllerchange',finish);finish();
- });
- const [codec,{createStorageBridge},{cookiesToStorageState}]=await Promise.all([import('/storage-transfer.js'),import('/storage-bridge.js'),import('/cookie-bridge.mjs')]);
+ }));
+ const [codec,{createStorageBridge},{cookiesToStorageState}]=await ready(Promise.all([import('/storage-transfer.js'),import('/storage-bridge.js'),import('/cookie-bridge.mjs')]));
  storageBridge=createStorageBridge(codec);cookieState=cookiesToStorageState;canonicalTabStorage=codec.canonicalSessionStorageTransfer;
  globalThis.DOMBrowserCookieBridge.configure({scope:storageScope});
  controller=new $scramjetController.Controller({serviceworker:navigator.serviceWorker.controller,transport});
@@ -661,12 +843,17 @@ async function start(){
   controller.serviceWorkerController=event.source;
   controller.setupMessagePort();
  });
- await controller.wait();storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
- if(bootstrap&&!(await restoreClientState(data)))return;
+ await ready(controller.wait());storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
+ if(bootstrap){restorationStarted=true;if(!(await restoreClientState(data,lease)))return;}
  if(data.phase==='client')await confirmRetirements();
  setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);
  const initialURL=!suppliedToken&&!bootstrap&&rememberedURL?rememberedURL:url;
  newTab(initialURL||'');if(!initialURL)startPage?.show();installWebMCP();
+ }catch(error){
+  await lease?.stop(false);
+  if(data.phase==='returning'&&!restorationStarted)return abandonRestore(data);
+  throw error;
+ }finally{await lease?.stop(false);}
 }
 setPhase('starting','Подключение…');startPage?.show('Подключение…');
 start().catch(e=>{setPhase('failed',e.message);say(e.message,true);startPage?.configure(null,false);startPage?.show('Сессия недоступна. Открой новую ссылку запуска.');});

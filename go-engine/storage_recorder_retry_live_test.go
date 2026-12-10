@@ -26,6 +26,7 @@ type recorderResumeAckTransport struct {
 	sid         target.SessionID
 	injected    bool
 	nativeState recorderControlState
+	objectID    string // optional exact retained controller selected by a test
 }
 
 func (w *recorderResumeAckTransport) SetDebugf(logf func(string, ...any)) {
@@ -37,11 +38,12 @@ func (w *recorderResumeAckTransport) Write(ctx context.Context, m *cdproto.Messa
 	w.mu.Lock()
 	if w.armed && m.Method == "Runtime.callFunctionOn" {
 		var params struct {
+			ObjectID  string `json:"objectId"`
 			Arguments []struct {
 				Value string `json:"value"`
 			} `json:"arguments"`
 		}
-		if json.Unmarshal(m.Params, &params) == nil && len(params.Arguments) == 1 && params.Arguments[0].Value == "resume" {
+		if json.Unmarshal(m.Params, &params) == nil && len(params.Arguments) == 1 && params.Arguments[0].Value == "resume" && (w.objectID == "" || w.objectID == params.ObjectID) {
 			w.armed = false
 			w.pending = true
 			w.id = m.ID
@@ -65,7 +67,7 @@ func (w *recorderResumeAckTransport) Read(ctx context.Context, m *cdproto.Messag
 					Value recorderControlState `json:"value"`
 				} `json:"result"`
 			}
-			if json.Unmarshal(m.Result, &response) == nil && response.Result.Value.SameDocument && response.Result.Value.Running && !response.Result.Value.Paused {
+			if json.Unmarshal(m.Result, &response) == nil && response.Result.Value.SameDocument && !response.Result.Value.Paused && (!response.Result.Value.Owned || response.Result.Value.Running || response.Result.Value.Ready == "loading") {
 				w.nativeState = response.Result.Value
 				w.injected = true
 				m.Result = nil

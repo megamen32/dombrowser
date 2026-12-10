@@ -24,6 +24,8 @@ type quiescentRecorder struct {
 	document frameDocument
 	objectID string
 	resumed  bool // confirmed under Session.mu; native groups may already be released
+	observer *lifecycleObserver
+	lifetime *lifecycleContext
 }
 type recorderControlState struct {
 	Version      int    `json:"version"`
@@ -123,10 +125,27 @@ func (t *Tab) documentRecorderControl(ctx context.Context, d frameDocument, grou
 	if source == "" {
 		return nil, errors.New("recorder controller is not engine-owned; current session is preserved")
 	}
-	if !current() {
+	observer.mu.Lock()
+	lifetime := observer.contexts[int64(d.execution)]
+	if lifetime == nil || lifetime.unique != d.unique || lifetime.retired {
+		lifetime = nil
+	}
+	observer.mu.Unlock()
+	if lifetime == nil || !current() {
 		return nil, errors.New("recorder document changed during authentication; current session is preserved")
 	}
-	return &quiescentRecorder{tab: t, document: d, objectID: control.ObjectID}, nil
+	return &quiescentRecorder{tab: t, document: d, objectID: control.ObjectID, observer: observer, lifetime: lifetime}, nil
+}
+
+// Registry replacement alone is not native retirement. Retained handles keep
+// the exact authenticated context lifetime even after it leaves the observer.
+func (r *quiescentRecorder) nativeContextRetired() bool {
+	if r.observer == nil || r.lifetime == nil {
+		return false
+	}
+	r.observer.mu.Lock()
+	defer r.observer.mu.Unlock()
+	return r.lifetime.retired
 }
 
 func (r *quiescentRecorder) call(ctx context.Context, action string) error {
@@ -136,7 +155,10 @@ func (r *quiescentRecorder) call(ctx context.Context, action string) error {
 		}
 		return r.tab.frameCurrent(r.document)
 	}
-	if !current() {
+	// Rollback owns this exact authenticated function handle. A mirror token
+	// or frame registry change cannot justify abandoning a live paused
+	// recorder; the captured controller checks its actual native Document.
+	if action != "resume" && !current() {
 		return errors.New("owned recorder document changed; current session is preserved")
 	}
 	var result struct {
@@ -151,8 +173,16 @@ func (r *quiescentRecorder) call(ctx context.Context, action string) error {
 		return err
 	}
 	var state recorderControlState
-	if result.Result == nil || len(result.ExceptionDetails) > 0 || json.Unmarshal(result.Result.Value, &state) != nil || state.Version != 1 || !state.SameDocument || state.Busy || state.Failed {
+	if result.Result == nil || len(result.ExceptionDetails) > 0 || json.Unmarshal(result.Result.Value, &state) != nil || state.Version != 1 || state.Busy || state.Failed {
 		return errors.New("owned recorder control did not complete; current session is preserved")
+	}
+	if !state.SameDocument {
+		if action == "resume" {
+			// The authenticated native handle has proved its captured Document
+			// was replaced, without acting on the replacement document.
+			return nil
+		}
+		return errors.New("owned recorder document changed; current session is preserved")
 	}
 	if action == "pause" && (!state.Paused || state.Running) {
 		return errors.New("owned recorder pause was not confirmed; current session is preserved")
@@ -160,7 +190,7 @@ func (r *quiescentRecorder) call(ctx context.Context, action string) error {
 	if (action == "resume" || action == "rebind") && (state.Paused || (state.Owned && state.Ready != "loading" && !state.Running)) {
 		return errors.New("owned recorder restart was not confirmed; current session is preserved")
 	}
-	if !current() {
+	if action != "resume" && !current() {
 		return errors.New("owned recorder document changed during control; current session is preserved")
 	}
 	return nil
@@ -200,14 +230,22 @@ func (q *StorageQuiescence) pauseRecordersLocked() error {
 func (q *StorageQuiescence) resumeRecordersLocked(tab *Tab) error {
 	var result error
 	for _, control := range q.recorders {
-		if control.resumed || control.tab != tab || control.document.target.ctx.Err() != nil {
+		if control.resumed || control.tab != tab {
+			continue
+		}
+		if control.nativeContextRetired() {
+			control.resumed = true
+			continue
+		}
+		if control.document.target.ctx.Err() != nil {
 			continue
 		}
 		ctx, stop := context.WithTimeout(control.document.target.ctx, timeout)
 		err := control.call(ctx, "resume")
 		stop()
-		if err == nil {
+		if err == nil || control.nativeContextRetired() {
 			control.resumed = true
+			err = nil
 		}
 		result = errors.Join(result, err)
 	}

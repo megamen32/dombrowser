@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/chromedp/cdproto"
@@ -29,6 +30,18 @@ const lifecyclePrelude = `
  const docGetter=descriptor(win,'document')?.get;
  const viewGetter=descriptor(Document.prototype,'defaultView')?.get;
  const records=[];let uncertain=false;
+ const editedDocuments=new WeakSet, weakAdd=WeakSet.prototype.add, weakHas=WeakSet.prototype.has;
+ const eventTargetGetter=descriptor(Event.prototype,'target')?.get;
+ const ownerDocumentGetter=descriptor(Node.prototype,'ownerDocument')?.get;
+ let formUncertain=false;
+ function __dombrowserMarkFormEdit(event){
+  try{
+   const target=apply(eventTargetGetter,event,[]);
+   const owner=target===win?apply(docGetter,win,[]):(apply(ownerDocumentGetter,target,[])||target);
+   apply(weakAdd,editedDocuments,[owner]);
+  }catch{formUncertain=true}
+ }
+ for(const type of ['beforeinput','input','change'])apply(add,win,[type,__dombrowserMarkFormEdit,true]);
  const inspected=target=>{
   if(target===win||target===document)return true;
   try{if(docGetter){apply(docGetter,target,[]);return true}}catch{}
@@ -58,7 +71,7 @@ const lifecyclePrelude = `
  define(proto,'addEventListener',{...addDescriptor,value:addEventListener});
  define(proto,'removeEventListener',{...removeDescriptor,value:removeEventListener});
  function inspectLifecycle(){
-  return {intact:descriptor(proto,'addEventListener')?.value===addEventListener&&descriptor(proto,'removeEventListener')?.value===removeEventListener,opaque:records.length,uncertain};
+  return {intact:descriptor(proto,'addEventListener')?.value===addEventListener&&descriptor(proto,'removeEventListener')?.value===removeEventListener&&typeof __dombrowserMarkFormEdit==='function'&&!!docGetter&&!!eventTargetGetter&&!!ownerDocumentGetter,opaque:records.length,uncertain,editedFormState:formUncertain||!docGetter||apply(weakHas,editedDocuments,[apply(docGetter,win,[])])};
  }
  define(win,key,{value:inspectLifecycle,writable:false,configurable:false,enumerable:false});
 })();`
@@ -71,6 +84,7 @@ type lifecycleContext struct {
 	unique       string
 	firstAllowed bool
 	firstSeen    bool
+	retired      bool // exact native context lifetime; retained rollback handles observe this
 }
 type lifecycleParsed struct {
 	context int64
@@ -242,6 +256,20 @@ func (t *Tab) adoptLifecycleProvenance(bootstrap *popupBootstrap) {
 }
 func (w *bootstrapTransport) observeLifecycle(message *cdproto.Message) {
 	method := string(message.Method)
+	if method == "Target.detachedFromTarget" {
+		var event struct {
+			SessionID target.SessionID `json:"sessionId"`
+		}
+		if json.Unmarshal(message.Params, &event) == nil && event.SessionID != "" {
+			w.mu.Lock()
+			// Retire only this native CDP session's observer. Detach does not
+			// prove the underlying Document died, so do not mark its context
+			// lifetimes retired. Popup provenance is copied before its detach.
+			delete(w.lifecycle, event.SessionID)
+			w.mu.Unlock()
+		}
+		return
+	}
 	if method != "Runtime.executionContextCreated" && method != "Runtime.executionContextDestroyed" && method != "Runtime.executionContextsCleared" && method != "Debugger.scriptParsed" {
 		return
 	}
@@ -288,7 +316,9 @@ func (w *bootstrapTransport) observeLifecycle(message *cdproto.Message) {
 			}
 		}
 	case "Runtime.executionContextsCleared":
-		clear(o.contexts)
+		for id := range o.contexts {
+			o.forgetContext(id)
+		}
 		clear(o.scripts)
 		clear(o.recent)
 		o.recentOrder = nil
@@ -319,6 +349,9 @@ func (w *bootstrapTransport) observeLifecycle(message *cdproto.Message) {
 	}
 }
 func (o *lifecycleObserver) forgetContext(id int64) {
+	if lifetime := o.contexts[id]; lifetime != nil {
+		lifetime.retired = true
+	}
 	delete(o.contexts, id)
 	for script, owned := range o.scripts {
 		if owned.context == id {
@@ -333,9 +366,11 @@ func (o *lifecycleObserver) forgetContext(id int64) {
 }
 
 type lifecycleRemote struct {
-	Type     string          `json:"type"`
-	ObjectID string          `json:"objectId"`
-	Value    json.RawMessage `json:"value"`
+	Type        string          `json:"type"`
+	Subtype     string          `json:"subtype"`
+	Description string          `json:"description"`
+	ObjectID    string          `json:"objectId"`
+	Value       json.RawMessage `json:"value"`
 }
 type lifecycleProperties struct {
 	Result []struct {
@@ -370,6 +405,78 @@ func nativeLifecycleLocation(ctx context.Context, session cdp.Session, id string
 		}
 	}
 	return lifecycleLocation{}, errors.New("lifecycle function has no native location")
+}
+
+// Native scope objects expose the exact callback captured by an authenticated
+// engine guard. They do not expose that callback to page JavaScript or invoke it.
+func nativeLifecyclePrivateFunction(ctx context.Context, session cdp.Session, guard, name string) (*lifecycleRemote, error) {
+	properties := func(id string) (lifecycleProperties, error) {
+		var result lifecycleProperties
+		err := session.Call(ctx, "Runtime.getProperties", map[string]any{"objectId": id, "ownProperties": true}, &result)
+		return result, err
+	}
+	owned, err := properties(guard)
+	if err != nil {
+		return nil, err
+	}
+	var scopeList string
+	for _, internal := range owned.InternalProperties {
+		if internal.Name == "[[Scopes]]" && internal.Value != nil {
+			scopeList = internal.Value.ObjectID
+		}
+	}
+	if scopeList == "" {
+		return nil, errors.New("native form tracker closure is unavailable")
+	}
+	scopes, err := properties(scopeList)
+	if err != nil {
+		return nil, err
+	}
+	if len(scopes.Result) > 16 {
+		return nil, errors.New("native form tracker closure is ambiguous")
+	}
+	var private *lifecycleRemote
+	for _, scope := range scopes.Result {
+		if scope.Value == nil || scope.Value.ObjectID == "" || scope.Value.Subtype != "internal#scope" || !strings.HasPrefix(scope.Value.Description, "Closure") {
+			continue
+		}
+		values, err := properties(scope.Value.ObjectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, member := range values.Result {
+			if member.Name != name {
+				continue
+			}
+			if private != nil || member.Get != nil || member.Value == nil || member.Value.Type != "function" || member.Value.ObjectID == "" {
+				return nil, errors.New("native form tracker callback is ambiguous")
+			}
+			private = member.Value
+		}
+	}
+	if private == nil {
+		return nil, errors.New("native form tracker callback is unavailable")
+	}
+	return private, nil
+}
+
+func nativeLifecycleFunctionsEqual(ctx context.Context, session cdp.Session, owned, candidate string) (bool, error) {
+	var result struct {
+		Result           *lifecycleRemote `json:"result"`
+		ExceptionDetails json.RawMessage  `json:"exceptionDetails"`
+	}
+	err := session.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+		"objectId": owned, "functionDeclaration": "function(candidate){return this===candidate;}",
+		"arguments": []map[string]any{{"objectId": candidate}}, "returnByValue": true,
+	}, &result)
+	if err != nil {
+		return false, err
+	}
+	var same bool
+	if result.Result == nil || (len(result.ExceptionDetails) != 0 && string(result.ExceptionDetails) != "null") || json.Unmarshal(result.Result.Value, &same) != nil {
+		return false, errors.New("native form tracker identity could not be inspected")
+	}
+	return same, nil
 }
 
 // Native Runtime.evaluate returns a function compiled by this exact engine
@@ -446,10 +553,13 @@ func (o *lifecycleObserver) trustedSource(ctx context.Context, session cdp.Sessi
 }
 
 type lifecycleListener struct {
-	Type         string `json:"type"`
-	ScriptID     string `json:"scriptId"`
-	LineNumber   int64  `json:"lineNumber"`
-	ColumnNumber int64  `json:"columnNumber"`
+	Type            string           `json:"type"`
+	ScriptID        string           `json:"scriptId"`
+	LineNumber      int64            `json:"lineNumber"`
+	ColumnNumber    int64            `json:"columnNumber"`
+	UseCapture      bool             `json:"useCapture"`
+	Handler         *lifecycleRemote `json:"handler"`
+	OriginalHandler *lifecycleRemote `json:"originalHandler"`
 }
 
 func lifecycleRefusal(reason string) error {
@@ -511,16 +621,25 @@ func (t *Tab) inspectReturnLifecycle(ctx context.Context, d frameDocument) error
 		return lifecycleRefusal(err.Error())
 	}
 	var state struct {
-		Intact    bool `json:"intact"`
-		Opaque    int  `json:"opaque"`
-		Uncertain bool `json:"uncertain"`
+		Intact          bool `json:"intact"`
+		Opaque          int  `json:"opaque"`
+		Uncertain       bool `json:"uncertain"`
+		EditedFormState bool `json:"editedFormState"`
 	}
 	if snapshot.Result == nil || len(snapshot.ExceptionDetails) > 0 || json.Unmarshal(snapshot.Result.Value, &state) != nil || !state.Intact || state.Uncertain {
 		return lifecycleRefusal("listener registration record is incomplete")
 	}
+	if state.EditedFormState {
+		return lifecycleRefusal("edited form values are not transferable")
+	}
 	if state.Opaque != 0 {
 		return lifecycleRefusal("opaque event listener is present")
 	}
+	marker, err := nativeLifecyclePrivateFunction(ctx, session, guard.ObjectID, "__dombrowserMarkFormEdit")
+	if err != nil {
+		return lifecycleRefusal(err.Error())
+	}
+	formSeen := map[string]bool{"beforeinput": false, "input": false, "change": false}
 	// Chromium resolves every event type's effective callback, including ones
 	// unrelated to teardown. Never call it while opaque listeners are present.
 	document, err := evaluateObject("this.document")
@@ -535,11 +654,34 @@ func (t *Tab) inspectReturnLifecycle(ctx context.Context, d frameDocument) error
 			return lifecycleRefusal(err.Error())
 		}
 		for _, listener := range inventory.Listeners {
-			if listener.Type != "pagehide" && listener.Type != "unload" && listener.Type != "beforeunload" {
+			if listener.Type == "pagehide" || listener.Type == "unload" || listener.Type == "beforeunload" {
+				return lifecycleRefusal("application " + listener.Type + " handler is present")
+			}
+			_, formEvent := formSeen[listener.Type]
+			if object != window || !formEvent || !listener.UseCapture || formSeen[listener.Type] {
 				continue
 			}
-
-			return lifecycleRefusal("application " + listener.Type + " handler is present")
+			for _, handler := range []*lifecycleRemote{listener.Handler, listener.OriginalHandler} {
+				if handler == nil || handler.ObjectID == "" {
+					continue
+				}
+				same, err := nativeLifecycleFunctionsEqual(ctx, session, marker.ObjectID, handler.ObjectID)
+				if err != nil {
+					return lifecycleRefusal(err.Error())
+				}
+				if same {
+					formSeen[listener.Type] = true
+					break
+				}
+			}
+		}
+	}
+	for _, kind := range []string{"beforeinput", "input", "change"} {
+		if !formSeen[kind] {
+			// document.open can remove Window listeners while retaining the
+			// same global and its immutable guard. An intact property alone
+			// cannot establish that input tracking remained installed.
+			return lifecycleRefusal("native form tracker listener is missing")
 		}
 	}
 	return nil

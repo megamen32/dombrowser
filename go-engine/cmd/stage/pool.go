@@ -14,6 +14,7 @@ import (
 
 type poolConfig struct {
 	routeID      string
+	instanceID   string
 	secretDigest [32]byte
 }
 
@@ -39,7 +40,11 @@ func poolConfigFromEnv(getenv func(string) string, readFile func(string) ([]byte
 	if len(secret) < 32 {
 		return poolConfig{}, errors.New("dedicated pool credential must have at least 32 characters")
 	}
-	return poolConfig{routeID: routeID, secretDigest: sha256.Sum256([]byte("Pool " + secret))}, nil
+	instanceID, err := engine.NewCapability("", 24)
+	if err != nil {
+		return poolConfig{}, errors.New("could not initialize pool worker identity")
+	}
+	return poolConfig{routeID: routeID, instanceID: instanceID, secretDigest: sha256.Sum256([]byte("Pool " + secret))}, nil
 }
 func (p poolConfig) enabled() bool { return p.routeID != "" }
 func (p poolConfig) newSessionID() string {
@@ -69,11 +74,12 @@ func (p poolConfig) serveStatus(w http.ResponseWriter, r *http.Request, capacity
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Version int    `json:"version"`
-		RouteID string `json:"routeId"`
-		Kind    string `json:"kind"`
+		Version    int    `json:"version"`
+		RouteID    string `json:"routeId"`
+		InstanceID string `json:"instanceId"`
+		Kind       string `json:"kind"`
 		engine.BrowserCapacity
-	}{Version: 1, RouteID: p.routeID, Kind: "mcp", BrowserCapacity: capacity()})
+	}{Version: 1, RouteID: p.routeID, InstanceID: p.instanceID, Kind: "mcp", BrowserCapacity: capacity()})
 	return true
 }
 

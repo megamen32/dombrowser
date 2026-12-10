@@ -126,3 +126,41 @@ test('MCP owner saturation leaves client handoff capacity usable and legacy work
   const fallback=await open();assert.equal(fallback.status,200,fallback.text);assert.equal(fallback.value.route,'legacy','legacy worker without new field stopped receiving MCP opens');
  }finally{await close(gateway.server);await Promise.all(workers.map(w=>close(w.server)));}
 });
+
+
+test('DAV1 session-bound commands retain the original Go route',async()=>{
+ const a=await fakeWorker('a-m',1),b=await fakeWorker('b-m',2),workers=[a,b];
+ const gateway=createGateway({hosts,secret,mcpSecret,engineSecret,discover:async()=>workers.map(w=>({kind:'mcp',url:w.url}))});
+ const base=await listen(gateway.server),id='a-m~'+'s'.repeat(32);
+ try{
+  for(const operation of ['activate','activation-status','abort-prepared','renew-return']){
+   const count=a.calls.length;
+   await post(base,'/internal/client/'+operation,{session_id:id,activation_token:'private-ticket',return_token:'return-ticket'});
+   assert.equal(a.calls.length,count+1,operation+' never reached its original worker');
+   assert.equal(a.calls.at(-1).path,'/internal/client/'+operation);
+   assert.equal(a.calls.at(-1).value.session_id,id);
+   assert.equal(b.calls.length,0,'session operation moved to the other worker');
+  }
+ }finally{await close(gateway.server);await Promise.all(workers.map(w=>close(w.server)));}
+});
+
+test('public DAV1 recovery, activation and return renewal retain the original front',async()=>{
+ const calls=[],front=http.createServer(async(req,res)=>{
+  if(req.url==='/internal/pool/status'){
+   res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({version:1,routeId:'front-c',kind:'client',sessions:0,availableClients:4,availableSlots:0}));return;
+  }
+  for await(const part of req){}
+  calls.push({path:req.url,authorization:req.headers.authorization});
+  res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({path:req.url}));
+ });
+ const url=await listen(front),gateway=createGateway({hosts,secret,mcpSecret,engineSecret,discover:async()=>[{kind:'client',url}]});
+ const base=await listen(gateway.server),auth='Client front-c~'+'c'.repeat(43);
+ try{
+  for(const path of ['/recover-handoff','/activate-handoff','/renew-return']){
+   const response=await post(base,path,{revision:'same-operation'},auth,hosts.client);
+   assert.equal(response.status,200,response.text);
+   assert.equal(calls.at(-1).path,path);assert.equal(calls.at(-1).authorization,auth);
+  }
+  assert.equal((await post(base,'/activate-handoff',{},'Client malformed',hosts.client)).status,401);
+ }finally{await close(gateway.server);await close(front);}
+});

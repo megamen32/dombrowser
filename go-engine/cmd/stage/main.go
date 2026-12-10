@@ -44,6 +44,8 @@ type session struct {
 	viewers                       int
 	activity                      uint64
 	returning                     *returnState
+	activation                    *clientActivation
+	openOperationID               string
 	profile                       string
 	profileScope                  string
 	profileDirty                  bool
@@ -57,31 +59,35 @@ type session struct {
 	view                          viewState
 }
 type stage struct {
-	mu            sync.Mutex
-	engine        *engine.Engine
-	sessions      map[string]*session
-	pending       int
-	pendingMCP    int
-	reapAfter     string // last pending-disposal ID attempted; guarded by mu
-	stopping      bool
-	mcpHandler    http.Handler
-	sockets       chan struct{}
-	viewPage      []byte
-	appPage       []byte
-	viewKey       [32]byte
-	pool          poolConfig
-	admission     engine.AdmissionConfig
-	publicBase    string
-	clientKey     [32]byte
-	clientEnabled bool
-	clientViewKey [32]byte
-	returns       map[string]returnReceipt
-	idleTimeout   time.Duration
-	preview       bool
-	mcpKey        [32]byte
-	profiles      *profileStore
-	sites         *siteRegistry
-	siteHandlers  map[string]http.Handler
+	mu                  sync.Mutex
+	engine              *engine.Engine
+	sessions            map[string]*session
+	openCleanup         map[string]*session // unpublished failed contexts; still charged in pending
+	pending             int
+	pendingMCP          int
+	reapAfter           string // last pending-disposal ID attempted; guarded by mu
+	stopping            bool
+	mcpHandler          http.Handler
+	sockets             chan struct{}
+	viewPage            []byte
+	appPage             []byte
+	viewKey             [32]byte
+	pool                poolConfig
+	admission           engine.AdmissionConfig
+	publicBase          string
+	clientKey           [32]byte
+	clientEnabled       bool
+	clientViewKey       [32]byte
+	returns             map[string]returnReceipt
+	activationAborts    map[string]returnReceipt
+	clientOpens         map[string]*clientOpenOperation
+	clientOpenTerminals map[string]clientOpenTerminal
+	idleTimeout         time.Duration
+	preview             bool
+	mcpKey              [32]byte
+	profiles            *profileStore
+	sites               *siteRegistry
+	siteHandlers        map[string]http.Handler
 }
 type action struct {
 	Kind string  `json:"kind"`
@@ -241,6 +247,15 @@ func (s *stage) open(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	oldID, old := s.get(r)
+	if old != nil {
+		old.mu.Lock()
+		blocked := old.activationPending()
+		old.mu.Unlock()
+		if blocked {
+			problem(w, 409, errors.New("application activation is pending"))
+			return
+		}
+	}
 	if old != nil && a.URL == "" {
 		old.mu.Lock()
 		if !old.closed {
@@ -332,6 +347,9 @@ func (s *stage) createWithPolicy(mcpOwned bool, url string, state *engine.Storag
 	return s.createWithTransferPolicy(mcpOwned, url, state, environment, origins, nil, 0, publicMode...)
 }
 func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, publicMode ...bool) (string, *session, error) {
+	return s.createWithActivationPolicy(mcpOwned, url, state, environment, origins, sessionState, sessionVersion, false, publicMode...)
+}
+func (s *stage) createWithActivationPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, deferred bool, publicMode ...bool) (string, *session, error) {
 	s.mu.Lock()
 	if s.stopping || s.capacityForLocked(mcpOwned).AvailableSlots < 1 {
 		s.mu.Unlock()
@@ -342,9 +360,9 @@ func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engin
 		s.pendingMCP++
 	}
 	s.mu.Unlock()
-	published := false
+	reservationTransferred := false
 	defer func() {
-		if !published {
+		if !reservationTransferred {
 			s.mu.Lock()
 			s.pending--
 			if mcpOwned {
@@ -353,6 +371,24 @@ func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engin
 			s.mu.Unlock()
 		}
 	}()
+	// A failed native close owns the original admission reservation. Keep its
+	// handle private: no usable session ID, viewer token, or MCP row is issued.
+	retainCleanup := func(browser *engine.Session) {
+		s.mu.Lock()
+		if s.openCleanup == nil {
+			s.openCleanup = map[string]*session{}
+		}
+		s.openCleanup[token()] = &session{browser: browser, mcpOwned: mcpOwned}
+		reservationTransferred = true
+		s.mu.Unlock()
+	}
+	closeFailed := func(browser *engine.Session, cause error) error {
+		if closeErr := browser.Close(); closeErr != nil {
+			retainCleanup(browser)
+			return &engine.OpenCleanupError{Session: browser, Err: errors.Join(cause, closeErr)}
+		}
+		return cause
+	}
 	public := !fixtureURL(url)
 	if len(publicMode) > 0 {
 		public = publicMode[0]
@@ -367,19 +403,37 @@ func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engin
 	}
 	b, err := s.engine.OpenWithPolicy(public, state, environment, origins)
 	if err != nil {
+		var pending *engine.OpenCleanupError
+		if errors.As(err, &pending) && pending.Session != nil {
+			retainCleanup(pending.Session)
+		}
 		return "", nil, err
 	}
 	if sessionVersion == engine.SessionStorageTransferVersion {
 		if err := b.EnableSessionStorageTransfer(sessionVersion); err != nil {
-			_ = b.Close()
-			return "", nil, err
+			return "", nil, closeFailed(b, err)
 		}
 	}
 	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), expires: time.Now().Add(3 * time.Hour), mcpOwned: mcpOwned, startURL: url, sessionStorageTransferVersion: sessionVersion}
-	active, err := st.addURLWithSessionStorage(url, sessionState)
+	var active string
+	if deferred {
+		native, prepareErr := b.PrepareActivation(url, state, sessionState)
+		err = prepareErr
+		if err == nil {
+			verified, verifyErr := native.VerifiedSessionStorage()
+			err = verifyErr
+			if err == nil {
+				st.activation = &clientActivation{token: token(), native: native, state: "prepared", sessionStorage: verified}
+				active = token()
+				st.tabs[active] = native.Tab()
+				st.order = append(st.order, active)
+			}
+		}
+	} else {
+		active, err = st.addURLWithSessionStorage(url, sessionState)
+	}
 	if err != nil {
-		_ = b.Close()
-		return "", nil, err
+		return "", nil, closeFailed(b, err)
 	}
 	st.active = active
 	st.touch()
@@ -387,20 +441,41 @@ func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engin
 	s.mu.Lock()
 	if s.stopping {
 		s.mu.Unlock()
-		_ = b.Close()
-		return "", nil, errors.New("browser service is stopping")
+		return "", nil, closeFailed(b, errors.New("browser service is stopping"))
 	}
 	s.sessions[id] = st
 	s.pending--
 	if mcpOwned {
 		s.pendingMCP--
 	}
-	published = true
+	reservationTransferred = true
 	s.mu.Unlock()
 	return id, st, nil
 }
 
+// The caller holds stage.mu. Private failed opens remain pending admissions
+// until the exact retained browser handle has confirmed its disposal.
+func (s *stage) forgetSessionLocked(id string, st *session) {
+	if s.sessions[id] == st {
+		s.rememberOpenTerminalLocked(st)
+		delete(s.sessions, id)
+	}
+	if s.openCleanup[id] == st {
+		delete(s.openCleanup, id)
+		s.pending--
+		if st.mcpOwned {
+			s.pendingMCP--
+		}
+	}
+}
+
 func (s *stage) expire(id string, st *session) {
+	if st.activation != nil && st.activation.state == "aborting" {
+		if err := s.finishActivationAbort(id, st); err != nil {
+			log.Printf("prepared activation disposal pending: %v", err)
+		}
+		return
+	}
 	if p := st.returning; p != nil && p.closing {
 		if err := s.finishReturnClose(id, st, p); err != nil {
 			log.Printf("return disposal pending: %v", err)
@@ -419,9 +494,7 @@ func (s *stage) expire(id string, st *session) {
 		st.closed = true
 	}
 	s.mu.Lock()
-	if s.sessions[id] == st {
-		delete(s.sessions, id)
-	}
+	s.forgetSessionLocked(id, st)
 	s.mu.Unlock()
 }
 func (s *stage) reapSessions() {
@@ -432,6 +505,9 @@ func (s *stage) reapSessions() {
 	}
 	copyMap := make(map[string]*session, len(s.sessions))
 	for k, v := range s.sessions {
+		copyMap[k] = v
+	}
+	for k, v := range s.openCleanup {
 		copyMap[k] = v
 	}
 	after := s.reapAfter
@@ -475,7 +551,7 @@ func (s *stage) reapSessions() {
 		}
 		s.mu.Lock()
 		stopping := s.stopping
-		current := s.sessions[id] == st
+		current := s.sessions[id] == st || s.openCleanup[id] == st
 		if current && !stopping {
 			s.reapAfter = id
 		}
@@ -485,6 +561,13 @@ func (s *stage) reapSessions() {
 			if stopping {
 				return
 			}
+			continue
+		}
+		if st.activation != nil && st.activation.state == "aborting" {
+			if err := s.finishActivationAbort(id, st); err != nil {
+				log.Printf("prepared activation disposal retry: %v", err)
+			}
+			st.mu.Unlock()
 			continue
 		}
 		// A sealed return must publish the same receipt when reaping finishes
@@ -507,9 +590,7 @@ func (s *stage) reapSessions() {
 			st.closed = true
 		}
 		s.mu.Lock()
-		if s.sessions[id] == st {
-			delete(s.sessions, id)
-		}
+		s.forgetSessionLocked(id, st)
 		s.mu.Unlock()
 		st.mu.Unlock()
 	}
@@ -590,8 +671,8 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.closed {
-		problem(w, 401, errors.New("session closed"))
+	if st.closed || st.activationPending() {
+		problem(w, 401, errors.New("session closed or application activation pending"))
 		return
 	}
 	st.touch()

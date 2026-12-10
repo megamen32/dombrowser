@@ -108,7 +108,7 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed || c.client != st.handoff {
+	if st.closed || c.client != st.handoff || st.activationPending() {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}

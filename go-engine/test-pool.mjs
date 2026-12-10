@@ -5,7 +5,7 @@ import {createStorageReturnConsumer} from './storage-return-consumer.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -15,6 +15,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createRequire} from 'node:module';
 import {gunzipSync} from 'node:zlib';
 import {createGateway} from '../pool/gateway.mjs';
+import {initializeOpenOperations} from '../pool/open-operations.mjs';
+import {activateHandoffFixture,createHandoffOperationId} from './handoff-fixture.mjs';
 import {capabilityRoute} from '../pool/routing.mjs';
 const {WebSocket}=createRequire(new URL('../engine/package.json',import.meta.url))('ws');
 
@@ -96,7 +98,8 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
  }
  try{
   await worker('a-m',1);const b=await worker('b-m',2);
-  gateway=createGateway({hosts,secret:poolSecret,mcpSecret,engineSecret,discover:async()=>endpoints});
+  const openOperationsDir=join(directory,'gateway-open-operations');await initializeOpenOperations(openOperationsDir);
+  gateway=createGateway({hosts,secret:poolSecret,mcpSecret,engineSecret,openOperationsDir,discover:async()=>endpoints});
   const base=await listen(gateway.server,gatewayPort);
   let id=0;
   async function rpc(name,args){
@@ -111,6 +114,23 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    return body.result;
   }
   async function client(operation,args={}){
+   if(operation==='open'){
+    // This fixture owns a JSON source and has no live Local iframe. Retain the
+    // exact request as its backup until the inert destination is activated.
+    const input={...args,deferredActivationVersion:1,open_operation_id:createHandoffOperationId(),
+     source_instance:randomUUID(),storage_scope:randomUUID(),owner_capability_digest:randomBytes(32).toString('hex'),
+     sessionStorageTransferVersion:1,sessionStorage:args.sessionStorage||{version:1,origins:[]}},source={value:input};
+    const response=await request(base+'/internal/client/open',{method:'POST',auth:'Engine '+engineSecret,payload:source.value});
+    assert.equal(response.status,200,response.text);const prepared=JSON.parse(response.text);
+    for(const key of ['open_operation_id','source_instance','storage_scope','owner_capability_digest'])assert.equal(prepared[key],input[key]);
+    assert.equal(prepared.open_payload_digest,createHash('sha256').update(JSON.stringify(input)).digest('hex'));
+    assert.equal(prepared.deferredActivationVersion,1);assert.equal(prepared.activation_state,'prepared');assert.equal(prepared.storage_verified,true);
+    assert.ok(Number.isSafeInteger(prepared.open_expires_at)&&prepared.open_expires_at>Date.now());assert.ok(prepared.activation_token);
+    source.value=null;assert.equal(source.value,null);
+    const activated=await client('activate',{session_id:prepared.session_id,activation_token:prepared.activation_token});
+    assert.equal(activated.session_id,prepared.session_id);assert.equal(activated.activation_state,'activated');assert.notEqual(activated.closed,true);assert.notEqual(activated.usable,false);
+    return {...prepared,...activated};
+   }
    const response=await request(base+'/internal/client/'+operation,{method:'POST',auth:'Engine '+engineSecret,payload:args});
    assert.equal(response.status,200,response.text);return JSON.parse(response.text);
   }
@@ -167,16 +187,20 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    const localURL=JSON.parse(minted.text).url;
    const tokenOf=url=>decodeURIComponent(new URL(url).hash.slice(1));
    const localToken=tokenOf(localURL),instance=randomUUID();
-   const local=async(path,token,payload={},who=instance)=>{
+   const localPost=async(path,token,payload={},who=instance)=>{
     const response=await request(base+path,{host:hosts.client,method:'POST',auth:'Client '+token,payload,headers:{'X-Client-Instance':who}});
-    assert.equal(response.status,200,response.text);return JSON.parse(response.text);
+    return {status:response.status,body:JSON.parse(response.text)};
    };
+   const local=async(path,token,payload={},who=instance)=>{const response=await localPost(path,token,payload,who);assert.equal(response.status,200,JSON.stringify(response.body));return response.body;};
    const original=await local('/hello',localToken);assert.equal(original.phase,'client');
    assert.equal((await client('capacity')).sessions,0,'minting local client allocated Go Chromium');
-   const opened=await local('/handoff',localToken,{url:target,cookies:{},storageVersion:2,storageScope:original.storageScope,origins:[],mode:'pixels',recent:[{url:'https://example.org/',at:Date.now()}],chrome:{tabs:false,fade:false,x:0.25,y:0.75}});
+   // These public API fixtures own JSON source data, never a running Local iframe.
+   const sourceState={openOperationId:createHandoffOperationId(),sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[]},url:target,cookies:{},storageVersion:2,storageScope:original.storageScope,origins:[],mode:'pixels',recent:[{url:'https://example.org/',at:Date.now()}],chrome:{tabs:false,fade:false,x:0.25,y:0.75}},source={value:sourceState};
+   const opened=await local('/handoff',localToken,source.value);
    assert.equal(opened.phase,'handoff-prepared');
-   assert.equal((await local('/complete-handoff',localToken,{revision:opened.handoffRevision,storageScope:opened.storageScope})).handoffStatus,'completed');
-   const viewerToken=tokenOf(opened.viewer_url);
+   const activated=await activateHandoffFixture({prepared:opened,operationId:sourceState.openOperationId,owner:instance,scope:original.storageScope,
+    post:(path,body)=>localPost(path,localToken,body),retireSource(){source.value=null;return source.value===null;}});
+   const viewerToken=tokenOf(activated.viewer_url);
    const claims=JSON.parse(Buffer.from(viewerToken.split('.')[0],'base64url').toString());
    assert.equal(claims.f,'pool-front');assert.equal(capabilityRoute(claims.s,32),'b-m');
    const view=async(path,token,payload={})=>{
@@ -229,10 +253,13 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    await gateway.registry.refresh(true); // Placement assertions use fresh capacity, not the normal two-second cache.
    const filler=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
    assert.equal(capabilityRoute(filler.session_id,32),'b-m');
-   const reopened=await local('/handoff',nextToken,{...resumed.bootstrap,storageScope:resumed.storageScope,mode:'pixels'},resumed.instance);
+   assert.equal(resumed.bootstrap.sessionStorageTransferVersion,1);
+   const nextState={...resumed.bootstrap,openOperationId:createHandoffOperationId(),storageScope:resumed.storageScope,mode:'pixels'},nextSource={value:nextState};
+   const reopened=await local('/handoff',nextToken,nextSource.value,resumed.instance);
    assert.equal(reopened.phase,'handoff-prepared');
-   assert.equal((await local('/complete-handoff',nextToken,{revision:reopened.handoffRevision,storageScope:reopened.storageScope},resumed.instance)).handoffStatus,'completed');
-   const nextViewer=tokenOf(reopened.viewer_url),nextClaims=JSON.parse(Buffer.from(nextViewer.split('.')[0],'base64url').toString());
+   const activatedNext=await activateHandoffFixture({prepared:reopened,operationId:nextState.openOperationId,owner:resumed.instance,scope:resumed.storageScope,
+    post:(path,body)=>localPost(path,nextToken,body,resumed.instance),retireSource(){nextSource.value=null;return nextSource.value===null;}});
+   const nextViewer=tokenOf(activatedNext.viewer_url),nextClaims=JSON.parse(Buffer.from(nextViewer.split('.')[0],'base64url').toString());
    assert.equal(nextClaims.f,'pool-front');assert.equal(capabilityRoute(nextClaims.s,32),'a-m','next placement ignored current browser capacity');
    assert.equal((await view('/view-api/hello',nextViewer)).structuredContent.chrome.tabs,false);
    const nextReturn=await view('/view-api/return-client',nextViewer);await consumer.complete(nextReturn.viewer_url);await client('expire',{session_id:filler.session_id});
@@ -319,6 +346,7 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
   for(const server of [gateway?.server,gateway?.control]){
    if(server?.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
   }
+  await gateway?.openOperations?.close();
   await rm(directory,{recursive:true,force:true});
  }
 });

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
@@ -29,6 +30,9 @@ type quiescentPage struct {
 	tab     *Tab
 	visible bool
 	world   runtime.ExecutionContextID
+	// A settled event never needs its old world's promise again after Active.
+	freezeSettled    bool
+	freezeNotApplied bool // only a definite native rejection, never a timeout
 }
 
 // QuiesceStorage waits for each page's freeze event before returning. Freeze
@@ -77,14 +81,23 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 				err = errors.New("source freeze listener could not be installed")
 			}
 		}
+		leasedIndex := -1
+		if err == nil {
+			// This command has not been attempted yet. Do not enlist a promise
+			// that cannot resolve when its deadline expired during preparation.
+			err = ctx.Err()
+		}
 		if err == nil {
 			// A timed-out lifecycle command may have reached Chrome. Include that
 			// page in rollback before sending it, so every partial lease is resumed.
+			leasedIndex = len(lease.tabs)
 			lease.tabs = append(lease.tabs, quiescentPage{tab: tab, visible: visible, world: world.ExecutionContextID})
 			_, err = cdp.Call(ctx, client, page.SetWebLifecycleState, page.SetWebLifecycleStateParams{State: page.SetWebLifecycleStateStateFrozen})
+			lease.tabs[leasedIndex].freezeNotApplied = storageFreezeCommandNotApplied(err)
 		}
 		if err == nil {
 			err = awaitStorageFreeze(ctx, client, world.ExecutionContextID)
+			lease.tabs[leasedIndex].freezeSettled = err == nil
 		}
 		stop()
 		if err != nil {
@@ -118,6 +131,23 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 	}
 	return lease, nil
 }
+
+// Chrome's PageHandler rejects these conditions before WasHidden or
+// SetPageFrozen. An unknown protocol error or lost/timeout reply proves nothing
+// about command execution and must still settle the original freeze event.
+func storageFreezeCommandNotApplied(err error) bool {
+	var protocol *cdproto.Error
+	if !errors.As(err, &protocol) || protocol.Code != -32000 {
+		return false
+	}
+	switch protocol.Message {
+	case "Not attached to a page", "Not attached to an active page",
+		"Command can only be executed on top-level targets", "Unidentified lifecycle state":
+		return true
+	}
+	return false
+}
+
 func awaitStorageFreeze(ctx context.Context, client *chromedp.Target, world runtime.ExecutionContextID) error {
 	yes := true
 	result, err := cdp.Call(ctx, client, runtime.Evaluate, runtime.EvaluateParams{
@@ -161,7 +191,15 @@ func (q *StorageQuiescence) Resume() error {
 }
 func (q *StorageQuiescence) resumeLocked() error {
 	s := q.session
-	if !q.startup.release() && !q.resumePending {
+	released, startupErr := q.startup.release()
+	if startupErr != nil {
+		// A still-paused worker Fetch can keep the parent's freeze handler
+		// unfinished. Preserve this exact lease and source until a retry has
+		// released it; neither Active nor a false cancellation ACK is safe.
+		q.resumePending = true
+		return startupErr
+	}
+	if !released && !q.resumePending {
 		return nil
 	}
 	q.resumePending = true
@@ -172,7 +210,8 @@ func (q *StorageQuiescence) resumeLocked() error {
 		return nil
 	}
 	var result error
-	for _, leased := range q.tabs {
+	for i := range q.tabs {
+		leased := &q.tabs[i]
 		tab := leased.tab
 		if tab.ctx.Err() != nil {
 			continue
@@ -181,10 +220,13 @@ func (q *StorageQuiescence) resumeLocked() error {
 		// handler. After releasing its paused child, settle that same event before
 		// Active; otherwise a late freeze can overwrite the rollback.
 		client := chromedp.FromContext(tab.ctx).Target
-		settle, done := context.WithTimeout(tab.ctx, timeout)
-		settleErr := awaitStorageFreeze(settle, client, leased.world)
-		done()
-		result = errors.Join(result, settleErr)
+		if !leased.freezeSettled && !leased.freezeNotApplied {
+			settle, done := context.WithTimeout(tab.ctx, timeout)
+			settleErr := awaitStorageFreeze(settle, client, leased.world)
+			done()
+			leased.freezeSettled = settleErr == nil
+			result = errors.Join(result, settleErr)
+		}
 		// Reattach the same document's captured recorder before application
 		// tasks resume. A failed restart remains retryable with its native handle.
 		result = errors.Join(result, q.resumeRecordersLocked(tab))

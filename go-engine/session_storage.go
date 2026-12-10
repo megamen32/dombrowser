@@ -241,10 +241,22 @@ func (m *tabSessionStorage) fail(err error) {
 // The transport applies raw native events before typed decoding. Decoding keys
 // or values into plain Go strings first would replace lone UTF-16 surrogates.
 func (w *bootstrapTransport) observeSessionStorage(message *cdproto.Message) {
-	if message.ID != 0 || message.SessionID == "" {
+	if message.ID != 0 {
 		return
 	}
 	method := string(message.Method)
+	if method == "Target.detachedFromTarget" {
+		var event struct {
+			SessionID target.SessionID `json:"sessionId"`
+		}
+		if json.Unmarshal(message.Params, &event) == nil && event.SessionID != "" {
+			w.retireSessionStorageRoute(event.SessionID)
+		}
+		return
+	}
+	if message.SessionID == "" {
+		return
+	}
 	if !strings.HasPrefix(method, "DOMStorage.") && method != "Inspector.targetCrashed" {
 		return
 	}
@@ -266,6 +278,46 @@ func (w *bootstrapTransport) observeSessionStorage(message *cdproto.Message) {
 	}
 	m.consume(message.SessionID, method, json.RawMessage(message.Params))
 }
+
+// Native detach terminates this exact session's routing. It is not a final
+// renderer notification flush: keep historical cursors, entries, journal and
+// every uncertainty unchanged. Neither ctx.Done nor frame navigation calls this.
+func (w *bootstrapTransport) retireSessionStorageRoute(id target.SessionID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m := w.sessionStorage[id]
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(w.sessionStorage, id)
+	delete(m.clients, id)
+	delete(m.admitted, id)
+}
+
+// An Enable failure makes the mirror permanently unsafe for transfer. Release
+// only this failed publication's bookkeeping; this is not a renderer retirement
+// acknowledgement and must not change historical data or the sticky failure.
+func (m *tabSessionStorage) unregisterFailedSessionStorageObserver(client *chromedp.Target) {
+	w := m.wire
+	if w == nil || client == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.clients[client.SessionID] != client {
+		return // a different client now owns this publication
+	}
+	if w.sessionStorage[client.SessionID] == m {
+		delete(w.sessionStorage, client.SessionID)
+	}
+	delete(m.clients, client.SessionID)
+	delete(m.admitted, client.SessionID)
+}
+
 func (m *tabSessionStorage) consume(id target.SessionID, method string, raw json.RawMessage) {
 	var event struct {
 		StorageID *struct {
@@ -462,12 +514,19 @@ func (t *Tab) enableSessionStorageObserver(ctx context.Context, session cdp.Sess
 		return ErrClosed
 	default:
 	}
-	w.sessionStorage[client.SessionID] = m
-	w.mu.Unlock()
+	// Publish route and client identity atomically against exact native detach.
+	// A local caller deadline is not a retirement acknowledgement.
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		w.mu.Unlock()
+		return ErrClosed
+	}
+	w.sessionStorage[client.SessionID] = m
 	m.clients[client.SessionID] = client
 	m.admitted[client.SessionID] = m.revision + 1
 	m.mu.Unlock()
+	w.mu.Unlock()
 	m.cleanup.Do(func() {
 		go func() {
 			<-t.ctx.Done()
@@ -486,6 +545,7 @@ func (t *Tab) enableSessionStorageObserver(ctx context.Context, session cdp.Sess
 	_, err := cdp.Call(ctx, client, domstorage.Enable, cdp.Empty{})
 	if err != nil {
 		m.fail(errors.New("sessionStorage observation could not start before site execution"))
+		m.unregisterFailedSessionStorageObserver(client)
 	}
 	return err
 }

@@ -279,3 +279,34 @@ runtime to manufacture an error. These focused runs still used explicitly
 pinned historical generated assets. Their source/binary manifests and original
 failed results remain separate from the new commit's required v3 release
 build, complete gates and actual-site acceptance.
+
+
+## Resumed integration on 2026-12-10 after the final handoff
+
+The owner resumed completion from the existing branch and checkout. The starting HEAD is `0ca99a41a4a78ab618c05751bb88cb85e582edd3`; PR 27 is still open. Production remains the independently observed `2bbfb09-go` release. The preserved source snapshot is `resume-preserved-source-v1-20261210.json` in the stage directory. Earlier failed receipts and immutable releases are retained.
+
+The authoritative Codex inventory returned no loaded sessions in this checkout, and the process inventory found no active checkout/test process. Broader Herder search has partial coverage; unavailable sources were not treated as proof of inactivity. This continuation adopts the existing WIP under the owner's explicit handoff. Internal scoped work owns gateway routing and worker incarnation, DAV1 fixture consumers and operation identities, and read-only Pikabu contract analysis; the primary session owns native gates and release integration.
+
+Current work completes durable bounded open-operation worker affinity, sessionless recovery routing, public activation/recovery/renewal forwarding, and actual deferred activation by all release consumers. All new acceptance must use a new committed immutable artifact. Full Go/vet/generated-code, JavaScript, pool, actual browser/fault and mandatory real-site gates precede load, preview, merge and guarded production installation.
+
+The real Pikabu lifecycle boundary remains unresolved under the requirement to preserve the identical live Local realm after every failure. A source may write supported state during native retirement, which destroys that realm. A separate owner decision is pending on whether post-commit recovery may preserve supported data through a durable terminal-tail journal without the original live realm guarantee. Until such behavior is implemented and accepted, no safe refusal counts as a successful Pikabu cycle and production is not authorized by these focused improvements alone.
+
+
+### Completed deferred-activation integration in this continuation
+
+The deferred-activation release consumers now use a stable timestamped operation ID, explicit tab-storage negotiation, inert native verification and activation only after their declared source retirement. These fixture sources are synthetic owned JSON; they do not prove physical Local-iframe retirement. The real-site consumers still exercise the actual UI.
+
+The gateway now forwards the activation, open recovery and return-renewal routes, persists bounded exact worker-process affinity before dispatch, and rejects missing session bindings. Native worker incarnation and fixed issuance-time deadlines prevent a replacement process or a late retry from fabricating successful cancellation. Initial journal creation is explicit, ordinary restart only reopens it, and deployment examples provide private persistent storage and a single kernel-locked writer.
+
+Focused evidence: the consumer protocol passed ten tests; timestamped frontend and real adapter-process-restart modules passed sixty-six; integrated pure consumer/report tests passed fifteen; the complete pure pool suite passed twenty-six including an actual journal-owner process kill/restart; native pool/identity/deadline tests passed five top-level cases and three expiry subcases. These results belong to working source manifests and are not immutable-release or site acceptance. The old RED receipts and two separately diagnosed harness setup failures remain preserved.
+
+| Stage receipt | SHA-256 |
+| --- | --- |
+| `dav1-consumer-protocol-green-v2-20261210.json` | `66b9ebcb4528926807fbfb7162f888b13a1eaebf59e3a4f0703dfc3f377d0cc2` |
+| `dav1-timestamped-client-green-v1-20261210.json` | `62b22e81044893626f045f70be5aa0ba89fdbddad6398fdf1787584c4e43438a` |
+| `dav1-consumer-integrated-pure-v1-20261210.json` | `2cd91c89cc4cda33dc422d306c6a8cd90620ec460c1543bb82f546fd457a78a6` |
+| `gateway-dav1-all-pure-v2-20261210.json` | `4686d9272845092349257377d00164b21b3717c61da9fb7357ace72acaaaef29` |
+| `gateway-dav1-complete-v1-20261210.json` | `c2cb3696e2388b235a66e622a359d3be9538f6524188dda388bdab4fb01e0993` |
+| `pool-native-all-green-v4-20261210.json` | `06c00daf0bd11e5494c17227f917efe45223f585ddef3d5ad5f6147513ecb2b1` |
+
+All Go sources passed formatting inspection and `git diff --check` was clean before integration. No production service, preview pointer or main branch was changed. The required Pikabu cycles still cannot be claimed under the existing live-realm rollback contract. Fresh immutable gates remain the next step.

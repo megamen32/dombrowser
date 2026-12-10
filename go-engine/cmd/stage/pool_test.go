@@ -74,3 +74,41 @@ func TestPoolConfigAndStatus(t *testing.T) {
 		t.Fatalf("unauthorized requests sampled capacity %d times", calls)
 	}
 }
+
+func TestPoolStatusInstanceChangesAcrossWorkerStarts(t *testing.T) {
+	env := map[string]string{"DOM_MIRROR_ROUTE_ID": "stable-m", "DOM_POOL_SECRET_FILE": "test.pool"}
+	get := func(k string) string { return env[k] }
+	read := func(string) ([]byte, error) { return []byte(strings.Repeat("s", 32)), nil }
+	first, err := poolConfigFromEnv(get, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := poolConfigFromEnv(get, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := func(cfg poolConfig) string {
+		r := httptest.NewRequest("GET", "/internal/pool/status", nil)
+		r.Header.Set("Authorization", "Pool "+strings.Repeat("s", 32))
+		w := httptest.NewRecorder()
+		if !cfg.serveStatus(w, r, func() engine.BrowserCapacity { return engine.BrowserCapacity{} }) {
+			t.Fatal("missing pool status")
+		}
+		var value map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := value["instanceId"].(string)
+		if len(id) < 16 {
+			t.Fatalf("pool status lacks a per-start instance identity: %s", w.Body)
+		}
+		return id
+	}
+	id := instance(first)
+	if instance(first) != id {
+		t.Fatal("same worker changed its instance identity between probes")
+	}
+	if instance(second) == id {
+		t.Fatal("new worker reused its previous instance identity")
+	}
+}

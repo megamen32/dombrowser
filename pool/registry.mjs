@@ -1,5 +1,6 @@
 import {lookup} from 'node:dns/promises';
 import {validRoute} from './routing.mjs';
+import {validWorkerInstance} from './open-operations.mjs';
 function origin(raw){
  const u=new URL(raw);
  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Worker must be an HTTP(S) origin');
@@ -52,7 +53,7 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   return refreshing;
  }
  const reserved=(id,type)=>reservations.get(id+':'+type)||0;
- function select({kind,route,newSession=false,clientMint=false,clientHandoff=false}){
+ function select({kind,route,newSession=false,clientMint=false,clientHandoff=false,openRecovery=false}){
   if(route){
    const s=records.get(route);return s&&(!kind||s.kind===kind)?s:null;
   }
@@ -60,7 +61,7 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   // physical slots. Legacy workers omit the owner-specific availability field.
   const slots=s=>Math.min(s.availableSlots,kind==='mcp'&&!clientHandoff?(s.mcpAvailableSlots??s.availableSlots):s.availableSlots)-reserved(s.routeId,'browser');
   const clients=s=>s.availableClients-reserved(s.routeId,'client');
-  return [...records.values()].filter(s=>s.kind===kind&&(!clientHandoff||s.clientHandoff===true)&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
+  return [...records.values()].filter(s=>s.kind===kind&&(!clientHandoff||s.clientHandoff===true)&&(!openRecovery||validWorkerInstance(s.instanceId))&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
    .sort((a,b)=>slots(b)-slots(a)||(clientMint?clients(b)-clients(a):0)||a.sessions-b.sessions||a.routeId.localeCompare(b.routeId))[0]||null;
  }
  async function choose(target){

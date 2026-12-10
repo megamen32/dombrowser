@@ -1,4 +1,4 @@
-// Optional, stateless HTTP/WS gateway. No Kubernetes client or SDK.
+// Optional HTTP/WS gateway. DAV1 uses a bounded private affinity journal.
 import http from 'node:http';
 import https from 'node:https';
 import {readFileSync} from 'node:fs';
@@ -8,9 +8,10 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
 import {verifyViewToken} from '../engine/view-token.mjs';
 import {createRegistry,staticWorkers,dnsWorkers} from './registry.mjs';
+import {createOpenOperations} from './open-operations.mjs';
 import {mcpTarget,resourceRoute,clientRoute,viewerRoute,viewerFrontRoute,wsRoute,capabilityRoute} from './routing.mjs';
 
-const err=(res,status,message)=>{if(!res.headersSent)res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:message}));};
+const err=(res,status,message,code)=>{if(!res.headersSent)res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:message,...(code?{code}:{})}));};
 const equal=(a,b)=>{a=Buffer.from(a||'');b=Buffer.from(b||'');return a.length===b.length&&timingSafeEqual(a,b);};
 function publicHost(value){
  if(!value)throw Error('Configure all four public origins');
@@ -31,7 +32,8 @@ export function configFromEnv(env=process.env){
  if(secret.length<32||mcpSecret.length<32||secret===mcpSecret)throw Error('Use two separate private pool and MCP credentials');
  const engineSecret=env.DOM_GO_ENGINE_TOKEN_FILE?readFileSync(env.DOM_GO_ENGINE_TOKEN_FILE,'utf8').trim():undefined;
  if(engineSecret!==undefined&&(!/^[\x21-\x7e]{32,4096}$/.test(engineSecret)||engineSecret===secret||engineSecret===mcpSecret))throw Error('Use a separate private Go adapter credential');
- return {hosts,secret,mcpSecret,engineSecret,profileRoute:env.DOM_POOL_PROFILE_ROUTE,discover:async()=>[...configured,...await dnsWorkers(dns)],
+ if(engineSecret!==undefined&&!env.DOM_POOL_OPEN_OPERATIONS_DIR)throw Error('DOM_POOL_OPEN_OPERATIONS_DIR is required for Go handoff recovery');
+ return {hosts,secret,mcpSecret,engineSecret,openOperationsDir:env.DOM_POOL_OPEN_OPERATIONS_DIR,profileRoute:env.DOM_POOL_PROFILE_ROUTE,discover:async()=>[...configured,...await dnsWorkers(dns)],
    bind:env.DOM_POOL_BIND||'127.0.0.1',port:port(env.PORT,37866),controlPath:env.DOM_POOL_SOCKET||'/run/dombrowser-pool/control.sock'};
 }
 async function body(req,limit){
@@ -61,6 +63,32 @@ function forward(worker,req,res,{payload,path=req.url,headers=req.headers}={}){
   if(payload!==undefined)remote.end(payload);else void pipeline(req,remote).catch(abort);
  });
 }
+
+async function forwardOpenOperation(worker,req,res,{payload,record,journal}){
+ const response=await new Promise((resolve,reject)=>{
+  const url=new URL(worker.url),headers={...headersOf(req.headers),'content-length':String(payload.length),'x-dombrowser-worker-instance':record.instanceId};
+  let done=false;
+  const finish=(error,value)=>{if(done)return;done=true;res.off('close',abort);error?reject(error):resolve(value);};
+  const remote=(url.protocol==='https:'?https:http).request(url,{path:req.url,method:req.method,headers},up=>{
+   const chunks=[];let size=0;
+   up.on('data',chunk=>{size+=chunk.length;if(size>8*1024*1024){up.destroy();remote.destroy();finish(Object.assign(Error('Invalid native handoff receipt'),{status:502}));}else chunks.push(chunk);});
+   up.once('error',()=>finish(Object.assign(Error('Assigned worker unavailable'),{status:502})));
+   up.once('aborted',()=>finish(Object.assign(Error('Assigned worker unavailable'),{status:502})));
+   up.once('end',()=>finish(null,{status:up.statusCode,headers:headersOf(up.headers),raw:Buffer.concat(chunks)}));
+  });
+  const abort=()=>remote.destroy();
+  res.once('close',abort);
+  remote.once('error',()=>finish(Object.assign(Error('Assigned worker unavailable'),{status:502})));
+  remote.setTimeout(30000,abort);remote.end(payload);
+ });
+ let value;
+ try{value=JSON.parse(response.raw.toString('utf8'));}catch{throw Object.assign(Error('Invalid native handoff receipt'),{status:502});}
+ // Buffer before exposing a session capability. An adapter may only use a
+ // published ID after its process binding has reached durable storage.
+ if(value?.session_id)await journal.bindSession(record.id,value);
+ if(!res.destroyed)res.writeHead(response.status,{...response.headers,'content-length':String(response.raw.length)}).end(response.raw);
+}
+
 function rejectSocket(socket,status){if(!socket.destroyed)socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');}
 function proxyUpgrade(worker,req,socket,head){
  const url=new URL(worker.url);
@@ -83,6 +111,12 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
  const {hosts,secret,mcpSecret,engineSecret,profileRoute}=config;
  if(engineSecret!==undefined&&(!/^[\x21-\x7e]{32,4096}$/.test(engineSecret)||engineSecret===secret||engineSecret===mcpSecret))throw Error('Use a separate private Go adapter credential');
  const clientViewKey=engineSecret===undefined?undefined:createHash('sha256').update('dombrowser:view-key:v1\n'+engineSecret).digest();
+ const openOperations=engineSecret!==undefined&&config.openOperationsDir?createOpenOperations({directory:config.openOperationsDir,now:config.now}):null;
+ const originalProcess=async(record,res)=>{
+  const worker=await registry.choose({kind:'mcp',route:record.route});
+  if(!worker||worker.instanceId!==record.instanceId||worker.url!==record.url){err(res,503,'The original browser process is unavailable; retain the recovery record','handoff_open_pending');return null;}
+  return worker;
+ };
  const choose=async(target,res)=>{
   const w=await registry.choose(target);if(!w)err(res,503,target.route?'Assigned worker unavailable; reopen the session':'No worker has capacity');return w;
  };
@@ -100,7 +134,7 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     if(!equal(req.headers.authorization,'Engine '+engineSecret))return err(res,401,'Unauthorized');
     if(req.method!=='POST')return err(res,405,'POST required');
     const operation=pathname.slice('/internal/client/'.length);
-    if(!['capacity','open','status','prepare-return','commit-return','cancel-return','expire'].includes(operation))return err(res,404,'Unknown adapter route');
+    if(!['capacity','open','open-status','abort-open','activate','activation-status','abort-prepared','status','prepare-return','commit-return','cancel-return','renew-return','expire'].includes(operation))return err(res,404,'Unknown adapter route');
     const payload=await body(req,8*1024*1024),message=JSON.parse(payload);
     if(!message||typeof message!=='object'||Array.isArray(message))return err(res,400,'Expected one adapter request');
     if(operation==='capacity'){
@@ -115,7 +149,23 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
      }
      res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(capacity));return;
     }
+    if(operation==='open'&&message.deferredActivationVersion===1||operation==='open-status'||operation==='abort-open'){
+     if(!openOperations)return err(res,503,'A durable private handoff journal is required; retain the source');
+     const allocation=await openOperations.resolveOpen(operation,message,payload,async()=>{
+      if(operation==='abort-open'){
+       const worker=await registry.choose({kind:'mcp',clientHandoff:true,openRecovery:true});
+       return worker?{worker,release(){}}:null;
+      }
+      return registry.acquire({kind:'mcp',newSession:true,clientHandoff:true,openRecovery:true},'browser');
+     });
+     try{
+      const worker=await originalProcess(allocation.record,res);
+      if(worker)await forwardOpenOperation(worker,req,res,{payload,record:allocation.record,journal:openOperations});
+     }finally{allocation.admission?.release();}
+     return;
+    }
     if(operation==='open'){
+     if(openOperations)return err(res,400,'This pool requires deferred activation and a timed operation identity','open_operation_identity');
      const admission=await registry.acquire({kind:'mcp',newSession:true,clientHandoff:true},'browser');
      if(!admission)return err(res,503,'No worker has capacity');
      try{await forward(admission.worker,req,res,{payload});}finally{admission.release();}
@@ -123,8 +173,10 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     }
     const route=capabilityRoute(message.session_id,32);
     if(!route)return err(res,400,'Browser session is not assigned to a pool worker');
-    const worker=await choose({kind:'mcp',route},res);
-    if(worker)await forward(worker,req,res,{payload});return;
+    const original=openOperations?await openOperations.session(message.session_id):null;
+    if(openOperations&&!original)return err(res,503,'The original browser session binding is unavailable; retain the recovery record','handoff_open_pending');
+    const worker=original?await originalProcess(original,res):await choose({kind:'mcp',route},res);
+    if(worker)await forward(worker,req,res,{payload,...(original?{headers:{...req.headers,'x-dombrowser-worker-instance':original.instanceId}}:{})});return;
    }
    let target,payload,reservation;
    if(host===hosts.mcp&&(/^\/(?:sites\/[a-z0-9-]+\/)?mcp$/.test(pathname))){
@@ -146,7 +198,7 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     target=front?{kind:'client',route:front}:{kind:host===hosts.mcp?'mcp':engineSecret!==undefined?undefined:'client',route};
    }else if(host===hosts.client&&req.method==='GET'&&['/','/viewer.js','/storage-transfer.js','/storage-bridge.js','/cookie-bridge.mjs','/sw.js','/scramjet/scramjet.js','/scramjet/scramjet.wasm','/controller/controller.api.js','/controller/controller.sw.js','/controller/controller.inject.js'].includes(pathname)){
     target={kind:'client'};
-   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff','/complete-handoff','/abort-handoff','/complete-return','/cancel-return'].includes(pathname)){
+   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return'].includes(pathname)){
     const route=clientRoute(req.headers.authorization);
     if(!route)return err(res,401,'Invalid client routing capability');target={kind:'client',route};
    }else if(host===hosts.resource&&['GET','HEAD'].includes(req.method)){
@@ -156,7 +208,7 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
    if(reservation&&!admission)return err(res,503,'No worker has capacity');
    const worker=admission?.worker||await choose(target,res);if(!worker)return;
    try{await forward(worker,req,res,{payload});}finally{admission?.release();}
-  }catch(e){if(!res.destroyed){if(res.headersSent)res.destroy();else err(res,400,'Invalid pool request');}}
+  }catch(e){if(!res.destroyed){if(res.headersSent)res.destroy();else err(res,e.status||400,e.status?e.message:'Invalid pool request',e.code);}}
  });
  server.on('upgrade',(req,socket,head)=>{
   socket.pause();socket.on('error',()=>socket.destroy());
@@ -179,19 +231,21 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
    try{await forward(admission.worker,req,res,{payload,path:'/internal/pool/new',headers:{Authorization:'Pool '+secret,'Content-Type':'application/json'}});}finally{admission.release();}
   }catch{if(!res.destroyed)err(res,400,'Invalid mint request');}
  });
- return {server,control,registry};
+ server.once('close',()=>{void openOperations?.close();});
+ return {server,control,registry,openOperations};
 }
 export async function startGateway(config){
- const {server,control}=createGateway(config);
+ const {server,control,openOperations}=createGateway(config);
+ await openOperations?.ready();
  await mkdir(dirname(config.controlPath),{recursive:true,mode:0o700});
  try{const s=await lstat(config.controlPath);if(!s.isSocket())throw Error('Control path is not a socket');await unlink(config.controlPath);}catch(e){if(e.code!=='ENOENT')throw e;}
  await new Promise((resolve,reject)=>control.once('error',reject).listen(config.controlPath,resolve));
  await chmod(config.controlPath,0o600);
  await new Promise((resolve,reject)=>server.once('error',reject).listen(config.port,config.bind,resolve));
- return {server,control};
+ return {server,control,openOperations};
 }
 if(process.argv[1]&&new URL(import.meta.url).pathname===process.argv[1]){
- const config=configFromEnv();const {server,control}=await startGateway(config);
+ const config=configFromEnv();const {server,control,openOperations}=await startGateway(config);
  console.log('DOMBrowser pool gateway ready');
- for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>{server.close();control.close();void unlink(config.controlPath).catch(()=>{});process.exit(0);});
+ for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{server.close();control.close();await openOperations?.close();await unlink(config.controlPath).catch(()=>{});process.exit(0);});
 }

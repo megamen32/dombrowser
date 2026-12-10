@@ -1,6 +1,8 @@
-# Client-first browser experiment
+# Client-first browser
 
-A deliberately isolated, loopback-only proof of concept using upstream
+## Original loopback fixture
+
+The original deliberately isolated, loopback-only proof of concept using upstream
 Scramjet 2.1.0 and its 0.1.0 controller. Not a new production service.
 
 The local Chrome runs the synthetic site's own JavaScript through Scramjet.
@@ -36,7 +38,7 @@ and session boundaries when designing that next integration.
 Scramjet and its controller are upstream AGPL-3.0-only dependencies.
 Keep the experiment isolated; do not bundle it into the core engine.
 
-## Experimental deployed viewer
+## Standalone viewer
 
 The separate client-first service uses Scramjet in the user's browser,
 the existing engine public network policy, and a private Unix socket for
@@ -44,8 +46,9 @@ minting session links. It accepts actual HTTP(S) URLs, with bounded
 ArrayBuffer transfers in Scramjet 2.1; WebSocket is not implemented.
 No production MCP credentials are exposed and the existing DOMBrowser
 service is unchanged. The link lives for 12 hours or until service restart.
-The client and passive mirror use distinct origins. Handoff remains
-disabled until the mirror certificate and live handoff acceptance pass.
+The client and passive mirror use distinct origins. Rollout requires valid
+certificates and acceptance of the exact candidate on the actual browser path;
+the loopback fixture is not production acceptance.
 
 To issue a link on the server:
     curl --unix-socket /run/dombrowser-client-first/control.sock \
@@ -58,16 +61,21 @@ alone. The original loopback fixture remains the deterministic handoff test.
 
 ## Server handoff and mode icons
 
-The canonical navigation bar has one settings button on the right. Settings > View mode offers Local (Scramjet), DOM, and Stream. A local handoff stops new upstream
-requests, drains existing writes, removes the local frame, and opens an
-ephemeral server context with the current URL, the complete cookie jar, and
-version-two localStorage/IndexedDB state for all observed origin/partition scopes. The server acknowledges on navigation commit;
-the initial DOM snapshot is recorded as soon as the parser reaches
-interactive. Screen is the automatic fallback until a DOM frame exists.
-The selected server mode is highlighted only after a frame is presented.
-A failed handoff recovers the local viewer only after the server confirms
-client ownership; repeated successful handoff requests return the same
-viewer URL.
+The canonical navigation bar offers Local (Scramjet), DOM, and Screen through
+its view-mode control. A Local handoff stops new upstream work and drains
+outstanding responses while keeping the original iframe attached. DAV1 prepares
+and verifies an inert Go copy containing the complete supported cookie jar,
+version-two localStorage/IndexedDB, and separately negotiated SS1 tab storage.
+Its first application navigation is deferred until the Local owner repeats the
+final synchronous seal, removes the source iframe and records retirement.
+
+The persistent Local backup remains until native activation is confirmed. An
+uncertain activation retains the exact native operation instead of creating a
+second navigation or aborting a possibly running destination. Only an explicitly
+confirmed abort of an undispatched copy may restore the attached Local source.
+Screen is the automatic fallback until a DOM frame exists; the selected server
+mode is highlighted only after a frame is presented. Repeated successful
+requests recover the same operation and viewer URL.
 
 The deployed viewer requires one tab for handoff in either direction.
 DOM and Screen share the same server executor. Choosing Scramjet prepares the
@@ -86,10 +94,15 @@ per capability, origin and native-equivalent partition. Every fetched response,
 including a pending GET, must finish its cookie persistence before the source
 snapshot is collected. See [the complete transfer contract](../../docs/transparent-storage-transfer.md).
 
-The handoff reloads the page. Arbitrary JavaScript heap, sessionStorage and
-unsaved page-only state are not serialized, and no site POST is replayed by the
-handoff mechanism. Unrepresentable storage aborts the transfer while preserving
-the source executor; it never triggers a data-discard confirmation.
+The handoff reloads the page. SS1 transfers the supported namespace of one
+physical tab, including verified historical scopes; it is not persistent
+profile storage. Arbitrary JavaScript heap, CacheStorage, complete worker state,
+active requests and arbitrary unsaved page-only state are not serialized.
+No site POST is replayed by the handoff mechanism. Unsupported or uncertain
+state preserves the source executor and never triggers a data-discard dialog.
+A preserved-source refusal is not a successful switch. In particular, Local
+terminal callbacks remain a boundary; transferring cookies and databases does
+not serialize the entire browser.
 
 ## WebMCP (shared BezBrowser adapter)
 

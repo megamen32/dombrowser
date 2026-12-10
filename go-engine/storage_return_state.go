@@ -18,10 +18,10 @@ import (
 // be serialized. Read native APIs in an isolated world, not app replacements.
 // Every editable region is conservatively retained: an empty region may be a
 // user's deletion, which a reload would reverse without a recorded baseline.
-const returnPageStateFunction = `(allowSessionStorage)=>{
+const returnPageStateFunction = `(allowSessionStorage,inspectionRoot=document)=>{
  if(document.readyState!=='complete')return 'a frame is still loading';
  if(!allowSessionStorage){try{if(sessionStorage.length)return 'sessionStorage is not transferable';}catch{return 'sessionStorage could not be inspected';}}
- const roots=[document];
+ const roots=[inspectionRoot];
  for(let i=0;i<roots.length;i++){
   for(const el of roots[i].querySelectorAll('*')){
    if(el.shadowRoot)roots.push(el.shadowRoot);
@@ -108,6 +108,9 @@ func (s *Session) validateReturnPageStateLocked() error {
 			if err == nil {
 				err = inspectReturnState(ctx, d.target.client, world.ExecutionContextID, expression)
 			}
+			if err == nil {
+				err = inspectReturnClosedRoots(ctx, d.target.client, world.ExecutionContextID, s.sessionStorageVersion == SessionStorageTransferVersion)
+			}
 			stop()
 			if err != nil {
 				return err
@@ -152,6 +155,107 @@ func inspectReturnState(ctx context.Context, client *chromedp.Target, execution 
 	}
 	if reason != "" {
 		return fmt.Errorf("%s; current session is preserved", reason)
+	}
+	return nil
+}
+
+type returnNativeDOMNode struct {
+	BackendNodeID  cdp.BackendNodeID      `json:"backendNodeId"`
+	NodeType       int                    `json:"nodeType"`
+	ShadowRootType string                 `json:"shadowRootType"`
+	Children       []*returnNativeDOMNode `json:"children"`
+	ShadowRoots    []*returnNativeDOMNode `json:"shadowRoots"`
+}
+
+// Native DOM exposes author closed roots. Resolve them into the same isolated
+// world as the ordinary form check; app shadowRoot getters cannot hide them.
+func inspectReturnClosedRoots(ctx context.Context, client *chromedp.Target, execution runtime.ExecutionContextID, allowSessionStorage bool) error {
+	group := fmt.Sprintf("DOMBrowser return form inspection %d", execution)
+	defer client.Call(ctx, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": group}, nil)
+	var document struct {
+		Result struct {
+			ObjectID runtime.RemoteObjectID `json:"objectId"`
+		} `json:"result"`
+		Exception json.RawMessage `json:"exceptionDetails"`
+	}
+	if err := client.Call(ctx, "Runtime.evaluate", map[string]any{"expression": "document", "contextId": execution, "objectGroup": group, "returnByValue": false}, &document); err != nil {
+		return fmt.Errorf("native form document could not be inspected; current session is preserved: %w", err)
+	}
+	if document.Result.ObjectID == "" || len(document.Exception) != 0 {
+		return errors.New("native form document could not be inspected; current session is preserved")
+	}
+	var tree struct {
+		Node *returnNativeDOMNode `json:"node"`
+	}
+	if err := client.Call(ctx, "DOM.describeNode", map[string]any{"objectId": document.Result.ObjectID, "depth": -1, "pierce": true}, &tree); err != nil {
+		return fmt.Errorf("native form tree could not be inspected; current session is preserved: %w", err)
+	}
+	if tree.Node == nil || tree.Node.NodeType != 9 || tree.Node.BackendNodeID == 0 {
+		return errors.New("native form tree identity is unavailable; current session is preserved")
+	}
+	nodes := []*returnNativeDOMNode{tree.Node}
+	var closed []*returnNativeDOMNode
+	for i := 0; i < len(nodes); i++ {
+		if len(nodes) > 65536 {
+			return errors.New("native form tree exceeds inspection budget; current session is preserved")
+		}
+		node := nodes[i]
+		if node == nil {
+			return errors.New("native form tree is incomplete; current session is preserved")
+		}
+		nodes = append(nodes, node.Children...)
+		for _, shadow := range node.ShadowRoots {
+			if shadow == nil {
+				return errors.New("native shadow tree is incomplete; current session is preserved")
+			}
+			switch shadow.ShadowRootType {
+			case "user-agent":
+				continue
+			case "closed":
+				closed = append(closed, shadow)
+			case "open":
+			default:
+				return errors.New("native shadow root type is unknown; current session is preserved")
+			}
+			nodes = append(nodes, shadow)
+		}
+	}
+
+	for _, root := range closed {
+		if root.BackendNodeID == 0 {
+			return errors.New("closed shadow root identity is unavailable; current session is preserved")
+		}
+		var resolved struct {
+			Object struct {
+				ObjectID runtime.RemoteObjectID `json:"objectId"`
+			} `json:"object"`
+		}
+		if err := client.Call(ctx, "DOM.resolveNode", map[string]any{"backendNodeId": root.BackendNodeID, "executionContextId": execution, "objectGroup": group}, &resolved); err != nil {
+			return fmt.Errorf("closed shadow root could not be inspected; current session is preserved: %w", err)
+		}
+		if resolved.Object.ObjectID == "" {
+			return errors.New("closed shadow root is unavailable; current session is preserved")
+		}
+		var result struct {
+			Result struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"result"`
+			Exception json.RawMessage `json:"exceptionDetails"`
+		}
+		if err := client.Call(ctx, "Runtime.callFunctionOn", map[string]any{
+			"objectId":            resolved.Object.ObjectID,
+			"functionDeclaration": "function(allow){return (" + returnPageStateFunction + ")(allow,this);}",
+			"arguments":           []map[string]any{{"value": allowSessionStorage}}, "returnByValue": true,
+		}, &result); err != nil {
+			return fmt.Errorf("closed shadow form state could not be inspected; current session is preserved: %w", err)
+		}
+		var reason string
+		if len(result.Exception) != 0 || json.Unmarshal(result.Result.Value, &reason) != nil {
+			return errors.New("closed shadow form state could not be inspected; current session is preserved")
+		}
+		if reason != "" {
+			return fmt.Errorf("%s; current session is preserved", reason)
+		}
 	}
 	return nil
 }

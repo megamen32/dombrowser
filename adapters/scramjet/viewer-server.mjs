@@ -75,8 +75,9 @@ async function body(req,limit=8*1024*1024){
 }
 let dispatcher;
 async function egress(){return dispatcher??=new ProxyAgent({uri:(await publicProxy()).url,connections:8})}
+function clientToken(req){return new RegExp('^Client ('+capabilityPattern(43)+')$').exec(req.headers.authorization||'')?.[1];}
 function auth(req){
- const token=new RegExp('^Client ('+capabilityPattern(43)+')$').exec(req.headers.authorization||'')?.[1];
+ const token=clientToken(req);
  const s=token&&sessions.get(token);
  if(!s||s.expires<=Date.now())return null;
  return s;
@@ -185,7 +186,7 @@ async function returnClient(id,data={},idleMs=0){
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
- if(s.phase!=='transferred'||s.handoff)throw Error('Browser transfer is already in progress');
+ if(s.phase!=='transferred'||s.handoff||goBackend&&s.forward?.activationState!=='activated')throw Error('Browser transfer is already in progress');
  s.handoff=true;
  try{
   s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);
@@ -225,6 +226,19 @@ async function completeReturn(req,res,s){
   return json(res,503,{error:'Browser return is still completing; staged data is retained',code:'return_pending'});
  }finally{s.handoff=false}
 }
+async function renewReturn(req,res,s){
+ const {revision,storageScope}=await body(req,8192);
+ if(!currentClient(req,res,s,{revision,storageScope}))return;
+ if(typeof revision!=='string'||!revision||revision.length>128||s.phase!=='returning'||s.returnRevision!==revision)return json(res,409,{error:'Return revision changed',code:'return_revision'});
+ if(s.returnOwner!==s.instance||storageScope!==s.returnScope)return json(res,409,{error:'Return destination changed',code:'return_scope'});
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'return_busy'});
+ s.handoff=true;
+ try{
+  await goBackend.renewHandoff(owner,s.serverId,revision);
+  return json(res,200,{renewed:true,revision,storageScope});
+ }catch{return json(res,503,{error:'Return preparation could not be renewed; staged data is retained',code:'return_pending'});}
+ finally{s.handoff=false}
+}
 async function cancelReturn(req,res,s){
  const {revision,storageScope}=await body(req,8192);
  if(!currentClient(req,res,s,{revision,storageScope}))return;
@@ -242,7 +256,7 @@ async function cancelReturn(req,res,s){
 }
 function forwardReceipt(s){
  const pending=s.forward;
- return {phase:s.phase,handoffStatus:pending.status,handoffRevision:pending.revision,handoffOwner:pending.owner,storageScope:pending.scope,retiredStorageScopes:s.retiredStorageScopes||[],...(pending.status!=='aborted'&&pending.viewerURL?{viewer_url:pending.viewerURL}:{})};
+ return {phase:s.phase,handoffStatus:pending.status,handoffRevision:pending.revision,handoffOwner:pending.owner,storageScope:pending.scope,retiredStorageScopes:s.retiredStorageScopes||[],...(pending.deferredActivationVersion===1?{deferredActivationVersion:1,handoffActivationState:pending.activationState,openOperationId:pending.operationId,openExpiresAt:pending.expires,openPayloadDigest:pending.payloadDigest,handoffRecoveryOnly:pending.recoveryOnly===true,url:pending.url}:{}),...(pending.status!=='aborted'&&pending.viewerURL?{viewer_url:pending.viewerURL}:{})};
 }
 function currentForward(req,res,s,revision,storageScope){
  if(!currentClient(req,res,s))return false;
@@ -255,6 +269,7 @@ async function completeHandoff(req,res,s){
  const {revision,storageScope}=await body(req,8192);
  if(!currentForward(req,res,s,revision,storageScope))return;
  const pending=s.forward;
+ if(pending.recoveryOnly)return json(res,409,{error:'Recovered source preparation requires cancellation before a new snapshot',code:'handoff_recovery_only'});
  if(s.phase==='transferred'&&pending.status==='completed'&&s.serverId===pending.serverId)return json(res,200,forwardReceipt(s));
  if(pending.status==='aborted')return json(res,409,{error:'Handoff was cancelled; the original page is retained',code:'handoff_aborted'});
  // An uncertain cancellation may already have closed the prepared copy.
@@ -262,30 +277,161 @@ async function completeHandoff(req,res,s){
  if(pending.status==='aborting')return json(res,503,{error:'Staged browser cancellation is still pending',code:'handoff_pending'});
  if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
  if(s.phase!=='handoff-prepared'||pending.status!=='prepared'||s.serverId!==pending.serverId)return json(res,409,{error:'Handoff revision changed',code:'handoff_revision'});
- rememberRetiredScope(s,pending.scope);
+ if(pending.deferredActivationVersion===1){
+  if(!(s.retiredStorageScopes||[]).includes(pending.scope)&&(s.retiredStorageScopes||[]).length>=64)return json(res,409,{error:'Too many pending storage retirements',code:'handoff_pending'});
+ }else rememberRetiredScope(s,pending.scope);
+ // This receipt seals a verified, inert destination. It does not authorize
+ // application execution or retirement of the persistent Local backup.
  pending.status='completed';s.phase='transferred';
  return json(res,200,forwardReceipt(s));
+}
+async function activateHandoff(req,res,s){
+ const {revision,storageScope,sourceRetired}=await body(req,8192);
+ if(!currentForward(req,res,s,revision,storageScope))return;
+ const pending=s.forward;
+ if(!goBackend||pending.deferredActivationVersion!==1||sourceRetired!==true||s.phase!=='transferred'||pending.status!=='completed')return json(res,409,{error:'Exact Local retirement is required before activation',code:'handoff_retirement'});
+ // Every repeated activation ACK rechecks the exact native target; the prior
+ // receipt may have been lost before the browser itself stopped responding.
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
+ // Sticky before the first await: even a request that never reached Go may
+ // follow physical Local retirement. Its destination must never be aborted.
+ pending.retired=true;pending.activationState='activating';s.handoff=true;
+ try{
+  const activated=await goBackend.activateForward(owner,pending.serverId);
+  if(activated.activation_state!=='activated')throw Error('Native activation is not confirmed');
+  pending.activationState='activated';rememberRetiredScope(s,pending.scope);
+  return json(res,200,forwardReceipt(s));
+ }catch{return json(res,503,{error:'Browser activation is still pending; recovery data is retained',code:'handoff_activation_pending'});}
+ finally{s.handoff=false}
 }
 async function abortHandoff(req,res,s){
  const {revision,storageScope}=await body(req,8192);
  if(!currentForward(req,res,s,revision,storageScope))return;
  const pending=s.forward;
  if(s.phase==='client'&&pending.status==='aborted')return json(res,200,forwardReceipt(s));
- if(pending.status==='completed')return json(res,409,{error:'Server browser ownership is already committed',code:'handoff_committed'});
+ if(pending.retired||pending.activationState==='activated'||pending.status==='completed'&&pending.deferredActivationVersion!==1)return json(res,409,{error:'Server browser activation may already have started',code:'handoff_committed'});
  if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
- if(s.phase!=='handoff-prepared'||!['prepared','aborting'].includes(pending.status)||s.serverId!==pending.serverId)return json(res,409,{error:'Handoff revision changed',code:'handoff_revision'});
- s.handoff=true;pending.status='aborting';
+ if(!['handoff-prepared','transferred'].includes(s.phase)||!['opening','prepared','aborting','completed'].includes(pending.status)||s.serverId!==pending.serverId)return json(res,409,{error:'Handoff revision changed',code:'handoff_revision'});
+ s.handoff=true;pending.status='aborting';s.phase='handoff-prepared';
  try{
-  const closed=await act(owner,{session_id:pending.serverId,action:'close'});
+  const closed=goBackend?(pending.serverId?await goBackend.abortForward(owner,pending.serverId):await goBackend.abortOpen(forwardIdentity(s,pending.operationId))):await act(owner,{session_id:pending.serverId,action:'close'});
   if(closed?.closed!==true)throw Error('Staged browser disposal was not confirmed');
   serverSessions.delete(pending.serverId);s.serverId=undefined;s.viewerURL=undefined;s.returnURL=undefined;s.bootstrap=undefined;
-  s.phase='client';s.url=pending.url;pending.status='aborted';
+  s.phase='client';s.url=pending.url;pending.status='aborted';pending.activationState='aborted';
   return json(res,200,forwardReceipt(s));
  }catch{return json(res,503,{error:'Staged browser cancellation is still pending; original local state is retained',code:'handoff_pending'});}
  finally{s.handoff=false}
 }
+function validOpenOperationId(value){
+ // Legacy UUIDs remain recoverable on a direct Go backend; new pool operations
+ // carry their creation time so an expired bounded journal cannot place them again.
+ return typeof value==='string'&&/^(?:op-[1-9][0-9]{12}-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+}
+function forwardIdentity(s,operationId){
+ return {open_operation_id:operationId,source_instance:s.instance,storage_scope:s.storageScope,owner_capability_digest:createHash('sha256').update(s.token).digest('hex')};
+}
+function newForward(s,operationId,url,recoveryOnly=false){
+ return {revision:operationId,operationId,owner:s.instance,scope:s.storageScope,url,status:'opening',deferredActivationVersion:1,activationState:'opening',retired:false,recoveryOnly};
+}
+function bindOpenReceipt(s,result){
+ const pending=s.forward;
+ pending.expires=result.open_expires_at;s.expires=Math.min(s.expires,result.open_expires_at);
+ if(result.open_payload_digest)pending.payloadDigest=result.open_payload_digest;
+ if(result.url)pending.url=result.url;
+ if(result.opening||result.abort_pending){
+  pending.status=pending.status==='aborting'||result.abort_pending?'aborting':'opening';pending.activationState='opening';s.phase='handoff-prepared';return;
+ }
+ pending.activationState=result.activation_state;
+ if(result.activation_state==='aborted'){
+  if(result.closed!==true)throw Error('Native disposal is not confirmed');
+  if(s.serverId)serverSessions.delete(s.serverId);
+  s.serverId=undefined;s.viewerURL=undefined;s.returnURL=undefined;s.bootstrap=undefined;s.phase='client';s.url=pending.url;pending.status='aborted';return;
+ }
+ if(s.serverId&&s.serverId!==result.session_id)serverSessions.delete(s.serverId);
+ s.serverId=result.session_id;serverSessions.set(s.serverId,s);
+ pending.serverId=result.session_id;pending.viewerURL=live.link(result.session_id);s.viewerURL=pending.viewerURL;
+ s.returnURL=undefined;s.bootstrap=undefined;s.autoReturned=false;s.nextIdleCheck=0;s.returnRevision=undefined;s.returnScope=undefined;s.returnOwner=undefined;s.restoreLeases=undefined;s.completedReturnRevision=undefined;s.completedReturnOwner=undefined;s.failedReturnRevision=undefined;s.returnFailure=undefined;
+ if(pending.retired||['activating','activated'].includes(result.activation_state)||pending.status==='completed'){
+  pending.status='completed';s.phase='transferred';
+ }else{
+  if(pending.status!=='aborting')pending.status='prepared';
+  s.phase='handoff-prepared';
+ }
+}
+async function recoverHandoff(req,res,s){
+ const token=clientToken(req),instance=req.headers['x-client-instance'];
+ if(!goBackend||!token)return json(res,401,{error:'Client recovery is not authorized'});
+ const data=await body(req,8192),{openOperationId,revision,storageScope,stage}=data;
+ if(!validOpenOperationId(openOperationId)||revision!==openOperationId||
+   typeof storageScope!=='string'||!/^[a-f0-9-]{36}$/.test(storageScope)||!['source','retiring','retired'].includes(stage)||
+   data.openPayloadDigest!==undefined&&!/^[a-f0-9]{64}$/.test(data.openPayloadDigest)||data.openExpiresAt!==undefined&&!Number.isSafeInteger(data.openExpiresAt)||
+   stage==='retired'&&(!data.openPayloadDigest||!data.openExpiresAt))
+  return json(res,s?409:401,{error:'Invalid persistent handoff identity'});
+ let url;try{url=webURL(data.url).href;}catch{return json(res,s?409:401,{error:'Invalid persistent handoff URL'});}
+ if(s){
+  if(!currentClient(req,res,s))return;
+  if(s.storageScope!==storageScope||s.forward&&s.forward.scope===storageScope&&s.forward.status!=='aborted'&&s.forward.operationId!==openOperationId)return json(res,409,{error:'Handoff source changed',code:'handoff_scope'});
+  if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
+ }else if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
+ const identity={open_operation_id:openOperationId,source_instance:instance,storage_scope:storageScope,owner_capability_digest:createHash('sha256').update(token).digest('hex')};
+ let result;
+ try{result=await goBackend.recoverOpen(identity,{expectedDigest:data.openPayloadDigest,expectedExpires:data.openExpiresAt});}
+ catch(error){
+  if(!s)return json(res,error.status===404||error.code==='handoff_open_pending'?401:503,{error:'No matching admitted browser preparation is available'});
+  // An existing admitted Local capability may seal an absent operation against
+  // a delayed original request. An unknown capability may never mint this proof.
+  if(error.status!==404||stage==='retired')return json(res,503,{error:'Browser preparation recovery is still pending',code:'handoff_open_pending'});
+  if(!s.forward||s.forward.operationId!==openOperationId)s.forward=newForward(s,openOperationId,url);s.phase='handoff-prepared';s.handoff=true;
+  try{result=await goBackend.abortOpen(identity);}
+  catch{return json(res,503,{error:'Browser preparation cancellation is still pending',code:'handoff_open_pending'});}
+  finally{s.handoff=false}
+ }
+ if(result.url&&result.url!==url)return json(res,s?409:401,{error:'Persistent handoff URL changed',code:'handoff_revision'});
+ if(!s){
+  // Native operation admission is the only authority for recreating an adapter
+  // session after a Node restart. The raw capability never leaves this process.
+  if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
+  s={token,instance,url:result.url||url,phase:'handoff-prepared',storageScope,expires:result.open_expires_at,inFlight:0,writes:0,reads:new Set()};
+  s.forward=newForward(s,openOperationId,url,true);sessions.set(token,s);
+ }else if(!s.forward||s.forward.operationId!==openOperationId)s.forward=newForward(s,openOperationId,url,true);
+ try{
+  bindOpenReceipt(s,result);
+  if(stage==='retired'){
+   if(!['prepared','activating','activated'].includes(s.forward.activationState)||!s.serverId)throw Error('Retired source has no confirmed native destination');
+   s.forward.retired=true;s.forward.status='completed';s.phase='transferred';
+  }
+  return json(res,200,forwardReceipt(s));
+ }catch{return json(res,503,{error:'Browser preparation recovery is still pending',code:'handoff_open_pending'});}
+}
+async function handoffGo(req,res,s){
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
+ if(!['client','handoff-prepared','transferred'].includes(s.phase)||s.inFlight)return json(res,409,{error:'Client still has active requests',code:'handoff_requests'});
+ const priorPhase=s.phase;s.handoff=true;if(s.phase==='client')s.phase='transferring';
+ let admitted=false;
+ try{
+  const state=await body(req),operationId=state.openOperationId;
+  if(state.storageVersion!==2||state.storageScope!==s.storageScope||!Array.isArray(state.origins)||state.sessionStorageTransferVersion!==1||!Object.hasOwn(state,'sessionStorage')||
+   !validOpenOperationId(operationId))throw Error('Versioned storage and persistent open identity are required');
+  if(s.forward&&s.forward.scope===s.storageScope&&s.forward.status!=='aborted'&&s.forward.operationId!==operationId)return json(res,409,{error:'A different preparation already owns this source',code:'handoff_revision'});
+  const url=webURL(state.url);await resolvePublic(url.hostname);
+  const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
+  const storageState=toStorageState(state,url.origin),transfer=sessionStorageTransferOf(state);
+  s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);s.chrome=chromePreferences(state.chrome)||s.chrome;
+  if(!s.forward||s.forward.operationId!==operationId)s.forward=newForward(s,operationId,url.href);
+  admitted=true;s.phase='handoff-prepared';
+  const opened=await openHandoff(owner,{url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
+  // Even a replay reads and hashes its body. A prepared receipt cannot bypass
+  // the native same-nonce/different-payload collision check.
+  bindOpenReceipt(s,opened);
+  return json(res,200,forwardReceipt(s));
+ }catch(error){
+  if(!admitted){s.phase=priorPhase;return json(res,502,{error:'Server browser handoff failed'});}
+  return json(res,error.code==='open_operation_conflict'?409:503,{...forwardReceipt(s),error:'Browser preparation is not confirmed; source and recovery data are retained',code:error.code==='open_operation_conflict'?error.code:'handoff_open_pending'});
+ }finally{s.handoff=false}
+}
 async function handoff(req,res,s){
  if(!handoffEnabled)return json(res,503,{error:'Server handoff is not enabled yet'});
+ if(goBackend)return handoffGo(req,res,s);
  if(s.phase==='transferred')return json(res,200,s.forward?forwardReceipt(s):{phase:s.phase,viewer_url:s.viewerURL});
  if(s.phase==='handoff-prepared')return json(res,200,forwardReceipt(s));
  if(s.phase!=='client'||s.inFlight)return json(res,409,{error:'Client still has active requests',code:'handoff_requests'});
@@ -293,28 +439,28 @@ async function handoff(req,res,s){
  let opened;
  try{
   const state=await body(req);
-  if(goBackend&&(state.storageVersion!==2||state.storageScope!==s.storageScope||!Array.isArray(state.origins)))throw Error('Versioned client storage and its session scope are required');
+  if(goBackend&&(state.storageVersion!==2||state.storageScope!==s.storageScope||!Array.isArray(state.origins)||state.sessionStorageTransferVersion!==1||!Object.hasOwn(state,'sessionStorage')))throw Error('Versioned persistent and tab storage with their session scope are required');
   s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);
   s.chrome=chromePreferences(state.chrome)||s.chrome;
   const url=webURL(state.url);await resolvePublic(url.hostname);
   const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
   const storageState=toStorageState(state,url.origin,{legacy:!goBackend});
   opened=await openHandoff(owner,{url:url.href},storageState,mode,state.environment,sessionStorageTransferOf(state,{legacy:!goBackend}));
-  if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff committed',new URL(opened.url).hostname);
+  if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff prepared',new URL(opened.url).hostname);
   if(s.serverId)serverSessions.delete(s.serverId);
   s.serverId=opened.session_id;s.returnURL=undefined;s.bootstrap=undefined;s.autoReturned=false;s.nextIdleCheck=0;s.returnRevision=undefined;s.returnScope=undefined;s.returnOwner=undefined;s.restoreLeases=undefined;s.completedReturnRevision=undefined;s.completedReturnOwner=undefined;s.failedReturnRevision=undefined;s.returnFailure=undefined;
   serverSessions.set(s.serverId,s);
   s.viewerURL=live.link(opened.session_id);
-  s.forward={revision:randomUUID(),owner:s.instance,scope:s.storageScope,serverId:s.serverId,viewerURL:s.viewerURL,url:url.href,status:'prepared'};
+  s.forward={revision:randomUUID(),owner:s.instance,scope:s.storageScope,serverId:s.serverId,viewerURL:s.viewerURL,url:url.href,status:'prepared',...(goBackend?{deferredActivationVersion:1,activationState:'prepared',retired:false}:{})};
   s.phase='handoff-prepared';
   return json(res,200,forwardReceipt(s));
  }catch(e){
   if(!opened&&e.opened)opened=e.opened;
   if(opened){
-   try{await act(owner,{session_id:opened.session_id,action:'close'});}
+   try{if(goBackend)await goBackend.abortForward(owner,opened.session_id);else await act(owner,{session_id:opened.session_id,action:'close'});}
    catch{
     s.serverId=opened.session_id;serverSessions.set(s.serverId,s);
-    s.forward={revision:randomUUID(),owner:s.instance,scope:s.storageScope,serverId:s.serverId,url:s.url,status:'aborting'};
+    s.forward={revision:randomUUID(),owner:s.instance,scope:s.storageScope,serverId:s.serverId,url:s.url,status:'aborting',...(goBackend?{deferredActivationVersion:1,activationState:'unverified',retired:false}:{})};
     s.phase='handoff-prepared';
     return json(res,503,{...forwardReceipt(s),error:'Staged browser cancellation is still pending; original local state is retained',code:'handoff_pending'});
    }
@@ -347,16 +493,21 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
    return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/transport','/handoff','/complete-handoff','/abort-handoff','/complete-return','/cancel-return'].includes(path))return json(res,404,{error:'Unknown client route'});
-  const s=auth(req);if(!s)return json(res,401,{error:'Client link expired or invalid'});
+  if(req.method!=='POST'||!['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  const s=auth(req);
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
+   if(path==='/recover-handoff')return await recoverHandoff(req,res,s);
+   if(!s)return json(res,401,{error:'Client link expired or invalid'});
   if(path==='/hello'){
    if(s.phase==='handoff-prepared'){
     if(!currentClient(req,res,s))return;
     return json(res,200,forwardReceipt(s));
    }
-   if(s.phase==='transferred')return json(res,200,s.forward?forwardReceipt(s):{phase:s.phase,viewer_url:s.viewerURL});
+   if(s.phase==='transferred'){
+     if(s.forward?.deferredActivationVersion===1&&s.forward.activationState!=='activated'&&!currentClient(req,res,s))return;
+     return json(res,200,s.forward?forwardReceipt(s):{phase:s.phase,viewer_url:s.viewerURL});
+    }
    if(s.handoff||(s.instance!==instance&&s.inFlight))return json(res,409,{error:'Previous client is still busy'});
    if(s.phase==='returning'){
     s.handoff=true;
@@ -365,16 +516,18 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
     finally{s.handoff=false}
    }else s.phase='client';
    s.instance=instance;
-   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,...(goBackend?{sessionStorageTransferVersion:1}:{}),clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,retiredStorageScopes:s.retiredStorageScopes||[],recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{}),...(s.forward?.status==='aborted'&&s.forward.owner===instance&&s.forward.scope===s.storageScope?{handoffRevision:s.forward.revision,handoffOwner:s.forward.owner,handoffStatus:'aborted'}:{})});
+   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,...(goBackend?{sessionStorageTransferVersion:1,deferredActivationVersion:1}:{}),clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,retiredStorageScopes:s.retiredStorageScopes||[],recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{}),...(s.forward?.status==='aborted'&&s.forward.owner===instance&&s.forward.scope===s.storageScope?{handoffRevision:s.forward.revision,handoffOwner:s.forward.owner,handoffStatus:'aborted'}:{})});
   }
-  if(path==='/complete-handoff')return completeHandoff(req,res,s);
-  if(path==='/abort-handoff')return abortHandoff(req,res,s);
-  if(path==='/complete-return')return completeReturn(req,res,s);
-  if(path==='/cancel-return')return cancelReturn(req,res,s);
+  if(path==='/complete-handoff')return await completeHandoff(req,res,s);
+  if(path==='/abort-handoff')return await abortHandoff(req,res,s);
+   if(path==='/activate-handoff')return await activateHandoff(req,res,s);
+  if(path==='/complete-return')return await completeReturn(req,res,s);
+  if(path==='/cancel-return')return await cancelReturn(req,res,s);
+   if(path==='/renew-return')return await renewReturn(req,res,s);
   if(!currentClient(req,res,s))return;
   if(path==='/transport'){if(s.phase==='client'){s.bootstrap=undefined;s.retiredStorageScopes=[];}return transport(req,res,s);}
-  return handoff(req,res,s);
- }catch(e){if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
+  return await handoff(req,res,s);
+ }catch(e){if(res.destroyed||res.writableEnded)return;if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
 });
 async function mint(req,res){
  try{

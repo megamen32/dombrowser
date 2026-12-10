@@ -6,6 +6,7 @@ metadata:
 data:
   # A third, separate credential shared by Go workers, adapter and gateway.
   DOM_GO_ENGINE_TOKEN_FILE: /run/dombrowser-secrets/engine
+  DOM_POOL_OPEN_OPERATIONS_DIR: /var/lib/dombrowser-pool/open-operations
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -43,3 +44,25 @@ spec:
           env:
             - name: DOM_GO_ENGINE_URL
               value: http://dombrowser-gateway.dombrowser.svc.cluster.local:37866
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dombrowser-gateway
+  namespace: dombrowser
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      containers:
+        - name: gateway
+          volumeMounts:
+            - name: open-operations
+              mountPath: /var/lib/dombrowser-pool
+      volumes:
+        - name: open-operations
+          persistentVolumeClaim:
+            claimName: dombrowser-open-operations

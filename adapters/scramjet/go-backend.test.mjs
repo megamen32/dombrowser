@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createHash,randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -10,10 +11,11 @@ import {createGoBackend} from './go-backend.mjs';
 const {WebSocketServer,WebSocket}=createRequire(new URL('../../engine/package.json',import.meta.url))('ws');
 const secret='test-engine-secret-'.repeat(4);
 const storage={cookies:[],origins:[]};
-async function fixture(t,{transfer}={}){
+const openIdentity=()=>({open_operation_id:randomUUID(),source_instance:randomUUID(),storage_scope:randomUUID(),owner_capability_digest:'a'.repeat(64)});
+async function fixture(t,{transfer,prepared=false}={}){
  const dir=await mkdtemp(join(tmpdir(),'dombrowser-go-adapter-'));
  const tokenFile=join(dir,'engine.token');await writeFile(tokenFile,secret,{mode:0o600});
- const calls=[],upgrades=[],control={alive:true,loseCommit:false,committed:false,transfer};
+ const calls=[],upgrades=[],control={alive:true,loseCommit:false,committed:false,transfer,activationState:'prepared',navigations:0};
  const wss=new WebSocketServer({noServer:true,handleProtocols:ps=>ps.has('dombrowser-v1')?'dombrowser-v1':false});
  const engine=http.createServer(async(req,res)=>{
   const chunks=[];for await(const c of req)chunks.push(c);
@@ -23,7 +25,23 @@ async function fixture(t,{transfer}={}){
    const b=JSON.parse(raw||'{}'),path=req.url.slice('/internal/client/'.length);
    const answer=x=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(x));
    if(control.reject?.path===path)return res.writeHead(control.reject.status,{'content-type':'application/json'}).end(control.reject.body);
-   if(path==='open'){control.alive=true;return answer({session_id:'fixture-session',url:b.url,...(b.sessionStorageTransferVersion===1&&!control.omitTransferEcho?{sessionStorageTransferVersion:1}:{})});}
+   if(path==='open'){
+     control.alive=true;control.activationState=control.unexpectedActivated?'activated':'prepared';
+     return answer({session_id:'fixture-session',url:b.url,open_operation_id:b.open_operation_id,source_instance:b.source_instance,storage_scope:b.storage_scope,owner_capability_digest:b.owner_capability_digest,open_payload_digest:createHash('sha256').update(raw).digest('hex'),open_expires_at:Date.now()+43200000,...(b.deferredActivationVersion===1?{deferredActivationVersion:1,activation_token:'private-activation-ticket',activation_state:control.activationState,storage_verified:!control.unverifiedStorage}:{}),...(b.sessionStorageTransferVersion===1&&!control.omitTransferEcho?{sessionStorageTransferVersion:1,sessionStorage:b.sessionStorage}:{})});
+    }
+    if(path==='activate'){
+     assert.equal(b.activation_token,'private-activation-ticket');
+     if(control.activationState==='prepared'){control.activationState='activated';control.navigations++;}
+     if(control.loseActivation){control.loseActivation=false;req.socket.destroy();return;}
+     return answer({session_id:b.session_id,activation_state:control.activationState});
+    }
+    if(path==='activation-status')return answer({session_id:b.session_id,activation_state:control.activationState});
+    if(path==='abort-prepared'){
+     assert.equal(b.activation_token,'private-activation-ticket');
+     if(!['prepared','aborted'].includes(control.activationState))return res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'Activation dispatch already started'}));
+     control.alive=false;control.activationState='aborted';return answer({session_id:b.session_id,activation_state:'aborted',closed:true});
+    }
+    if(path==='renew-return')return answer({renewed:true});
    if(path==='capacity')return answer({availableContexts:3});
    if(path==='status')return answer({idle:true,closed:!control.alive});
    if(path==='prepare-return')return answer({session_id:b.session_id,return_token:'test-return-ticket',url:'https://example.com/',storageState:storage,...(control.unsolicitedTransfer||(b.sessionStorageTransferVersion===1&&!control.omitTransferEcho?control.transfer:{}))});
@@ -67,15 +85,17 @@ async function fixture(t,{transfer}={}){
   await Promise.all([new Promise(r=>front.close(r)),new Promise(r=>engine.close(r))]);
   await rm(dir,{recursive:true,force:true});
  });
- await api.openHandoff('owner',{url:'https://example.com/'},storage,'dom',{language:'en-US'},transfer);
+ const admission=openIdentity();
+ await api.openHandoff('owner',{url:'https://example.com/',...admission},storage,'dom',{language:'en-US'},transfer);
+ if(!prepared)await api.activateForward('owner','fixture-session');
  const link=api.live.link('fixture-session'),token=decodeURIComponent(new URL(link).hash.slice(1));
- return {api,origin,token,calls,upgrades,control};
+ return {api,origin,token,calls,upgrades,control,admission};
 }
 test('Go adapter keeps the engine secret private and proxies exact viewer bytes',async t=>{
  const f=await fixture(t),auth={Authorization:'View '+f.token,'Content-Type':'application/json'};
  const first=f.calls.find(c=>c.path.endsWith('/open'));
  assert.equal(first.headers.authorization,'Engine '+secret);
- assert.deepEqual(JSON.parse(first.raw),{url:'https://example.com/',storageState:storage,mode:'dom',environment:{language:'en-US'},storageTransferVersion:2});
+ assert.deepEqual(JSON.parse(first.raw),{url:'https://example.com/',storageState:storage,mode:'dom',environment:{language:'en-US'},storageTransferVersion:2,deferredActivationVersion:1,...f.admission});
  const page=await (await fetch(f.origin+'/view')).text();
  assert.ok(page.includes('data-server-viewer'));assert.ok(!page.includes(secret));
  const hello=await (await fetch(f.origin+'/view-api/hello',{method:'POST',headers:auth,body:'{}'})).json();
@@ -274,8 +294,9 @@ test('Go adapter refuses a converter that discards or alters native tab state',a
 });
 test('Go adapter retires a newly opened context without the requested tab-state acknowledgement',async t=>{
  const f=await fixture(t);f.control.omitTransferEcho=true;
- await assert.rejects(f.api.openHandoff('owner',{url:'https://example.com/'},storage,'dom',undefined,tabTransfer()));
- assert.ok(f.calls.some(c=>c.path.endsWith('/expire')));
+ await assert.rejects(f.api.openHandoff('owner',{url:'https://example.com/',...openIdentity()},storage,'dom',undefined,tabTransfer()));
+ assert.ok(f.calls.some(c=>c.path.endsWith('/abort-prepared')));
+ assert.equal(f.calls.some(c=>c.path.endsWith('/expire')),false,'negotiation failure must use the native undispatched guard');
  assert.equal(f.control.alive,false);
 });
 test('Go adapter rejects unsolicited native tab state on an unnegotiated session',async t=>{
@@ -283,4 +304,67 @@ test('Go adapter rejects unsolicited native tab state on an unnegotiated session
  await assert.rejects(f.api.prepareHandoff('owner','fixture-session',(url,state,received)=>({url,state,...received})));
  assert.ok(f.calls.some(c=>c.path.endsWith('/cancel-return')));
  assert.equal(f.control.alive,true);
+});
+
+
+test('deferred native preparation blocks every Go viewer transport before explicit activation',async t=>{
+ const f=await fixture(t,{prepared:true}),auth={Authorization:'View '+f.token,'Content-Type':'application/json'};
+ assert.equal(JSON.parse(f.calls.find(c=>c.path.endsWith('/open')).raw).deferredActivationVersion,1);
+ for(const route of ['hello','return-client','rpc','events']){
+  const result=await fetch(f.origin+'/view-api/'+route,{method:'POST',headers:auth,body:JSON.stringify({name:'browser_snapshot',arguments:{session_id:'fixture-session'}})});
+  assert.equal(result.status,409,route+' must not expose or mutate a provisional target');
+  assert.ok(!(await result.text()).includes('private-activation-ticket'));
+ }
+ const failed=await new Promise(resolve=>{
+  const socket=new WebSocket(f.origin.replace('http:','ws:')+'/view-api/ws',['dombrowser-v1','view.'+f.token],{origin:f.origin});
+  socket.once('open',()=>{socket.close();resolve(false);});
+  socket.once('error',()=>resolve(true));
+ });
+ assert.equal(failed,true,'WebSocket must not bypass provisional ownership');
+ assert.equal(f.control.navigations,0);assert.equal(f.upgrades.length,0);
+ assert.equal(f.calls.some(c=>c.path.startsWith('/view-api/')),false);
+ assert.equal(f.calls.some(c=>c.path.endsWith('/prepare-return')),false);
+});
+
+test('lost activation ACK recovers the same native dispatch without a second navigation',async t=>{
+ const f=await fixture(t,{prepared:true});f.control.loseActivation=true;
+ const first=await f.api.activateForward('owner','fixture-session');
+ assert.equal(first.activation_state,'activated');
+ assert.equal((await f.api.activateForward('owner','fixture-session')).activation_state,'activated');
+ assert.equal(f.control.navigations,1);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/activate')).length,1);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/activation-status')).length,2,'a repeated confirmation checks native usability without another dispatch');
+ assert.ok(f.control.alive);
+ const hello=await fetch(f.origin+'/view-api/hello',{method:'POST',headers:{Authorization:'View '+f.token},body:'{}'});
+ assert.equal(hello.status,200);
+});
+
+test('only confirmed undispatched native preparation can be aborted',async t=>{
+ const f=await fixture(t,{prepared:true});
+ assert.deepEqual(await f.api.abortForward('owner','fixture-session'),{session_id:'fixture-session',activation_state:'aborted',closed:true});
+ assert.equal(f.control.alive,false);assert.equal(f.control.navigations,0);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/expire')).length,0);
+ const active=await fixture(t,{prepared:true});await active.api.activateForward('owner','fixture-session');
+ await assert.rejects(active.api.abortForward('owner','fixture-session'));
+ assert.equal(active.control.alive,true);assert.equal(active.control.navigations,1);
+ assert.equal(active.calls.filter(c=>c.path.endsWith('/abort-prepared')).length,0);
+});
+
+test('a provisional receipt must carry native storage verification before Local may retire',async t=>{
+ const f=await fixture(t,{prepared:true});await f.api.abortForward('owner','fixture-session');
+ f.control.unverifiedStorage=true;
+ await assert.rejects(f.api.openHandoff('owner',{url:'https://example.com/',...openIdentity()},storage));
+ assert.equal(f.control.alive,false);
+ assert.equal(f.control.navigations,0);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/abort-prepared')).length,2);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/expire')).length,0);
+});
+
+test('an incompatible already-activated receipt is retained rather than treated as a disposable copy',async t=>{
+ const f=await fixture(t,{prepared:true});await f.api.abortForward('owner','fixture-session');
+ f.control.unexpectedActivated=true;
+ await assert.rejects(f.api.openHandoff('owner',{url:'https://example.com/',...openIdentity()},storage),error=>Boolean(error.opened));
+ assert.equal(f.control.alive,true);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/abort-prepared')).length,1);
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/expire')).length,0);
 });

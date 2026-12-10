@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+
+	"github.com/chromedp/cdproto"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
@@ -268,7 +271,22 @@ func (g *pageGuard) observeStartupRequest(event *fetch.EventRequestPaused) {
 func (g *pageGuard) resumeStartupRequest(id fetch.RequestID) {
 	ctx, stop := context.WithTimeout(g.root, timeout)
 	defer stop()
-	_, _ = cdp.Call(ctx, chromedp.FromContext(g.root).Browser, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: id})
+	_ = g.continueStartupRequest(ctx, id)
+}
+
+func (g *pageGuard) continueStartupRequest(ctx context.Context, id fetch.RequestID) error {
+	_, err := cdp.Call(ctx, chromedp.FromContext(g.root).Browser, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: id})
+	// A lost acknowledgement can leave a retained ID whose browser request
+	// already continued. These exact native replies establish either no such
+	// interception job or a job no longer waiting for Fetch resolution. A
+	// timeout, target bookkeeping change or other protocol error proves neither.
+	var protocol *cdproto.Error
+	if errors.As(err, &protocol) &&
+		((protocol.Code == -32602 && protocol.Message == "Invalid InterceptionId.") ||
+			(protocol.Code == -32000 && protocol.Message == "Invalid state for continueInterceptedRequest")) {
+		return nil
+	}
+	return err
 }
 
 func (g *pageGuard) forgetStartup(id target.ID, expected *storageStartup) {
@@ -279,42 +297,90 @@ func (g *pageGuard) forgetStartup(id target.ID, expected *storageStartup) {
 		delete(g.startups, id)
 	}
 }
-func (q *storageStartupLease) release() bool {
+
+// release retains admission ownership until every captured Fetch waiter has a
+// native continuation acknowledgement. Session.mu serializes rollback attempts;
+// browser listeners may still add requests while a bounded batch is in flight.
+func (q *storageStartupLease) release() (bool, error) {
 	if q == nil {
-		return false
+		return false, nil
 	}
 	g := q.guard
-	g.mu.Lock()
-	if g.storageLeases[q.session.id] != q || q.sealed {
-		g.mu.Unlock()
-		return false
+	ctx, stop := context.WithTimeout(g.root, timeout)
+	defer stop()
+	type continued struct {
+		id  fetch.RequestID
+		err error
 	}
-	delete(g.storageLeases, q.session.id)
-	var requests []fetch.RequestID
-	for id := range q.requests {
-		requests = append(requests, id)
-	}
-	q.requests = nil
-	var held []*storageStartup
-	for _, start := range g.startups {
-		if start.held == q {
-			start.held = nil
-			held = append(held, start)
+	for {
+		g.mu.Lock()
+		if g.storageLeases[q.session.id] != q || q.sealed {
+			g.mu.Unlock()
+			return false, nil
 		}
+		// The immutable browser generation's death is native termination
+		// evidence. A local Session.Close or TargetDestroyed event is not.
+		if g.root.Err() != nil {
+			q.requests = nil
+		}
+		if len(q.requests) == 0 {
+			delete(g.storageLeases, q.session.id)
+			q.requests = nil
+			var held []*storageStartup
+			for _, start := range g.startups {
+				if start.held == q {
+					start.held = nil
+					held = append(held, start)
+				}
+			}
+			q.cancel()
+			g.mu.Unlock()
+			// ContinueRequest is a browser-side acknowledgement; release its
+			// waiters first, before asking a worker to execute. Then release
+			// startup before settling the parent freeze event, whose handler
+			// may synchronously wait for this very worker or popup.
+			for _, start := range held {
+				go g.resumeStartup(start)
+			}
+			return true, nil
+		}
+		requests := make([]fetch.RequestID, 0, len(q.requests))
+		for id := range q.requests {
+			requests = append(requests, id)
+		}
+		g.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("source worker requests could not be resumed: %w", err)
+		}
+		replies := make(chan continued, len(requests))
+		for _, id := range requests {
+			go func(id fetch.RequestID) {
+				replies <- continued{id: id, err: g.continueStartupRequest(ctx, id)}
+			}(id)
+		}
+		var result error
+		for range requests {
+			reply := <-replies
+			g.mu.Lock()
+			if reply.err == nil && g.storageLeases[q.session.id] == q {
+				delete(q.requests, reply.id)
+			}
+			g.mu.Unlock()
+			result = errors.Join(result, reply.err)
+		}
+		if result != nil {
+			g.mu.Lock()
+			disposed := g.storageLeases[q.session.id] != q
+			g.mu.Unlock()
+			if disposed {
+				return false, nil
+			}
+			return false, fmt.Errorf("source worker requests could not be resumed: %w", result)
+		}
+		// A redirect or another held startup may have added a new native
+		// request while this batch continued. Inspect it under the same lock
+		// before releasing admission, within this attempt's single deadline.
 	}
-	q.cancel()
-	g.mu.Unlock()
-	// A TargetDestroyed event does not establish that its paused Fetch ended.
-	// Rollback releases every retained request, even without a startup record.
-	for _, id := range requests {
-		go g.resumeStartupRequest(id)
-	}
-	// Release startup before resuming the parent lifecycle: window.open in a
-	// freeze handler can otherwise prevent the lifecycle command from completing.
-	for _, start := range held {
-		go g.resumeStartup(start)
-	}
-	return true
 }
 
 // Local Session.Close is not a disposal acknowledgement. Keep startup paused

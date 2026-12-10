@@ -203,8 +203,11 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 			// Close may wait for CDP. Keep the failed context accounted for,
 			// but let unrelated contexts proceed while cleanup is confirmed.
 			e.mu.Unlock()
-			_ = s.Close()
+			closeErr := s.Close()
 			e.mu.Lock()
+			if closeErr != nil {
+				return nil, &OpenCleanupError{Session: s, Err: errors.Join(err, closeErr)}
+			}
 			return nil, err
 		}
 	}
