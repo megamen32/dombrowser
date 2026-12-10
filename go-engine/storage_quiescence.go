@@ -25,6 +25,8 @@ type StorageQuiescence struct {
 	recorders       []*quiescentRecorder
 	recorderTargets map[*frameTarget]struct{}
 	recorderGroup   string
+	committed       bool
+	retirement      *CommittedRetirement
 }
 type quiescentPage struct {
 	tab     *Tab
@@ -38,17 +40,24 @@ type quiescentPage struct {
 // QuiesceStorage waits for each page's freeze event before returning. Freeze
 // handlers finish before that event promise resolves; native codec readwrite
 // transactions then read behind any IDB writes those handlers already issued.
-func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
+func (s *Session) QuiesceStorage() (*StorageQuiescence, error) { return s.quiesceStorage(false) }
+
+func (s *Session) quiesceStorage(committed bool) (*StorageQuiescence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.contextClosed() {
 		return nil, ErrClosed
 	}
+	if committed {
+		if _, err := s.committedNetwork.barrier(); err != nil {
+			return nil, err
+		}
+	}
 	startup, err := s.pages.armStorage(s)
 	if err != nil {
 		return nil, err
 	}
-	lease := &StorageQuiescence{session: s, startup: startup}
+	lease := &StorageQuiescence{session: s, startup: startup, committed: committed}
 	fail := func(err error) (*StorageQuiescence, error) {
 		rollbackErr := lease.resumeLocked()
 		if rollbackErr != nil {
@@ -59,7 +68,7 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 	if s.pendingRequestsLocked() != 0 {
 		return fail(errors.New("page requests are still active; retry storage transfer after they complete"))
 	}
-	if err := s.returnWorkersLocked(); err != nil {
+	if err := s.returnWorkersModeLocked(committed); err != nil {
 		return fail(err)
 	}
 	for tab := range s.tabs {
@@ -111,7 +120,7 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 	}
 	// Freeze handlers can create page state that the versioned payload does
 	// not carry. Refuse before the final snapshot and resume the same source.
-	if err := s.validateReturnPageStateLocked(); err != nil {
+	if err := s.validateReturnPageStateModeLocked(committed); err != nil {
 		return fail(err)
 	}
 	// Page lifecycle freezes the frame tree and its dedicated workers. The
@@ -120,7 +129,7 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 	if err := s.returnRegistrationsLocked(); err != nil {
 		return fail(err)
 	}
-	if err := s.returnWorkersLocked(); err != nil {
+	if err := s.returnWorkersModeLocked(committed); err != nil {
 		return fail(err)
 	}
 	if s.pendingRequestsLocked() != 0 {
@@ -128,6 +137,16 @@ func (s *Session) QuiesceStorage() (*StorageQuiescence, error) {
 	}
 	if err := startup.check(); err != nil {
 		return fail(err)
+	}
+	if committed {
+		if _, err := s.committedNetwork.barrier(); err != nil {
+			return fail(err)
+		}
+	}
+	if committed {
+		if err := s.committedNetwork.preparePrefix(lease); err != nil {
+			return fail(err)
+		}
 	}
 	return lease, nil
 }
@@ -164,6 +183,9 @@ func awaitStorageFreeze(ctx context.Context, client *chromedp.Target, world runt
 }
 
 func (s *Session) returnWorkersLocked() error {
+	return s.returnWorkersModeLocked(false)
+}
+func (s *Session) returnWorkersModeLocked(committed bool) error {
 	ctx, stop := s.contextTimeout()
 	defer stop()
 	result, err := cdp.Call(ctx, chromedp.FromContext(s.root).Browser, target.GetTargets, target.GetTargetsParams{})
@@ -171,7 +193,7 @@ func (s *Session) returnWorkersLocked() error {
 		return err
 	}
 	for _, info := range result.TargetInfos {
-		if info.BrowserContextID == s.id && (info.Type == "service_worker" || info.Type == "shared_worker") {
+		if info.BrowserContextID == s.id && (info.Type == "service_worker" || info.Type == "shared_worker" || committed && info.Type == "worker") {
 			return errors.New("independent browser workers are still active; retry storage transfer after they stop")
 		}
 	}
@@ -190,6 +212,9 @@ func (q *StorageQuiescence) Resume() error {
 	return q.resumeLocked()
 }
 func (q *StorageQuiescence) resumeLocked() error {
+	if q.retirement != nil {
+		return errors.New("committed source retirement cannot restore its live realm")
+	}
 	s := q.session
 	released, startupErr := q.startup.release()
 	if startupErr != nil {

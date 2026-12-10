@@ -108,7 +108,7 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed || c.client != st.handoff || st.activationPending() {
+	if st.closed || c.client != (st.handoff || st.adapterOwned) || st.activationPending() {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}
@@ -149,6 +149,7 @@ type canonicalPixels struct {
 	Full     bool              `json:"full"`
 }
 type canonicalFrame struct {
+	AllowedModes     []string          `json:"allowedModes"`
 	SessionID        string            `json:"session_id"`
 	Generation       uint64            `json:"generation"`
 	URL              string            `json:"url"`
@@ -239,14 +240,18 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 		return f, err
 	}
 	port := viewPort{info.Width, info.Height}
-	f = canonicalFrame{SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f = canonicalFrame{AllowedModes: st.allowedModes(), SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
 	f.NativeMedia = s.engine.NativeMediaEnabled()
 	f.ResourceRevision = t.ResourceRevision()
 	if f.Events == nil {
 		f.Events = []json.RawMessage{}
 	}
 	// The history decodes only this wire batch. Unsent events stay compressed.
-	if b.Ready && !v.forcePixels {
+	fullPixels, err := st.modes.fullPixels(v.forcePixels, b.Ready)
+	if err != nil {
+		return f, err
+	}
+	if !fullPixels {
 		// Draw only the real graphical regions on top of the DOM mirror.
 		regions, err := t.PixelRegions()
 		if err == nil {
@@ -431,7 +436,7 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 			viewError(w, err)
 			return true
 		}
-		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u}})
+		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u, "allowedModes": st.allowedModes(), "server_only": !st.handoff}})
 		return true
 	case "/view-api/rpc":
 		var req struct {
@@ -520,6 +525,14 @@ type viewArgs struct {
 var domRef = regexp.MustCompile(`^(\d+)\.d(\d+)$`)
 
 func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
+	if a.Action == "display" {
+		if a.Value == "" {
+			return nil, errors.New("invalid display mode")
+		}
+		if _, err := st.modes.nativeMode(a.Value); err != nil {
+			return nil, err
+		}
+	}
 	if st.profile != "" {
 		st.profileDirty = true
 	}

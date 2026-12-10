@@ -2,12 +2,12 @@
 // token from the URL fragment (never sent to the server in a request line),
 // pushes the mirror over SSE and falls back to polling the same RPC.
 (() => {
- let token=decodeURIComponent(location.hash.slice(1));
- if(document.body.hasAttribute('data-three-modes'))try{
-  if(token)sessionStorage.setItem('dombrowser:view-token',token);
-  else token=sessionStorage.getItem('dombrowser:view-token')||'';
+ let token=decodeURIComponent(location.hash.slice(1)),tokenRetained=!token;
+ try{
+  if(token){sessionStorage.setItem('dombrowser:view-token',token);tokenRetained=sessionStorage.getItem('dombrowser:view-token')===token;}
+  else{token=sessionStorage.getItem('dombrowser:view-token')||'';tokenRetained=true;}
  }catch{}
- history.replaceState(null,'',location.pathname);
+ if(tokenRetained)history.replaceState(null,'',document.body.dataset.canonicalEntry||location.pathname);
  let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false;
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
  const error=e=>{const el=document.querySelector('#error');if(el)el.textContent=' '+(e?.message||String(e));};
@@ -57,8 +57,10 @@
   });
  }
  function resumeLocal(hello){
+  globalThis.DOMBrowserModes?.restrict(hello.structuredContent?.allowedModes);
   const url=hello.structuredContent?.return_url;
   if(!url)return false;
+  if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
   stop();location.replace(url);return true;
  }
  async function startStream(){
@@ -100,6 +102,7 @@
   subscribe(fn){listener=fn;},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
   async returnClient(){
+   if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
    const payload={recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
    const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify(payload),cache:'no-store'});
    const result=await r.json();

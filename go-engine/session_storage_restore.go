@@ -95,6 +95,8 @@ func (s *Session) restoreTabSessionStorageScope(id target.ID, scope StorageOrigi
 	if err != nil {
 		return err
 	}
+	untrust := s.committedNetwork.trust(urls)
+	defer untrust()
 	root := &storageScopeTarget{ready: make(chan struct{}), frames: make(map[cdp.FrameID]storageScopeFrame)}
 	// This control context must detach, not close the native target that will
 	// become the destination application tab after all scopes have been seeded.

@@ -5,6 +5,7 @@
   const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
   const threeModes=document.body.hasAttribute('data-three-modes'),domButton=document.querySelector('#mode-dom'),localButton=document.querySelector('#mode-scramjet');
   if(threeModes){localButton.disabled=true;localButton.title='Scramjet: вернуть управление клиенту';}
+  const modePolicy=globalThis.DOMBrowserModes,modeAllowed=mode=>modePolicy?.allows(mode)!==false;
   let returningClient=false;
   const startPage=threeModes?globalThis.DOMBrowserHome:null;
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
@@ -150,7 +151,9 @@
     if(result.isError)throw Error(result.content?.[0]?.text||'Ошибка браузера');
     return result;
   }
-  function fail(e){error.textContent=' '+(e.message||String(e));const navigation=globalThis.DOMBrowserNavigation;if(navigation?.current()!=null)navigation.finish(navigation.current(),error.textContent,true);}
+  // Navigation completion belongs to action()'s captured ticket. An older
+  // queued input failure must never finish the currently visible navigation.
+  function fail(e){error.textContent=' '+(e.message||String(e));}
   let pushMode=false,transportEpoch=0;
   function setTransport(mode){
     const value=mode==='push';if(value===pushMode)return;
@@ -240,6 +243,7 @@
     void api.register(context,driver).then(reg=>{webRegistration=reg;window.addEventListener('pagehide',()=>reg.dispose(),{once:true})}).catch(e=>console.warn('WebMCP registration failed:',e.message)).finally(()=>{webRegistering=false});
   }
   function attach(result){
+    modePolicy?.restrict(result?.structuredContent?.allowedModes);
     const id=result?.structuredContent?.session_id;
     if(!id||id===session)return;
     cancelDisplay();lastDisplayFrame=null;displayError='';domReady=false;domPresentation=null;
@@ -610,11 +614,11 @@
   }
   function renderDisplayStatus(){
     const busy=Boolean(displayRequest)||returningClient||globalThis.DOMBrowserNavigation?.current()!=null;
-    displayButton.disabled=busy;
+    displayButton.disabled=busy||!modeAllowed(threeModes?'pixels':lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
     displayButton.setAttribute('aria-busy',String(Boolean(displayRequest)&&(!threeModes||displayRequest.mode==='pixels')));
-    if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
+    if(threeModes){domButton.disabled=busy||!modeAllowed('dom');domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
     if(threeModes){
-      localButton.disabled=busy||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly');
+      localButton.disabled=busy||!modeAllowed('scramjet')||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly');
       localButton.setAttribute('aria-busy',String(returningClient));
     }
     displayButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='pixels'));
@@ -653,6 +657,7 @@
     if(!session||displayRequest||disposed||returningClient)return;
     startPage?.hide();
     const id=session,mode=requested||(lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
+    if(!modeAllowed(mode)){error.textContent=' Этот режим отключён в приложении';return;}
     if(requested&&lastDisplayFrame?.mode===mode)return;
     displayError='';error.textContent='';
     const request={mode,revision:null,timer:null};
@@ -672,6 +677,8 @@
     }catch(e){if(displayRequest===request)finishDisplay(e.message||'Ошибка переключения режима');}
   }
   function show(batch){
+    modePolicy?.restrict(batch.allowedModes);
+    if(!modeAllowed(batch.fallback?'pixels':'dom')){fail(Error('Сервер прислал отключённый режим просмотра'));return;}
     if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
     nativeMedia=Boolean(batch.native_media);mediaOrigin=batch.resourceOrigin||'';
     updateSurface(batch);
@@ -742,8 +749,9 @@
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session){if(startPage?.visible()){startPage.hide();if(name==='back')return}action({action:name});}});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
+  modePolicy?.subscribe(renderDisplayStatus);
   async function returnToClient(){
-    if(returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
+    if(!modeAllowed('scramjet')||returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
     startPage?.hide();returningClient=true;root.inert=true;
     document.querySelector('#tabbar').inert=true;address.disabled=true;error.textContent='';renderDisplayStatus();
     try{

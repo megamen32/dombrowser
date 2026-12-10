@@ -1,3 +1,4 @@
+import './legacy-mode-policy.mjs';
 import {pixelGeometry} from './pixel-geometry.mjs';
 import {capability} from './pool-worker.mjs';
 import {browserCapacity} from './admission.mjs';

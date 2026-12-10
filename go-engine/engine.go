@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,8 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
+	traceMu            sync.Mutex
+	committedTrace     *committedTrace
 	mu                 sync.Mutex
 	parent             context.Context
 	chrome             string
@@ -44,6 +47,7 @@ type Engine struct {
 	helperLimit        int
 	helperCleanup      *helperCleanup
 	fixtures           map[string][]byte
+	fixtureResources   map[string]FixtureResource
 	recorder           string
 	allowPublic        bool
 	webProxy           *publicProxy
@@ -82,30 +86,32 @@ type Session struct {
 	public                bool
 	allowedOrigins        map[string]struct{}
 	sessionStorageVersion int
+	committedNetwork      *committedNetwork
 }
 
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
-	session        *Session
-	rewriter       *resourceRewriter
-	helperOwner    *helperOwner
-	bootstrap      *popupBootstrap
-	activity       tabActivity
-	sessionStorage *tabSessionStorage
-	lifecycleOnce  sync.Once
-	lifecycle      *tabLifecycle
-	frames         *frameRegistry
-	assetCapture   *resourceCapture
-	ctx            context.Context
-	cancel         func()
-	mirror         history
-	lastRefresh    time.Time
-	recorderQueue  *recorderQueue
-	nativeMedia    map[int64]nativeMediaReady
-	resourceToken  string
-	assetSlots     chan struct{}
-	width, height  int64
+	committedCreated bool
+	session          *Session
+	rewriter         *resourceRewriter
+	helperOwner      *helperOwner
+	bootstrap        *popupBootstrap
+	activity         tabActivity
+	sessionStorage   *tabSessionStorage
+	lifecycleOnce    sync.Once
+	lifecycle        *tabLifecycle
+	frames           *frameRegistry
+	assetCapture     *resourceCapture
+	ctx              context.Context
+	cancel           func()
+	mirror           history
+	lastRefresh      time.Time
+	recorderQueue    *recorderQueue
+	nativeMedia      map[int64]nativeMediaReady
+	resourceToken    string
+	assetSlots       chan struct{}
+	width, height    int64
 }
 
 type Snapshot struct {
@@ -264,7 +270,11 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap, 
 			owner.close()
 		}
 	}()
-	t := &Tab{helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	// The baseline receipt is supplied only by NewTabWithSessionStorage after
+	// creating, restoring and verifying this unpublished scriptless native tab.
+	// An adopted popup has no such receipt and remains an untrusted app realm.
+	knownInitialBlank := existing == "" || (bootstrap == nil && s.sessionStorageVersion == SessionStorageTransferVersion && len(sessionStorageBaseline) == 1 && sessionStorageBaseline[0] != nil)
+	t := &Tab{committedCreated: knownInitialBlank, helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
 	if s.sessionStorageVersion == SessionStorageTransferVersion {
 		var initial *SessionStorageState
 		if len(sessionStorageBaseline) > 0 {
@@ -361,6 +371,7 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap, 
 	if t.recorderQueue != nil && t.helperOwner.beginWorker() {
 		go t.processMirror()
 	}
+	s.committedNetwork.addTab(t)
 	ready = true
 	return t, nil
 }
@@ -375,6 +386,28 @@ func (t *Tab) answerOn(parent context.Context, client cdp.Session, p *fetch.Even
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+
+	if _, configured := t.session.engine.fixtureResources[p.Request.URL]; configured {
+		byteRange := ""
+		for name, value := range p.Request.Headers {
+			if strings.EqualFold(name, "Range") {
+				byteRange, _ = value.(string)
+			}
+		}
+		if response, ok := t.session.engine.fixtureResponse(p.Request.URL, p.Request.Method, byteRange); ok && !t.session.public {
+			headers := make([]*fetch.HeaderEntry, 0, len(response.headers))
+			for name, value := range response.headers {
+				headers = append(headers, &fetch.HeaderEntry{Name: name, Value: value})
+			}
+			if _, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID: p.RequestID, ResponseCode: int64(response.status), ResponseHeaders: headers, Body: response.body,
+			}); err == nil {
+				return
+			}
+		}
+		_, _ = cdp.Call(ctx, client, fetch.FailRequest, fetch.FailRequestParams{RequestID: p.RequestID, ErrorReason: network.ErrorReasonBlockedByClient})
+		return
+	}
 
 	if body, ok := t.session.engine.fixtures[p.Request.URL]; ok && p.Request.Method == "GET" {
 		_, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
@@ -538,6 +571,9 @@ func (s *Session) Close() error {
 				err = nil
 			}
 		}
+	}
+	if err == nil || s.root.Err() != nil {
+		s.committedNetwork.close()
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

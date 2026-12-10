@@ -17,6 +17,7 @@ import (
 const maxClientOpenOperations = 1024
 
 type clientOpenOperation struct {
+	serverOnly                                     bool // immutable after registration; ordinary native creation, no Local source
 	mu                                             sync.Mutex
 	id, source, scope, owner, digest, url          string
 	sessionVersion                                 int
@@ -88,30 +89,30 @@ func (op *clientOpenOperation) base() map[string]any {
 	return out
 }
 func (s *stage) pruneClientOpensLocked() {
-	for id, op := range s.clientOpens {
-		if time.Now().After(op.expires) {
-			delete(s.clientOpens, id)
-			delete(s.clientOpenTerminals, id)
-		}
-	}
+	s.pruneClientOpensAtLocked(time.Now())
 }
 func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any, int, error) {
+	mode, modeErr := s.modes.nativeMode(a.Mode)
+	if modeErr != nil {
+		return nil, http.StatusForbidden, modeErr
+	}
+	a.Mode = mode
 	if !validClientOpenBinding(a) {
 		return nil, 400, errors.New("invalid persistent open operation identity")
 	}
-	expires, code, err := clientOpenExpiry(a.OpenOperationID, time.Now())
-	if err != nil {
-		return nil, code, err
-	}
 	encoded := hex.EncodeToString(digest[:])
 	s.mu.Lock()
-	s.pruneClientOpensLocked()
+	expires, code, err := s.admitClientOpenLocked(a.OpenOperationID, time.Now())
+	if err != nil {
+		s.mu.Unlock()
+		return nil, code, err
+	}
 	previous := s.clientOpens[a.OpenOperationID]
 	if previous != nil {
 		s.mu.Unlock()
 		previous.mu.Lock()
 		defer previous.mu.Unlock()
-		if !previous.binding(a) || (previous.digest != "" && previous.digest != encoded) {
+		if previous.serverOnly || !previous.binding(a) || (previous.digest != "" && previous.digest != encoded) {
 			return map[string]any{"code": "open_operation_conflict"}, 409, errors.New("open operation payload or owner changed")
 		}
 		return s.openOperationReplyLocked(previous)
@@ -126,7 +127,7 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 	}
 	s.clientOpens[op.id] = op
 	s.mu.Unlock()
-	id, st, err := s.createWithActivationPolicy(false, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, true)
+	id, st, err := s.createWithCommittedActivationPolicy(false, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, true, a.CommittedStorageTransferVersion)
 	op.mu.Lock()
 	if err != nil {
 		op.failure = err.Error()
@@ -168,6 +169,9 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 }
 
 func (s *stage) openOperationReplyLocked(op *clientOpenOperation) (map[string]any, int, error) {
+	if op.serverOnly {
+		return nil, 409, errors.New("ordinary launch requires its exact server operation route")
+	}
 	out := op.base()
 	if !op.ready {
 		out["opening"] = true
@@ -250,11 +254,11 @@ func (s *stage) openOperationStatus(a clientRequest) (map[string]any, int, error
 	if !validClientOpenID(a.OpenOperationID) {
 		return nil, 400, errors.New("invalid open operation identity")
 	}
-	if _, code, err := clientOpenExpiry(a.OpenOperationID, time.Now()); err != nil {
+	s.mu.Lock()
+	if _, code, err := s.admitClientOpenLocked(a.OpenOperationID, time.Now()); err != nil {
+		s.mu.Unlock()
 		return nil, code, err
 	}
-	s.mu.Lock()
-	s.pruneClientOpensLocked()
 	op := s.clientOpens[a.OpenOperationID]
 	s.mu.Unlock()
 	if op == nil {
@@ -268,12 +272,12 @@ func (s *stage) abortOpenOperation(a clientRequest) (map[string]any, int, error)
 	if !validClientOpenBinding(a) {
 		return nil, 400, errors.New("invalid open operation owner")
 	}
-	expires, code, err := clientOpenExpiry(a.OpenOperationID, time.Now())
+	s.mu.Lock()
+	expires, code, err := s.admitClientOpenLocked(a.OpenOperationID, time.Now())
 	if err != nil {
+		s.mu.Unlock()
 		return nil, code, err
 	}
-	s.mu.Lock()
-	s.pruneClientOpensLocked()
 	op := s.clientOpens[a.OpenOperationID]
 	if op == nil {
 		if len(s.clientOpens) >= maxClientOpenOperations {
@@ -289,7 +293,7 @@ func (s *stage) abortOpenOperation(a clientRequest) (map[string]any, int, error)
 	s.mu.Unlock()
 	op.mu.Lock()
 	defer op.mu.Unlock()
-	if !op.binding(a) {
+	if op.serverOnly || !op.binding(a) {
 		return map[string]any{"code": "open_operation_conflict"}, 409, errors.New("open operation owner changed")
 	}
 	out := op.base()
@@ -378,15 +382,27 @@ func writeOpenOperation(w http.ResponseWriter, result map[string]any, code int, 
 // stage.mu is held, and the caller has already confirmed native disposal.
 // Keep only bounded terminal metadata, never a closed Session/DOM/SS payload.
 func (s *stage) rememberOpenTerminalLocked(st *session) {
-	if st.openOperationID == "" || st.activation == nil || s.clientOpens[st.openOperationID] == nil {
+	op := s.clientOpens[st.openOperationID]
+	if st.openOperationID == "" || op == nil {
 		return
+	}
+	state := ""
+	if op.serverOnly {
+		if !st.closed || !st.adapterOwned || st.handoff || st.mcpOwned {
+			return
+		}
+		state = "aborted"
+	} else {
+		if st.activation == nil {
+			return
+		}
+		state = st.activation.state
+		if state == "prepared" || state == "aborting" {
+			state = "aborted"
+		}
 	}
 	if s.clientOpenTerminals == nil {
 		s.clientOpenTerminals = map[string]clientOpenTerminal{}
-	}
-	state := st.activation.state
-	if state == "prepared" || state == "aborting" {
-		state = "aborted"
 	}
 	s.clientOpenTerminals[st.openOperationID] = clientOpenTerminal{state: state}
 }

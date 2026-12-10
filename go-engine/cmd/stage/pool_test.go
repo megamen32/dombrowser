@@ -112,3 +112,37 @@ func TestPoolStatusInstanceChangesAcrossWorkerStarts(t *testing.T) {
 		t.Fatal("new worker reused its previous instance identity")
 	}
 }
+
+func TestPoolStatusDoesNotAdvertisePoisonedTransferJournal(t *testing.T) {
+	f := newTransferFixture(t, 2)
+	env := map[string]string{"DOM_MIRROR_ROUTE_ID": "a-m", "DOM_POOL_SECRET_FILE": "test.pool"}
+	cfg, err := poolConfigFromEnv(func(k string) string { return env[k] }, func(string) ([]byte, error) { return []byte(strings.Repeat("s", 32)), nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.transferJournalID = f.store.JournalID()
+	s := &stage{pool: cfg, transfers: f.store, sessions: map[string]*session{}}
+	sample := func() map[string]any {
+		r := httptest.NewRequest("GET", "/internal/pool/status", nil)
+		r.Header.Set("Authorization", "Pool "+strings.Repeat("s", 32))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("pool status %d", w.Code)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := sample(); got["committedStorageTransferVersion"] != float64(1) {
+		t.Fatalf("healthy journal was not advertised: %v", got)
+	}
+	f.store.mu.Lock()
+	f.store.failed = errors.New("uncertain fsync result")
+	f.store.mu.Unlock()
+	if got := sample(); got["committedStorageTransferVersion"] != nil || got["transferJournalId"] != nil {
+		t.Fatalf("poisoned journal still advertises recoverable transfers: %v", got)
+	}
+}

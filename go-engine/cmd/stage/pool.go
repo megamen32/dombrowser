@@ -13,9 +13,11 @@ import (
 )
 
 type poolConfig struct {
-	routeID      string
-	instanceID   string
-	secretDigest [32]byte
+	routeID           string
+	instanceID        string
+	transferJournalID string
+	secretDigest      [32]byte
+	displayModes      *displayModes
 }
 
 func poolConfigFromEnv(getenv func(string) string, readFile func(string) ([]byte, error)) (poolConfig, error) {
@@ -74,12 +76,21 @@ func (p poolConfig) serveStatus(w http.ResponseWriter, r *http.Request, capacity
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Version    int    `json:"version"`
-		RouteID    string `json:"routeId"`
-		InstanceID string `json:"instanceId"`
-		Kind       string `json:"kind"`
+		Version                         int      `json:"version"`
+		RouteID                         string   `json:"routeId"`
+		InstanceID                      string   `json:"instanceId"`
+		ServerOpenVersion               int      `json:"serverOpenVersion"`
+		AllowedModes                    []string `json:"allowedModes"`
+		TransferJournalID               string   `json:"transferJournalId,omitempty"`
+		CommittedStorageTransferVersion int      `json:"committedStorageTransferVersion,omitempty"`
+		Kind                            string   `json:"kind"`
 		engine.BrowserCapacity
-	}{Version: 1, RouteID: p.routeID, InstanceID: p.instanceID, Kind: "mcp", BrowserCapacity: capacity()})
+	}{Version: 1, RouteID: p.routeID, InstanceID: p.instanceID, ServerOpenVersion: 1, AllowedModes: p.displayModes.allowedModes(), TransferJournalID: p.transferJournalID, CommittedStorageTransferVersion: func() int {
+		if p.transferJournalID != "" {
+			return committedStorageTransferVersion
+		}
+		return 0
+	}(), Kind: "mcp", BrowserCapacity: capacity()})
 	return true
 }
 

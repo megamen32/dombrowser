@@ -47,7 +47,21 @@ export function transformCookieAsset(assetPath, rawSource) {
       'e.context.cookieJar.setCookies(o,r.url,r.cookieContext),n.push({url:r.url,cookie:o,cookieContext:r.cookieContext})');
     replace('await e.sendSetCookie(n,{destination:r.destination})',
       'await e.sendSetCookie(n,{destination:r.destination,cookieScope:' + call + 'jarScope(e.context.cookieJar)})');
-    replace('async handleFetch(e){return(0,o.A4)(this,e)}','async handleFetch(e){return '+call+'track((async()=>{await '+call+'beforeRequest(this.context.cookieJar);return(0,o.A4)(this,e)})(),'+call+'jarScope(this.context.cookieJar))}');
+    replace('async handleFetch(e){return(0,o.A4)(this,e)}','async handleFetch(e){return '+call+'receiveNativeRequest('+call+'jarScope(this.context.cookieJar),e,()=>'+call+'track((async()=>{await '+call+'beforeRequest(this.context.cookieJar);return(0,o.A4)(this,e)})(),'+call+'jarScope(this.context.cookieJar)))}');
+    replace('e.Proxy("fetch",{apply(t){if(e.box.instanceof(t.args[0],"Request"))return;let r=(0,n.Qf)(t.args[0]);t.args[0]=e.rewriteUrl(r,o(t.args[1]))}})',
+      'e.Proxy("fetch",{apply(t){if(e.box.instanceof(t.args[0],"Request")){'+call+'untrackedNativeRequest('+call+'scope,"fetch Request object");return}let r=(0,n.Qf)(t.args[0]);t.args[0]='+call+'rewriteAdmittedRequest(e,r,o(t.args[1]));'+call+'dispatchNativeRequest('+call+'scope,t,0,"fetch")}})');
+    replace('t.args[1]&&(t.args[1]=e.rewriteUrl(t.args[1])),void 0===t.args[2]&&(t.args[2]=!0),t.this[i]=t.args',
+      't.args[1]&&(t.args[1]='+call+'rewriteAdmittedRequest(e,t.args[1])),void 0===t.args[2]&&(t.args[2]=!0),'+call+'prepareNativeXHR('+call+'scope,t),t.this[i]=t.args');
+    replace('let o=t.this[i];if(!o||o[2])return;if(!e.getFlag("syncxhr"))',
+      'let o=t.this[i];if(!o||o[2]){'+call+'dispatchNativeXHR('+call+'scope,t);return}if(!e.getFlag("syncxhr"))');
+    replace('e.Proxy("Navigator.prototype.sendBeacon",{apply(t){let r=(0,i.Qf)(t.args[0]);t.args[0]=e.rewriteUrl(r)}})',
+      'e.Proxy("Navigator.prototype.sendBeacon",{apply(t){let r=(0,i.Qf)(t.args[0]);t.args[0]='+call+'rewriteAdmittedRequest(e,r);'+call+'dispatchNativeRequest('+call+'scope,t,0,"beacon")}})');
+    replace('e.Proxy(\"CSSStyleSheet.prototype.insertRule\",{apply(t){',
+      call+'installTerminalStyleSinks(e),e.Proxy(\"CSSStyleSheet.prototype.insertRule\",{apply(t){');
+    replace('function o(e,t,r){return a(\"rewrite\",e,t,r)}',
+      'function o(e,t,r){'+call+'noteNativeRewrite(t,undefined,\"CSS\");return a(\"rewrite\",e,t,r)}');
+    replace('function c(e,t,r,s){if(e=(0,o.Qf)(e),(0,o.Yl)(e,\"javascript:\"))',
+      'function c(e,t,r,s){if(e=(0,o.Qf)(e),'+call+'noteNativeRewrite(t,s),(0,o.Yl)(e,\"javascript:\"))');
     return source + '\n' + bridge;
   }
   if (assetPath === '/controller/controller.api.js') {
@@ -88,8 +102,8 @@ export function transformCookieAsset(assetPath, rawSource) {
     return source;
   }
   if (assetPath === '/controller/controller.inject.js') {
-    replace('await this.rpc.call("sendSetCookie",{cookies:e.map(', 'await '+call+'trackWrite(this.rpc.call("sendSetCookie",{cookies:e.map(');
-    replace('options:t})}}let c=', 'options:t}),'+call+'scope)}}let c=');
+    replace('await this.rpc.call("sendSetCookie",{cookies:e.map(', 'const p={cookies:e.map(');
+    replace('options:t})}}let c=', 'options:t};await '+call+'submitCookieMutation('+call+'scope,p,()=>'+call+'trackWrite(this.rpc.call("sendSetCookie",p),'+call+'scope))}}let c=');
     replace('function l(e){if(i.pX in globalThis)',
       'function l(e){' + call + 'configure({scope:e.cookieScope});if(i.pX in globalThis)');
     replace('this.global=e,this.init=t;const o=new MessageChannel;',

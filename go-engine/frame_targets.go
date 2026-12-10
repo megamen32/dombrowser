@@ -153,6 +153,7 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 	if t.ctx == nil || t.ctx.Err() != nil || ref == nil {
 		return
 	}
+	t.session.committedNetwork.frameEvent(t, ref, event)
 	// Native completion remains authoritative even if this frame owner was
 	// retired between request start and completion. Do not retain a finished
 	// request forever merely because its document is no longer current.
@@ -361,6 +362,9 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 	if err := t.enableLifecycleObserver(ctx, c); err != nil {
 		return err
 	}
+	if err := t.seedCommittedRenderer(ctx, c); err != nil {
+		return err
+	}
 	controlOwned := false
 	if t.bootstrap != nil && t.frames != nil {
 		select {
@@ -408,7 +412,12 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 	// Only iframe instrumentation creates a second managed session; workers
 	// retain this original waiter to fence their initial script fetch.
 	flat := false
-	_, err := cdp.Call(ctx, c, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: target.Filter{{Type: "iframe"}, {Type: "service_worker"}, {Type: "shared_worker"}, {Exclude: true}}})
+	filter := target.Filter{{Type: "iframe"}, {Type: "service_worker"}, {Type: "shared_worker"}}
+	if t.session.committedNetwork != nil {
+		filter = append(filter, target.Filter{{Type: "worker"}}...)
+	}
+	filter = append(filter, target.Filter{{Exclude: true}}...)
+	_, err := cdp.Call(ctx, c, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: filter})
 	return err
 }
 func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarget) {

@@ -2,6 +2,7 @@
 (()=>{
 const status=document.querySelector('#state'),error=document.querySelector('#error'),foot=document.querySelector('.foot'),root=document.querySelector('#surface'),address=document.querySelector('#address'),display=document.querySelector('#display'),tabbar=document.querySelector('#tabbar'),select=document.querySelector('#tabs');
 const localButton=document.querySelector('#mode-scramjet'),domButton=document.querySelector('#mode-dom');
+const modePolicy=globalThis.DOMBrowserModes,modeAllowed=mode=>modePolicy?.allows(mode)!==false;
 let transferMode=null;
 const startPage=globalThis.DOMBrowserHome,iconAttempts=new Set();
 localButton.setAttribute('aria-pressed','true');
@@ -9,6 +10,7 @@ localButton.title='Scramjet: локальный браузер';
 domButton.disabled=display.disabled=true;
 const navigation=globalThis.DOMBrowserNavigation,sessionKey='dombrowser:client-session:v1';
 let token='',rememberedURL='';
+const returnSourceSessionId=new URLSearchParams(location.search).get('return')||'';
 try{token=decodeURIComponent(location.hash.slice(1))}catch{}
 const suppliedToken=token;
 try{
@@ -16,7 +18,7 @@ try{
  if(!token&&typeof saved?.token==='string'){token=saved.token;rememberedURL=typeof saved.url==='string'?saved.url:'';}
  if(token)sessionStorage.setItem(sessionKey,JSON.stringify({token,url:rememberedURL}));
 }catch{}
-history.replaceState(null,'',location.pathname);
+history.replaceState(null,'',location.pathname+location.search);
 window.addEventListener('hashchange',()=>{if(location.hash.length>1)location.reload()});
 function rememberClientURL(url){
  try{sessionStorage.setItem(sessionKey,JSON.stringify({token,url}))}catch{}
@@ -30,6 +32,7 @@ function failNavigation(tab,message){
  tab.navigationError=true;navigation?.finish(tab.navigationTicket,message,true);
 }
 let storageBridge,storageScope,cookieState,canonicalTabStorage,sessionStorageTransferVersion=0,deferredActivationVersion=0,forwardRecoveryKey='';
+let committedStorageTransferVersion=0,committedRecoveryKey='',committedRuntime,committedJournal,committedNetworkOwner,committedDOMFenceFactory,committedReturnRuntime,committedReturnCoordinator;
 const validScope=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const retirementPrefix='dombrowser:retired-storage:v2:';
 const retiringCurrent=new Set();
@@ -38,9 +41,9 @@ let controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false
 const tabs=[];
 const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':message;error.textContent=failed?message:'';foot.hidden=hide&&!failed;document.body.dataset.phase=phase};
 const setPhase=(next,message)=>{
- phase=next;localButton.disabled=next!=='client';select.disabled=next!=='client';
+ phase=next;localButton.disabled=next!=='client'||!modeAllowed('scramjet');select.disabled=next!=='client';
  address.disabled=next!=='client';document.querySelector('#nav button[type=submit]').disabled=next!=='client';
- for(const b of [domButton,display]){b.disabled=next!=='client'||!canHandoff;b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
+ for(const b of [domButton,display]){b.disabled=next!=='client'||!canHandoff||!modeAllowed(b.dataset.mode);b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
  say(message)
 };
 function updateTabs(){
@@ -185,7 +188,7 @@ const decode=s=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s),c=>c
 const headers={'Content-Type':'application/json','Authorization':'Client '+token,'X-Client-Instance':instance};
 async function api(path,data={},signal){
  const r=await fetch(path,{method:'POST',headers,body:JSON.stringify(data),signal,cache:'no-store'});
- if(!r.ok){if(r.status===401&&!readForwardRecord())try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
+ if(!r.ok){if(r.status===401&&!returnSourceSessionId&&!readForwardRecord()&&!readCommittedPointer())try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
  return r;
 }
 const transport={ready:true,async init(){},
@@ -193,7 +196,7 @@ const transport={ready:true,async init(){},
   queueMicrotask(()=>onerror('WebSocket пока не поддерживается клиентским режимом'));return [()=>{},()=>{}];
  },
  async request(url,method,body,requestHeaders,signal){
-  if(phase!=='client')throw Error('Клиент больше не управляет страницей');
+  if(phase!=='client'&&!committedNetworkOwner?.permitsTransport)throw Error('Клиент больше не управляет страницей');
   inFlight++;const write=!['GET','HEAD','OPTIONS'].includes(method);if(write)writes++;
   try{
    const data=body==null?null:encode(new Uint8Array(await new Response(body).arrayBuffer()));
@@ -297,7 +300,111 @@ async function activateRetiredForward(data){
   }
  }
 }
+function readCommittedPointer(){
+ if(!committedRecoveryKey)return null;
+ const raw=sessionStorage.getItem(committedRecoveryKey);if(!raw)return null;
+ const value=JSON.parse(raw);
+ if(value?.version!==1||!validScope(value.owner)||!validScope(value.scope)||!validOpenOperationId(value.operationId)||!value.operationId.startsWith('op-'))throw Error('Сохранённая передача данных повреждена');
+ return value;
+}
+function committedTailKey(operationId){return 'dombrowser:committed-tail:v1:'+operationId;}
+function committedTabKey(scope){return 'dombrowser:committed-tab:v1:'+scope;}
+function committedIdentity(record){
+ const value=record.receipt;
+ if(!value)throw Error('Нет подтверждения подготовленных данных');
+ return {committedStorageTransferVersion:1,openOperationId:record.operationId,storageScope:record.scope,nativeJournalId:value.nativeJournalId,
+  commitToken:value.commitToken,baselineDigest:value.baselineDigest,transferRevision:value.transferRevision};
+}
+async function committedAPI(path,body){
+ try{return await(await api(path,body)).json();}
+ catch(error){
+  if(error.status!==401||path==='/transfer-status')throw error;
+  const pointer=readCommittedPointer(),record=pointer&&await committedJournal.read(pointer.operationId);
+  if(!record?.receipt)throw error;
+  await api('/transfer-status',committedIdentity(record));
+  return await(await api(path,body)).json();
+ }
+}
+async function committedStep(work){
+ const deadline=Date.now()+55000;
+ for(;;)try{return await work();}catch(error){
+  if(Date.now()>=deadline||error.status&&error.status<500&&error.status!==401&&!['handoff_busy','committed_transfer_pending'].includes(error.code))throw error;
+  await new Promise(resolve=>setTimeout(resolve,750));
+ }
+}
+async function runCommittedTransfer(operationId,sourceContext){
+ let record=await committedJournal.read(operationId);
+ if(!record||record.owner!==instance||record.scope!==storageScope)throw Error('Не удалось подтвердить журнал передачи данных');
+ const retired=()=>sourceContext?sourceContext.frames.every(tab=>tab.element.isConnected===false):['finalizing','finalized','activated','acknowledged'].includes(record.phase);
+ const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,
+  source:{retired,retire(){
+   if(!sourceContext)throw Object.assign(Error('Окончание исходной страницы ещё не подтверждено'),{code:'committed_transfer_pending'});
+   storageBridge.assertTransferableNow(storageScope,controller.frames,{committedStorageTransferVersion:1});
+   sourceContext.finalURL=currentURL(sourceContext.active).href;
+   for(const tab of sourceContext.frames)tab.element.remove();
+   if(!retired())throw Error('Исходная страница ещё работает');
+   sourceContext.domFence?.settle();committedNetworkOwner.retire(true);
+  }},
+  captureFinal:async()=>{
+   if(!sourceContext)throw Object.assign(Error('Исходная страница была перезагружена до сохранения окончательных данных; журнал и резервные данные сохранены'),{code:'committed_transfer_pending'});
+   await committedNetworkOwner.drain({timeoutMs:30000});
+   const state=await storageBridge.collectCommitted(storageScope,sourceContext.frames);
+   await controller.persistCookies();
+   const cookies=JSON.parse(await DOMBrowserCookieBridge.readPersistedCookies(storageScope));
+   if(canonicalJSON(cookieSnapshot(cookies))!==canonicalJSON(cookieSnapshot(JSON.parse(controller.cookieJar.dump()))))throw Error('Окончательные cookies ещё сохраняются');
+   return {...state,cookies,url:sourceContext.finalURL,mode:record.baseline.mode,environment:record.baseline.environment};
+  }});
+ if(record.phase==='preparing'){
+  setPhase('transferring','Подтверждаю подготовку данных…');await committedStep(()=>coordinator.prepare());record=await coordinator.read();
+ }
+ if(['prepared','commit-pending','committed','retiring'].includes(record.phase)){
+  setPhase('transferring','Сохраняю подтверждение переключения…');await committedStep(()=>coordinator.commitAndRetire());record=await coordinator.read();
+ }
+ if(['retired','finalizing'].includes(record.phase)){
+  setPhase('transferring','Сохраняю окончательные данные сайта…');await committedStep(()=>coordinator.finalize());record=await coordinator.read();
+ }
+ setPhase('activating','Запускаю серверную сессию…');
+ const activated=await committedStep(()=>coordinator.activate());
+ await committedStep(()=>coordinator.acknowledgeAndRelease(async()=>{await releaseLocalScope();}));
+ sessionStorage.removeItem(committedRecoveryKey);
+ try{localStorage.removeItem(committedTailKey(operationId));sessionStorage.removeItem(committedTabKey(storageScope));}catch{}
+ location.replace(activated.viewer_url);
+}
+async function transferCommitted(mode){
+ if(phase!=='client'||!canHandoff)return;
+ if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return;}
+ let baseline;
+ try{
+  await storageBridge.assertTransferable(storageScope,controller.frames,{committedStorageTransferVersion:1});
+  const state=await storageBridge.collect(storageScope);
+  await controller.persistCookies();
+  baseline={...state,storageScope,cookies:JSON.parse(controller.cookieJar.dump()),url:currentURL().href,mode,
+   environment:{userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone},
+   recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
+ }catch(error){say(error.code==='unsupported_runtime_state'?'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.':error.message,true);return;}
+ const operationId=`op-${Date.now()}-${crypto.randomUUID()}`,witness=crypto.randomUUID(),sourceContext={frames:tabs.slice(),active,finalURL:baseline.url};
+ try{
+  const pointer={version:1,operationId,owner:instance,scope:storageScope,witness};
+  sessionStorage.setItem(committedTabKey(storageScope),witness);sessionStorage.setItem(committedRecoveryKey,JSON.stringify(pointer));
+  if(sessionStorage.getItem(committedRecoveryKey)!==JSON.stringify(pointer))throw Error('Не удалось сохранить журнал переключения');
+  committedNetworkOwner.beginTerminal(tail=>{const value=JSON.stringify({...pointer,tail});localStorage.setItem(committedTailKey(operationId),value);if(localStorage.getItem(committedTailKey(operationId))!==value)throw Error('Terminal journal readback failed');});
+  sourceContext.domFence=committedDOMFenceFactory({frames:sourceContext.frames,owner:committedNetworkOwner});
+  transferMode=mode;root.inert=true;root.style.pointerEvents='none';startPage?.hide();setPhase('transferring','Сохраняю данные сайта…');
+  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,tabWitness:witness,
+   source:{retired:()=>false,retire(){throw Error('Source retirement is not available during preparation');}},captureFinal:()=>{throw Error('Final capture is not available during preparation');}});
+  await committedStep(async()=>{
+   const existing=await committedJournal.read(operationId);
+   return existing?.phase==='prepared'?existing.receipt:existing?await coordinator.prepare():await coordinator.prepare(baseline);
+  });
+  await runCommittedTransfer(operationId,sourceContext);
+ }catch(error){
+  root.inert=true;root.style.pointerEvents='none';setPhase('handoff-pending','Переключение ещё не подтверждено');
+  say('Журнал и резервные данные сохранены. '+(error.message||'Окончательные данные ещё сохраняются.'),true);
+ }
+}
 async function transfer(mode){
+ if(!modeAllowed(mode)||!modeAllowed('scramjet')){say('Этот режим отключён в приложении.',true);return;}
+ if(committedStorageTransferVersion===1)return transferCommitted(mode);
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
  let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false,sourceRetired=false;
@@ -757,21 +864,90 @@ async function restoreClientState(data,lease){
   restoreWork.delete(data);await confirmRetirements();return true;
  }
 }
+async function returnAPI(path,body){
+ try{return await(await api(path,body)).json();}
+ catch(error){
+  if(error.status!==401||path==='/transfer-status')throw error;
+  await api('/transfer-status',body);return await(await api(path,body)).json();
+ }
+}
+function returnTabKey(operationId){return 'dombrowser:committed-return-tab:'+operationId;}
+async function prepareCommittedReturn(data){
+ committedReturnRuntime??=await import('/committed-return.mjs');
+ const existing=await committedJournal.read(data.openOperationId);
+ // A verified or running destination already owns one native tab namespace.
+ // Its persisted journal cannot replace that tab's current sessionStorage.
+ if(existing&&['finalized','activated','acknowledged'].includes(existing.phase)&&sessionStorage.getItem(returnTabKey(data.openOperationId))!==existing.scope)
+  throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
+ if(data.transferPhase==='acknowledged'&&!existing){
+  if(!validScope(data.destinationScope)||sessionStorage.getItem(returnTabKey(data.openOperationId))!==data.destinationScope)throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
+  return {...data,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
+ }
+ const destinationScope=existing?.scope||data.destinationScope||crypto.randomUUID();
+ if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId});}
+ committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,operationId:data.openOperationId,owner:instance,scope:destinationScope});
+ const record=await committedReturnCoordinator.prepare(data);
+ sessionStorage.setItem(returnTabKey(data.openOperationId),record.scope);
+ if(sessionStorage.getItem(returnTabKey(data.openOperationId))!==record.scope)throw Error('Не удалось сохранить область возвращённой вкладки');
+ return {...data,storageScope:record.scope};
+}
+async function restoreCommittedReturn(){
+ let record=await committedReturnCoordinator.read();
+ if(['preparing','prepared','commit-pending'].includes(record.phase)){
+  setPhase('restoring','Сохраняю подтверждение возврата…');await committedStep(()=>committedReturnCoordinator.retire());record=await committedReturnCoordinator.read();
+ }
+ if(['committed','retiring'].includes(record.phase)){
+  setPhase('restoring','Сохраняю окончательные данные серверной страницы…');await committedStep(()=>committedReturnCoordinator.final());record=await committedReturnCoordinator.read();
+ }
+ if(['retired','finalizing'].includes(record.phase)){
+  setPhase('restoring','Восстанавливаю окончательные данные сайта…');
+  await committedStep(()=>committedReturnCoordinator.restore(async state=>{
+   if(controller.frames.length||tabs.length)throw Error('Восстановление требует новой пустой области');
+   await storageBridge.restore(storageScope,state);controller.cookieJar.load(JSON.stringify(state.cookies));await controller.persistCookies();
+   const actual=await storageBridge.collect(storageScope),cookies=JSON.parse(await DOMBrowserCookieBridge.readPersistedCookies(storageScope));
+   if(canonicalJSON(storageSnapshot(actual))!==canonicalJSON(storageSnapshot(state))||canonicalJSON(cookieSnapshot(cookies))!==canonicalJSON(cookieSnapshot(state.cookies)))throw Error('Полное чтение окончательных данных ещё не совпадает');
+  }));
+ }
+ setPhase('restoring','Подтверждаю окончательные данные…');await committedStep(()=>committedReturnCoordinator.closeSource());
+ let liveDocument,liveTab,liveProof;
+ const isCurrent=proof=>proof===liveProof&&liveTab?.element.isConnected===true&&liveTab.element.contentDocument===liveDocument&&
+  liveDocument?.readyState==='complete'&&liveTab.element.contentWindow?.DOMBrowserCookieBridge?.scope===storageScope;
+ await committedStep(()=>committedReturnCoordinator.activate(async state=>{
+  root.inert=false;root.style.pointerEvents='';setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);
+  if(!active)newTab(state.url);liveTab=active;
+  const deadline=Date.now()+30000;
+  for(;;){
+   const document=liveTab.element.contentDocument;
+   if(liveTab.element.isConnected&&document?.readyState==='complete'&&liveTab.element.contentWindow?.DOMBrowserCookieBridge?.scope===storageScope){
+    try{currentURL(liveTab);liveDocument=document;liveProof={alive:true,source_instance:instance,document_id:crypto.randomUUID()};return liveProof;}catch{}
+   }
+   if(Date.now()>=deadline)throw Error('Запуск возвращённой страницы ещё не подтверждён');
+   await new Promise(resolve=>setTimeout(resolve,50));
+  }
+ },isCurrent));
+ installWebMCP();
+}
 async function start(){
+ if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
  if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
  const capability=await capabilityHash();
  await retainRuntimeLock('capability',capability);
  forwardRecoveryKey='dombrowser:forward-handoff:'+capability;
- const recovery=readForwardRecord();
+ committedRecoveryKey='dombrowser:committed-handoff:'+capability;
+ const committedPointer=readCommittedPointer();
+ let committedRecovery;
+ if(committedPointer){committedRuntime=await import('/committed-transfer.mjs');committedJournal=committedRuntime.createCommittedJournal(indexedDB);committedRecovery=await committedJournal.read(committedPointer.operationId);if(!committedRecovery||committedRecovery.owner!==committedPointer.owner||committedRecovery.scope!==committedPointer.scope)throw Error('Журнал сохранённой передачи недоступен');instance=committedRecovery.owner;headers['X-Client-Instance']=instance;}
+ const recovery=committedPointer?null:readForwardRecord();
  // A reload may recover only the exact owner recorded by this capability.
  // The native Web Lock proves its old document no longer owns the runtime.
  if(recovery){instance=recovery.owner;headers['X-Client-Instance']=instance;}
   let lockedStorageScope;
+  if(committedRecovery){storageScope=committedRecovery.scope;await retainRuntimeLock('storage',storageScope);lockedStorageScope=storageScope;}
   if(recovery){
    storageScope=recovery.scope;deferredActivationVersion=1;
    await retainRuntimeLock('storage',storageScope);lockedStorageScope=storageScope;
   }
-  let data=recovery?await recoverForward(recovery):await (await api('/hello')).json();
+  let data=committedRecovery?.receipt?await committedAPI('/transfer-status',committedIdentity(committedRecovery)):committedRecovery?await committedAPI('/handoff',{...committedRecovery.baseline,committedStorageTransferVersion:1,openOperationId:committedRecovery.operationId,storageScope:committedRecovery.scope}):recovery?await recoverForward(recovery):await (await api('/hello',returnSourceSessionId?{returnSourceSessionId}:{})).json();
   if(recovery){
    if(data.phase==='client'&&data.handoffStatus==='aborted'&&matchesForwardRecord(data,recovery)&&recovery.stage!=='retired'){
     clearForward();data=await (await api('/hello')).json();
@@ -787,7 +963,7 @@ async function start(){
     clearForward();data=await (await api('/hello')).json();
    }
   }
- if(data.viewer_url){
+ if(data.viewer_url&&!committedRecovery){
   if(data.deferredActivationVersion===1&&data.handoffActivationState!=='activated')throw Error('Нет точного подтверждения завершения исходной страницы');
   location.replace(data.viewer_url);return;
  }
@@ -796,8 +972,15 @@ async function start(){
  sessionStorageTransferVersion=data.sessionStorageTransferVersion||0;
  if(data.deferredActivationVersion!==undefined&&data.deferredActivationVersion!==1)throw Error('Неподдерживаемая версия запуска серверной сессии');
  deferredActivationVersion=data.deferredActivationVersion||0;
+ if(data.committedStorageTransferVersion!==undefined&&data.committedStorageTransferVersion!==1)throw Error('Неподдерживаемая версия журнала передачи');
+ committedStorageTransferVersion=data.committedStorageTransferVersion||0;
+ if(committedStorageTransferVersion===1){committedRuntime??=await import('/committed-transfer.mjs');committedJournal??=committedRuntime.createCommittedJournal(indexedDB);}
+ if(data.transferDirection==='to-local')data=await prepareCommittedReturn(data);
+ const committedReturn=data.transferDirection==='to-local';
+ modePolicy?.restrict(data.allowedModes);
+ if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
  const {url,handoff:available,bootstrap,recent,chrome}=data;
- if(!['client','returning'].includes(data.phase)||(data.phase==='returning'&&(!bootstrap||typeof data.returnRevision!=='string')))throw Error('Некорректное состояние передачи браузера');
+ if(!committedRecovery&&!committedReturn&&!['client','returning'].includes(data.phase)||(data.phase==='returning'&&(!bootstrap||typeof data.returnRevision!=='string')))throw Error('Некорректное состояние передачи браузера');
  canHandoff=available===true;home=url;startPage?.merge(recent);globalThis.DOMBrowserChrome?.restorePreferences(chrome);
  storageScope=data.storageScope;
  if(!validScope(storageScope))throw Error('Некорректная область хранения браузера');
@@ -843,7 +1026,18 @@ async function start(){
   controller.serviceWorkerController=event.source;
   controller.setupMessagePort();
  });
- await ready(controller.wait());storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
+ await ready(controller.wait());storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{}),...(committedStorageTransferVersion===1?{committedStorageTransferVersion:1}:{})});
+ if(committedStorageTransferVersion===1){
+  const {createCommittedNetworkOwner,createCommittedDOMFence}=await import('/committed-network.mjs');committedDOMFenceFactory=createCommittedDOMFence;
+  committedNetworkOwner=createCommittedNetworkOwner({scope:storageScope,prefix:new URL(controller.prefix,location.href).href,applyCookies(payload){
+   if(payload.options?.cookieScope!==storageScope)throw Error('Cookie scope mismatch');
+   controller.applyCookieSyncEntries(payload.cookies);const persisted=controller.persistCookies();
+   void controller.propagateCookieSync(payload.cookies,payload.options).catch(()=>{});return persisted;
+  }});DOMBrowserCookieBridge.installCommittedOwner(storageScope,committedNetworkOwner);
+ }
+ if(committedRecovery){root.inert=true;root.style.pointerEvents='none';await runCommittedTransfer(committedRecovery.operationId,null);return;}
+ if(committedReturn){await restoreCommittedReturn();return;}
+
  if(bootstrap){restorationStarted=true;if(!(await restoreClientState(data,lease)))return;}
  if(data.phase==='client')await confirmRetirements();
  setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);

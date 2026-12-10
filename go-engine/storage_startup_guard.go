@@ -128,7 +128,7 @@ func (g *pageGuard) observeStartup(event *target.EventAttachedToTarget) {
 // session as well as the browser session; either may arrive first.
 func (g *pageGuard) observeFrameStartup(s *Session, parent *frameTarget, event *target.EventAttachedToTarget) bool {
 	if event.TargetInfo == nil || !event.WaitingForDebugger ||
-		(event.TargetInfo.Type != "service_worker" && event.TargetInfo.Type != "shared_worker") {
+		(event.TargetInfo.Type != "service_worker" && event.TargetInfo.Type != "shared_worker" && (event.TargetInfo.Type != "worker" || s.committedNetwork == nil)) {
 		return false
 	}
 	info := *event.TargetInfo

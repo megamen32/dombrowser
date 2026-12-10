@@ -1,3 +1,5 @@
+import {settleRetiredDatabases} from './committed-transfer.mjs';
+
 // Native storage belonging to one local browser session. The physical namespace
 // is private to the proxy host; website code sees only its logical origin names.
 // This module is also imported by the server's pinned Scramjet asset transform.
@@ -241,6 +243,10 @@ function storageRuntimeFactory() {
     for (const name of ['open', 'deleteDatabase']) {
       client.Proxy('IDBFactory.prototype.' + name, {apply(call) {
         call.args[0] = state.prefix + domString(call.args[0]);
+        // Publish the exact physical name before native admission. Guest event
+        // callbacks can disappear on retirement; the parent must still order
+        // every pending open/delete against its own native database barriers.
+        bridge.noteStorageDatabase(state.scope, call.args[0]);
         const finish = bridge.beginStorageActivity(state.scope);
         try {
           const request = call.call();
@@ -276,7 +282,7 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
     throw new TypeError('Storage transfer codec is required');
   if (!indexedDB || typeof indexedDB.databases !== 'function' || !localStorage)
     throw new Error('Native browser storage is unavailable');
-  const infrastructureWorkers = new Map(), sessionStorageVersions = new Map();
+  const infrastructureWorkers = new Map(), sessionStorageVersions = new Map(), committedVersions = new Map();
   function adapters(scope, entry) {
     const prefix = runtime.prefix(scope, entry);
     return {indexedDB: runtime.factoryFacade(indexedDB, prefix), localStorage: runtime.storageFacade(localStorage, prefix),
@@ -388,13 +394,13 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
     if (typeof cookieBridge?.activity !== 'function') throw new Error('Source activity tracker is unavailable');
     return cookieBridge.activity(scope);
   }
-  function transferGuard(scope, frames) {
+  function transferGuard(scope, frames, committed = false) {
     runtime.scopePrefix(scope);
     const checkActivity = () => {
       if (!cookieBridge) return;
       const value = activity(scope);
       if (value.untracked) unsupported('background worker');
-      if (value.pending) unsupported('pending storage write');
+      if (!committed && value.pending) unsupported('pending storage write');
     };
     const checkSession = () => {
       // Native keys retain historical origins after their iframe disappears.
@@ -439,7 +445,7 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
           if (cookieBridge && (win.DOMBrowserCookieBridge?.scope !== scope ||
               win.DOMBrowserCookieBridge?.hasStorageActivity?.(scope) !== true))
             unsupported('untracked frame');
-          if (cookieBridge && win.DOMBrowserCookieBridge.hasLifecycleListeners(scope)) unsupported('lifecycle handler');
+          if (cookieBridge && !committed && win.DOMBrowserCookieBridge.hasLifecycleListeners(scope)) unsupported('lifecycle handler');
           children = Array.from({length: win.frames.length}, (_, i) => win.frames[i]);
           if (document.designMode === 'on') unsupported('editable document');
           inspect(document);
@@ -467,11 +473,15 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
   }
   // This method never yields. The caller must execute its ownership ACK and
   // final source removal in the same JavaScript task after this last check.
-  function assertTransferableNow(scope, frames = []) {
-    return transferGuard(scope, frames).checkNow();
+  function assertTransferableNow(scope, frames = [], options = {}) {
+    const committed=options.committedStorageTransferVersion===1;
+    if(committed&&committedVersions.get(scope.toLowerCase())!==1)throw new TypeError('Committed storage transfer was not negotiated');
+    return transferGuard(scope,frames,committed).checkNow();
   }
-  async function assertTransferable(scope, frames = []) {
-    const {unsupported, checkNow} = transferGuard(scope, frames);
+  async function assertTransferable(scope, frames = [], options = {}) {
+    const committed = options.committedStorageTransferVersion === 1;
+    if (committed && committedVersions.get(scope.toLowerCase()) !== 1) throw new TypeError('Committed storage transfer was not negotiated');
+    const {unsupported, checkNow} = transferGuard(scope, frames, committed);
     try {
       checkNow();
       const origins = new Set((await entries(scope)).map(entry => entry.origin));
@@ -521,6 +531,25 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
       sessionStorageTransferVersion: 1, sessionStorage: collectSessionStorage(scope)};
     if (sessionStorage && hasSessionStorage(scope)) unsupported('sessionStorage');
     return {storageVersion: 2, origins: result};
+  }
+  async function collectCommitted(scope, retiredFrames) {
+    if (committedVersions.get(scope.toLowerCase()) !== 1) throw new TypeError('Committed storage transfer was not negotiated');
+    if (!Array.isArray(retiredFrames) || !retiredFrames.length) throw new TypeError('Exact retired source frames are required');
+    const sourceRetired = () => retiredFrames.every(frame => (frame?.element ?? frame)?.isConnected === false);
+    if (!sourceRetired()) throw Object.assign(new Error('Source execution contexts have not retired'), {code: 'committed_transfer_pending'});
+    const before = activity(scope);
+    if (before.untracked) unsupported('background worker');
+    if (typeof cookieBridge?.knownStorageDatabases !== 'function') throw new Error('Parent database admissions are unavailable');
+    const inventory = await settleRetiredDatabases(indexedDB, {scope, names: cookieBridge.knownStorageDatabases(scope), sourceRetired});
+    // collectStorage uses its own parent readwrite transaction across every
+    // store and aborts its key-generator probe. No guest event promise is used.
+    const result = await collect(scope);
+    const start = runtime.scopePrefix(scope);
+    const after = (await indexedDB.databases()).filter(db => typeof db.name === 'string' && db.name.startsWith(start))
+      .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).map(({name, version}) => ({name, version}));
+    if (!sourceRetired() || activity(scope).untracked || JSON.stringify(inventory) !== JSON.stringify(after))
+      throw Object.assign(new Error('Committed storage inventory is unresolved'), {code: 'committed_transfer_pending'});
+    return result;
   }
   async function restore(scope, state) {
     runtime.scopePrefix(scope);
@@ -589,10 +618,14 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
     if (sessionVersion === 1) { sessionCodec(); nativeSessionStorage(); }
     infrastructureWorkers.set(scope.toLowerCase(), workerURL.href);
     sessionStorageVersions.set(scope.toLowerCase(), sessionVersion);
+    const committedVersion = options.committedStorageTransferVersion ?? 0;
+    if (committedVersion !== 0 && committedVersion !== 1) throw new TypeError('Unsupported committed storage transfer version');
+    if (committedVersion === 1 && sessionVersion !== 1) throw new TypeError('Committed storage transfer requires negotiated sessionStorage');
+    committedVersions.set(scope.toLowerCase(), committedVersion);
     controller.scramjetConfig.domBrowserStorage = {version: 2, scope: scope.toLowerCase()};
     return scope.toLowerCase();
   }
-  return Object.freeze({collect, collectSessionStorage, restore, clear, configure, assertTransferable, assertTransferableNow, activity});
+  return Object.freeze({collect, collectCommitted, collectSessionStorage, restore, clear, configure, assertTransferable, assertTransferableNow, activity});
 }
 
 // Only exact pinned upstream hooks are rewritten. Root verifies

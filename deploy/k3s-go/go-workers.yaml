@@ -43,7 +43,11 @@ spec:
           # Original Scramjet host and frontend; Chromium is placed by gateway.
           env:
             - name: DOM_GO_ENGINE_URL
-              value: http://dombrowser-gateway.dombrowser.svc.cluster.local:37866
+              valueFrom:
+                configMapKeyRef:
+                  name: dombrowser-private-upstreams
+                  key: DOM_GO_ENGINE_URL
+                  optional: false
 
 ---
 apiVersion: apps/v1
@@ -57,8 +61,25 @@ spec:
     type: Recreate
   template:
     spec:
+      securityContext:
+        # Keep fsGroup for 0440 credentials, but preserve private journal children
+        # on a validated PVC root. CSI/remount prerequisites: docs/go-deployment.md.
+        fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: gateway
+          # Go mode carries Engine capabilities and supported browser state.
+          # Supply verified per-worker TLS origins; inherited HTTP DNS is unsafe.
+          env:
+            - name: DOM_POOL_MCP_DNS
+              $patch: delete
+            - name: DOM_POOL_CLIENT_DNS
+              $patch: delete
+            - name: DOM_POOL_WORKERS
+              valueFrom:
+                configMapKeyRef:
+                  name: dombrowser-private-upstreams
+                  key: DOM_POOL_WORKERS
+                  optional: false
           volumeMounts:
             - name: open-operations
               mountPath: /var/lib/dombrowser-pool

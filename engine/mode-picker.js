@@ -74,14 +74,14 @@
  function page(nested,focus=true){
   submenu=nested;settings.hidden=nested;modes.hidden=!nested;
   heading.textContent=nested?'Режим просмотра':'Настройки';
-  if(focus)(nested?items.find(i=>!i.disabled&&i.getAttribute('aria-pressed')==='true')||items.find(i=>!i.disabled)||up:view)?.focus();
+  if(focus)(nested?items.find(i=>!i.hidden&&!i.disabled&&i.getAttribute('aria-pressed')==='true')||items.find(i=>!i.hidden&&!i.disabled)||up:view)?.focus();
  }
  function open(){if(toggle.disabled)return;menu.hidden=false;toggle.setAttribute('aria-expanded','true');page(false);wake()}
  function sync(){
-  const current=items.find(i=>i.getAttribute('aria-pressed')==='true');
+  const current=items.find(i=>!i.hidden&&i.getAttribute('aria-pressed')==='true');
   const pending=items.some(i=>i.getAttribute('aria-busy')==='true'),changed=pending!==busy;
   busy=pending;
-  const mode=(current||items[0]).dataset.mode;
+  const mode=(current||items.find(i=>!i.hidden)||items[0]).dataset.mode;
   toggle.dataset.mode=mode;toggle.classList.toggle('mode-active',!!current);
   toggle.title='Настройки · '+labels[mode][0];
   toggle.setAttribute('aria-busy',String(busy));toggle.disabled=busy;
@@ -113,7 +113,7 @@
   if(e.key==='ArrowRight'&&document.activeElement===view){e.preventDefault();page(true);return}
   if(e.key==='Tab'){close();return}
   if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
-  const options=[...(submenu?modes:settings).querySelectorAll('button:not(:disabled)')];if(!options.length)return;
+  const options=[...(submenu?modes:settings).querySelectorAll('button:not(:disabled):not([hidden])')];if(!options.length)return;
   e.preventDefault();const i=options.indexOf(document.activeElement),next=e.key==='Home'?0:e.key==='End'?options.length-1:(i+(e.key==='ArrowUp'?-1:1)+options.length)%options.length;
   options[next].focus();
  });
@@ -147,7 +147,8 @@
  window.addEventListener('blur',()=>close());
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();if(submenu)page(false);else close(true)}});
  const observer=new MutationObserver(sync);
- for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title']});
+ for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title','hidden']});
+ globalThis.DOMBrowserModes?.subscribe(sync);
  new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
  globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake});
  page(false,false);setNavigation(false,false,false);sync();apply();

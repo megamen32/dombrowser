@@ -15,7 +15,7 @@ function startup({failLedger='destination',cancelFails=false}={}){
  const data={phase:'returning',storageTransferVersion:2,sessionStorageTransferVersion:1,deferredActivationVersion:1,
   storageScope:scope,returnRevision:'exact-return-revision',retiredStorageScopes:[previous],
   url:'https://site.test/',handoff:true,bootstrap:{storageVersion:2,origins:[],cookies:{}}};
- const context={restoreWork:new WeakMap(),
+ const context={returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
   token:'fixture-client-token',sessionStorageTransferVersion:0,deferredActivationVersion:0,forwardRecoveryKey:'',storageScope:null,canHandoff:false,home:null,
    instance:'33333333-3333-4333-8333-333333333333',headers:{},sessionStorage:{getItem:()=>null,removeItem(){},setItem(){}},
   navigator:{},startPage:{merge(){},show(){}},URL,JSON,Object,Array,Promise,Error,
@@ -75,7 +75,7 @@ function forwardStartup({stage='retired',record=true,activationFails=false,lockF
  let cancelled=false,recovered=false,clock=0;
  const receipt={phase:'transferred',handoffStatus:'completed',handoffOwner:owner,handoffRevision:operationId,openOperationId:operationId,openPayloadDigest:'a'.repeat(64),openExpiresAt:2000000000000,storageScope:scope,deferredActivationVersion:1,handoffActivationState:'prepared',viewer_url:'https://mirror.test/view#same-go',retiredStorageScopes:[]};
  const local={phase:'client',storageTransferVersion:2,sessionStorageTransferVersion:1,deferredActivationVersion:1,storageScope:scope,retiredStorageScopes:[],handoff:true,url:'https://site.test/'};
- const context={restoreWork:new WeakMap(),
+ const context={returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
   token:'fixture-client-token',sessionStorageTransferVersion:0,deferredActivationVersion:0,forwardRecoveryKey:'',instance:nextOwner,headers:{'X-Client-Instance':nextOwner},
   storageScope:null,canHandoff:false,home:null,root:{inert:false,style:{}},navigator:{},startPage:{merge(){},show(){}},domButton:{},display:{},
   URL,JSON,Object,Array,Promise,Error,Date:{now:()=>clock+=60000},setTimeout,clearTimeout,
@@ -150,7 +150,7 @@ test('reload after Node restart explicitly recovers the persistent operation bef
 for(const pending of [true,false]){
  test('HTTP 401 '+(pending?'preserves a pending forward recovery capability':'retires an ordinary expired capability'),async()=>{
   const key='fixture-session',ledger=new Map([[key,JSON.stringify({token:'exact-capability'})]]);
-  const context={fetch:async()=>({ok:false,status:401,json:async()=>({error:'not admitted'})}),headers:{},token:'exact-capability',sessionKey:key,
+  const context={returnSourceSessionId:'',readCommittedPointer:()=>null,fetch:async()=>({ok:false,status:401,json:async()=>({error:'not admitted'})}),headers:{},token:'exact-capability',sessionKey:key,
    sessionStorage:{getItem:k=>ledger.get(k),removeItem:k=>ledger.delete(k)},readForwardRecord:()=>pending?{}:null,validScope:()=>false,JSON,Object,Error};
   const apiSource=source.slice(source.indexOf('async function api('),source.indexOf('const transport='));
   vm.runInNewContext(apiSource+';globalThis.run=api;',context);

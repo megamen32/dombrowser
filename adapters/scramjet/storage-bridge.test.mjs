@@ -72,6 +72,36 @@ function nativeStorageFixture() {
   };
 }
 
+test('CST1 final collection reads physical terminal LS and SS after exact source retirement despite dead guest counters', async () => {
+  const scope = '38d367d3-83fd-4552-bb26-a21a78cfe66f';
+  const localStorage = nativeStorageFixture(), sessionStorage = nativeStorageFixture();
+  const cookieBridge = {activity: () => ({epoch: 5, pending: 2, untracked: 0}), knownStorageDatabases: () => []};
+  const bridge = createStorageBridge(codec, {localStorage, sessionStorage, indexedDB: {async databases() { return []; }}, cookieBridge, location: {href: 'https://proxy.test/'}});
+  bridge.configure({frames: [], scramjetConfig: {}}, scope, {sessionStorageTransferVersion: 1, committedStorageTransferVersion: 1});
+  const before = {storageVersion: 2, origins: [{origin: 'https://example.test', localStorage: [{name: 'terminal', value: 'before'}], indexedDB: []}],
+    sessionStorageTransferVersion: 1, sessionStorage: {version: 1, origins: [{origin: 'https://example.test', entries: [{name: 'terminal', value: 'before'}]}]}};
+  await bridge.restore(scope, before);
+  const element = {isConnected: true};
+  await assert.rejects(bridge.collectCommitted(scope, [element]), {code: 'committed_transfer_pending'});
+  for (const key of localStorage.values.keys()) if (key.endsWith('|terminal')) localStorage.setItem(key, 'terminal-LS');
+  for (const key of sessionStorage.values.keys()) if (key.endsWith('|terminal')) sessionStorage.setItem(key, 'terminal-SS');
+  element.isConnected = false;
+  const final = await bridge.collectCommitted(scope, [element]);
+  assert.equal(final.origins[0].localStorage[0].value, 'terminal-LS');
+  assert.equal(final.sessionStorage.origins[0].entries[0].value, 'terminal-SS');
+  assert.equal(cookieBridge.activity().pending, 2, 'CST1 never resets or invents guest event completion');
+});
+
+test('CST1 collection is unavailable to unnegotiated clients and preserves unsupported executor refusal', async () => {
+  const scope = '38d367d3-83fd-4552-bb26-a21a78cfe66f';
+  const localStorage = nativeStorageFixture(), sessionStorage = nativeStorageFixture();
+  const bridge = createStorageBridge(codec, {localStorage, sessionStorage, indexedDB: {async databases() { return []; }},
+    cookieBridge: {activity: () => ({epoch: 0, pending: 0, untracked: 1}), knownStorageDatabases: () => []}, location: {href: 'https://proxy.test/'}});
+  await assert.rejects(bridge.collectCommitted(scope, [{isConnected: false}]), /not negotiated/);
+  bridge.configure({frames: [], scramjetConfig: {}}, scope, {sessionStorageTransferVersion: 1, committedStorageTransferVersion: 1});
+  await assert.rejects(bridge.collectCommitted(scope, [{isConnected: false}]), {code: 'unsupported_runtime_state', reason: 'background worker'});
+});
+
 test('ordinary scope cleanup cannot erase a persistent executor latch before proven retirement', async () => {
   const localStorage = nativeStorageFixture(), indexedDB = {async databases() { return []; }};
   const bridge = createStorageBridge(codec, {localStorage, indexedDB});

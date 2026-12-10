@@ -317,3 +317,36 @@ When the browser resumes a terminated service worker, its in-memory controller
 table may initially be empty. Proxy paths are held while the existing pinned
 controller reconnect protocol runs. They never fall through to the ordinary
 HTTP router. An unowned stale route returns a visible bounded error instead.
+
+## Committed supported-storage transfer (CST1)
+
+CST1 is a separate, explicitly negotiated extension identified by `committedStorageTransferVersion:1`. It introduces the owner-approved commit boundary: before commit, failure retains the original live source; after commit, supported storage is recovered from the journal and the original JavaScript realm is no longer guaranteed. Existing strict DAV1 behavior remains available to callers that do not negotiate CST1.
+
+Each transfer binds one logical operation identity to its owner, source storage scope, native journal identity and commit capability. A forward transfer uses its baseline open-operation ID; a return uses a fresh operation ID bound to the exact native source session. An existing DAV1 open remains byte-immutable. The final authoritative snapshot uses a separate linked operation ID and an exact payload digest. A committed baseline is permanently fenced from activation.
+
+| Phase | Durable evidence and permitted progress |
+| --- | --- |
+| Preparation | Persist the baseline and binding; prepare and verify an inert destination. The source remains live. |
+| Commit pending | A commit response may be lost. Recover the exact operation status before deciding whether retirement is authorized. |
+| Committed | The native journal and parent journal acknowledge the same commit. The source can undergo genuine native retirement once. |
+| Final snapshot pending | Retain baseline, captured data and exact operation lineage. An unresolved terminal outcome keeps the destination inert. |
+| Finalized | Persist the authoritative supported snapshot, dispose of the obsolete inert baseline safely, and verify the linked final copy. |
+| Activated | Recheck the exact final native copy is currently alive. Explicit acknowledgment permits transfer cleanup. A cached earlier alive receipt is insufficient. |
+
+The browser's real lifecycle handlers run during retirement. CST1 does not whitelist particular sites, synthesize lifecycle events or suppress handlers. Capture reads actual committed localStorage, sessionStorage, IndexedDB and supported cookie state; it does not replay raw database requests or effectful network intentions.
+
+For Local sources, the surviving parent owns the journal, native storage readback and admitted terminal transport completion. Guest IndexedDB complete/abort callbacks may disappear with the guest realm, so the parent uses native database queue barriers and committed records. Opening an absent database for verification must abort its provisional creation. Unknown scopes, inventory changes or unsupported values remain explicit pending/refusal conditions.
+
+For native Go sources, the exact BrowserContext and top-level tab remain available through retirement. Historical sessionStorage is read through scriptless materialization in that same tab, including represented partition scopes. Creating another helper tab does not prove that the original tab's namespace was preserved. Late response cookies require native response completion accounting that survives renderer retirement; a quiet delay or an empty renderer counter does not establish completion.
+
+Native retirement combines acknowledgments from each current renderer session with an independently collected finite browser trace. Successful final capture requires exact source and carrier markers, affirmative native final-flush statistics, no reported trace loss, and conservation of every traced request against the browser-side transport ledger, including duplicate requests. A trace timeout, missing producer evidence or unknown response outcome leaves the committed transfer pending. The capture duration provides a native flush boundary; elapsed quiet time is never used as completion evidence.
+
+Earlier application realms that disappeared before this proof began are not covered by an acknowledgment from the current page. Such history, including a replaced application iframe, is refused before commit while the original source can resume. A missing historical proof and a failure after committed retirement are distinct states. Local terminal URL/style/resource producers without a proven parent-owned admission similarly retain pending state; the implementation does not hide their effects or equate an empty service-worker queue with completion.
+
+Return to Local follows the same ordering. Persist the final native snapshot, restore and read back that exact snapshot in the staged Local destination, acknowledge its exact final operation ID, generation and digest, then dispose of the retained source context and permit Local activation. The journal binds `destination_scope` durably before source disposal; a retry cannot switch to another destination. The final live acknowledgment must identify that same scope and the actual destination document. Neither an unverified Local stage nor a stale baseline authorizes source disposal.
+
+The public forward adapter adds `/commit-handoff`, `/finalize-handoff`, `/transfer-status`, `/abort-transfer` and `/ack-transfer`. Public activation retains `/activate-handoff` and checks CST1 lineage when negotiated. A committed return starts through `/view-api/return-client`, then the Local document obtains its baseline through `/hello`, commits retirement through `/retire-return`, reads the immutable final snapshot through `/final-return`, and submits verified Local readback through `/ack-final-return`. `/ack-transfer` acknowledges the actual live Local destination after native source disposal. Corresponding private native operations are authenticated and owner-bound. Retries preserve the same operation, snapshot and final generation; they do not choose a new worker or silently restage after unknown activation.
+
+The journal protects snapshots whose durable writes were acknowledged. If the browser or host dies before an authoritative final snapshot is acknowledged, terminal completion can remain unknown. Recovery retains the baseline and any saved final data and reports that uncertainty. The same applies if physical source disposal succeeds but the process dies before its durable closed receipt: absence of the old source is not proof of completed disposal. A durable closed receipt can be recovered after restart; an uncertain outcome remains pending with its saved bytes available to the authenticated owner. Recovery must not claim that an uncaptured final write was saved. The protocol is a storage-transfer contract, not arbitrary heap migration or replay of every asynchronous save requested by an application.
+
+See [native journal provisioning](go-deployment.md#provision-the-native-cst1-data-journal) for private storage and restart requirements. CST1 release acceptance still requires genuine Pikabu and IANA mode cycles, fault recovery and exact-artifact load checks; pure protocol tests alone do not satisfy those gates.

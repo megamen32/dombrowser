@@ -19,18 +19,19 @@ import (
 // Negative command IDs are disjoint from Chromedp's positive sequence.
 type bootstrapTransport struct {
 	chromedp.Transport
-	write          chan struct{}
-	mu             sync.Mutex
-	next           atomic.Int64
-	pending        map[int64]bootstrapReply
-	controls       map[target.SessionID]*bootstrapControl
-	owners         map[target.ID]*managedTargetOwner
-	attachReplies  map[int64]*managedTargetOwner
-	managed        map[target.SessionID]*managedTargetOwner
-	sessionStorage map[target.SessionID]*tabSessionStorage
-	lifecycle      map[target.SessionID]*lifecycleObserver
-	done           chan struct{}
-	stopOnce       sync.Once
+	write             chan struct{}
+	mu                sync.Mutex
+	next              atomic.Int64
+	pending           map[int64]bootstrapReply
+	controls          map[target.SessionID]*bootstrapControl
+	owners            map[target.ID]*managedTargetOwner
+	attachReplies     map[int64]*managedTargetOwner
+	managed           map[target.SessionID]*managedTargetOwner
+	sessionStorage    map[target.SessionID]*tabSessionStorage
+	lifecycle         map[target.SessionID]*lifecycleObserver
+	committedNetworks map[*committedNetwork]bool
+	done              chan struct{}
+	stopOnce          sync.Once
 }
 type bootstrapReply struct {
 	session target.SessionID
@@ -80,6 +81,7 @@ func (w *bootstrapTransport) Read(ctx context.Context, message *cdproto.Message)
 			w.clearManagedOwnership()
 			return err
 		}
+		w.observeCommittedRenderer(message)
 		w.observeSessionStorage(message)
 		w.observeLifecycle(message)
 		w.mapManagedAttachReply(message)
@@ -170,6 +172,7 @@ type bootstrapControl struct {
 	mu          sync.Mutex
 	subscribers map[string]map[*bootstrapSubscription]struct{}
 	queuedBytes int
+	observer    func(string, []byte)
 	closed      bool
 	failOnce    sync.Once
 	fail        func()
@@ -247,7 +250,18 @@ func (c *bootstrapControl) Subscribe(method string) (<-chan jsonv2.Value, func()
 	var once sync.Once
 	return sub.output, func() { once.Do(func() { c.mu.Lock(); delete(c.subscribers[method], sub); c.mu.Unlock(); cancel() }) }
 }
+func (c *bootstrapControl) setObserver(fn func(string, []byte)) {
+	c.mu.Lock()
+	c.observer = fn
+	c.mu.Unlock()
+}
 func (c *bootstrapControl) publish(method string, raw jsonv2.Value) {
+	c.mu.Lock()
+	observer := c.observer
+	c.mu.Unlock()
+	if observer != nil {
+		observer(method, raw)
+	}
 	c.mu.Lock()
 	overflow := false
 	for sub := range c.subscribers[method] {

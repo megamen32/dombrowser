@@ -144,7 +144,7 @@ test('DAV1 session-bound commands retain the original Go route',async()=>{
  }finally{await close(gateway.server);await Promise.all(workers.map(w=>close(w.server)));}
 });
 
-test('public DAV1 recovery, activation and return renewal retain the original front',async()=>{
+test('public DAV1 and CST1 recovery and lifecycle routes retain the original front',async()=>{
  const calls=[],front=http.createServer(async(req,res)=>{
   if(req.url==='/internal/pool/status'){
    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({version:1,routeId:'front-c',kind:'client',sessions:0,availableClients:4,availableSlots:0}));return;
@@ -156,10 +156,14 @@ test('public DAV1 recovery, activation and return renewal retain the original fr
  const url=await listen(front),gateway=createGateway({hosts,secret,mcpSecret,engineSecret,discover:async()=>[{kind:'client',url}]});
  const base=await listen(gateway.server),auth='Client front-c~'+'c'.repeat(43);
  try{
-  for(const path of ['/recover-handoff','/activate-handoff','/renew-return']){
+  for(const path of ['/recover-handoff','/activate-handoff','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return']){
    const response=await post(base,path,{revision:'same-operation'},auth,hosts.client);
    assert.equal(response.status,200,response.text);
    assert.equal(calls.at(-1).path,path);assert.equal(calls.at(-1).authorization,auth);
+  }
+  for(const path of ['/committed-transfer.mjs','/committed-network.mjs','/committed-return.mjs']){
+   const response=await new Promise((resolve,reject)=>{const req=http.request(base+path,{headers:{Host:hosts.client}},res=>{const chunks=[];res.on('data',part=>chunks.push(part));res.once('end',()=>resolve({status:res.statusCode,value:JSON.parse(Buffer.concat(chunks).toString())}));});req.once('error',reject);req.end();});
+   assert.equal(response.status,200,path);assert.equal(response.value.path,path);
   }
   assert.equal((await post(base,'/activate-handoff',{},'Client malformed',hosts.client)).status,401);
  }finally{await close(gateway.server);await close(front);}

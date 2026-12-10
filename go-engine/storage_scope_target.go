@@ -30,6 +30,8 @@ func (s *Session) withStorageScope(scope StorageOrigin, work func(context.Contex
 	if err != nil {
 		return err
 	}
+	untrust := s.committedNetwork.trust(urls)
+	defer untrust()
 	defer s.expectPage()()
 	root := &storageScopeTarget{ready: make(chan struct{}), frames: make(map[cdp.FrameID]storageScopeFrame)}
 	root.ctx, root.cancel = chromedp.NewContext(s.root, chromedp.WithExistingBrowserContext(s.id), chromedp.WithListener(func(ev any) { m.event(root, ev) }))

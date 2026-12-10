@@ -166,3 +166,20 @@ test('expired or reinitialized DAV1 session bindings cannot use legacy closed:tr
   assert.equal(response.status,503,response.text);assert.notEqual(response.value.closed,true);
  }finally{await stop(gateway);await Promise.all(f.workers.map(value=>close(value.server)));await rm(f.directory,{recursive:true,force:true});}
 });
+
+test('disabling new Local allocation preserves exact bound operation recovery and cleanup',async()=>{
+ const f=await setup();let gateway=f.gateway,base=f.base;
+ try{
+  const message=request(),opened=await post(base,'open',message);assert.equal(opened.status,200,opened.text);
+  await stop(gateway);gateway=createGateway({...f.config,allowedModes:['dom','pixels']});base=await listen(gateway.server);
+  const recovered=await post(base,'open-status',{open_operation_id:message.open_operation_id});
+  assert.equal(recovered.status,200,recovered.text);assert.equal(recovered.value.session_id,opened.value.session_id);
+  const aborted=await post(base,'abort-open',message);
+  assert.equal(aborted.status,200,aborted.text);assert.equal(aborted.value.closed,true);
+  assert.equal((await post(base,'open',request())).status,403);
+  const calls=f.workers.map(value=>value.calls.length);
+  assert.equal((await post(base,'abort-open',request())).status,403,'unknown disabled Local abort must not choose a worker');
+  assert.deepEqual(f.workers.map(value=>value.calls.length),calls);
+  assert.equal(f.a.created,0);assert.equal(f.b.created,1);
+ }finally{await stop(gateway);await Promise.all(f.workers.map(value=>close(value.server)));await rm(f.directory,{recursive:true,force:true});}
+});

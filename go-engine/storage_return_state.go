@@ -83,6 +83,10 @@ func (t *Tab) returnStateDocuments() ([]frameDocument, error) {
 // and unsaved controls; temporary native storage helpers must not substitute for
 // them. Retained origin/partition helpers additionally detect historical caches.
 func (s *Session) validateReturnPageStateLocked() error {
+	return s.validateReturnPageStateModeLocked(false)
+}
+
+func (s *Session) validateReturnPageStateModeLocked(committed bool) error {
 	if s.contextClosed() {
 		return ErrClosed
 	}
@@ -100,9 +104,11 @@ func (s *Session) validateReturnPageStateLocked() error {
 				return errors.New("frame changed during state inspection; current session is preserved")
 			}
 			ctx, stop := context.WithTimeout(d.target.ctx, timeout)
-			if err := tab.inspectReturnLifecycle(ctx, d); err != nil {
-				stop()
-				return err
+			if !committed {
+				if err := tab.inspectReturnLifecycle(ctx, d); err != nil {
+					stop()
+					return err
+				}
 			}
 			world, err := cdp.Call(ctx, d.target.client, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{FrameID: d.id, WorldName: "DOMBrowser return state inspection"})
 			if err == nil {

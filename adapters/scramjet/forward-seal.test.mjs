@@ -45,7 +45,7 @@ function harness(options={}){
   }
  }
  const cookieBridge={flush:async()=>{},readPersistedCookies:async()=>'[]'};
- const context={phase,canHandoff:true,validScope:value=>/^[a-f0-9-]{36}$/.test(value),tabs:[tab],active:tab,transferMode:null,root:{inert:false,style:{}},
+ const context={phase,committedStorageTransferVersion:0,canHandoff:true,validScope:value=>/^[a-f0-9-]{36}$/.test(value),tabs:[tab],active:tab,transferMode:null,root:{inert:false,style:{}},
   storageScope:scope,deferredActivationVersion:1,forwardRecoveryKey:'fixture-forward-record',sessionStorageTransferVersion:options.session?1:0,canonicalTabStorage:canonicalSessionStorageTransfer,instance:clientInstance,controller:{frames:[{element:tab.element}],persistCookies:async()=>{},cookieJar:{dump:()=>'[]'}},
   storageBridge:{activity:()=>Object.freeze({epoch,pending:0,untracked:0}),assertTransferable:async()=>true,assertTransferableNow:()=>true,collect:async()=>state()},
   DOMBrowserCookieBridge:cookieBridge,api,XMLHttpRequest,headers:{Authorization:'Client test','X-Client-Instance':clientInstance},

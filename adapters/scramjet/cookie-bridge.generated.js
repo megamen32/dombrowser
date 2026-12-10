@@ -335,7 +335,7 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
   // Source activity is tracked synchronously in every native parent realm.
   // A started writer owns its own one-shot completion closure, so no caller can
   // decrement a different writer or reset a scope's monotonic history.
-  const storageActivities = new Map();
+  const storageActivities = new Map(), storageDatabases = new Map(), committedOwners = new Map(), nativeXHR = new WeakMap(), admittedRewriteOptions = new WeakSet();
   // Inherited about:blank documents use their parent's cookie implementation,
   // but must prove their own storage and teardown instrumentation was installed.
   // Never reuse the parent's installation flags for an unhooked child realm.
@@ -436,6 +436,122 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
       win = parent;
     }
     return [...targets];
+  }
+  function installCommittedOwner(scope, owner) {
+    scopedName('', scope);
+    if (!owner || owner.scope !== scope || ['annotate', 'admit', 'cancel', 'receive', 'cookie', 'untracked'].some(key => typeof owner[key] !== 'function'))
+      throw new TypeError('Invalid committed request owner');
+    const previous = committedOwners.get(scope);
+    if (previous && previous !== owner) throw new Error('Committed request owner already exists');
+    committedOwners.set(scope, owner);
+    return owner;
+  }
+  function committedOwnerLocal(scope) { return committedOwners.get(scope); }
+  function committedOwner(scope) {
+    const bridges = storageActivityTargets();
+    for (let i = bridges.length - 1; i >= 0; i--) {
+      const owner = bridges[i].committedOwnerLocal?.(scope);
+      if (owner) return owner;
+    }
+  }
+  function untrackedNativeRequest(scope, reason) { committedOwner(scope)?.untracked(reason); }
+  function rewriteAdmittedRequest(client, value, options = {}) {
+    // Only this exact rewriter call is exempt. Site getters, URL coercion and
+    // nested resource writes cannot inherit a broad asynchronous exemption.
+    const admitted = {...options}; admittedRewriteOptions.add(admitted);
+    try { return client.rewriteUrl(value, admitted); }
+    finally { admittedRewriteOptions.delete(admitted); }
+  }
+  function installTerminalStyleSinks(client) {
+    const scope=client.config?.domBrowserStorage?.scope;if(typeof scope!=='string')return;
+    for(const name of ['StyleSheet.prototype.disabled','MediaList.prototype.mediaText','Document.prototype.adoptedStyleSheets','ShadowRoot.prototype.adoptedStyleSheets'])
+      client.Trap(name,{get(call){if(name.includes('adoptedStyleSheets'))untrackedNativeRequest(scope,'terminal adopted stylesheet access');return call.get();},
+        set(call,value){untrackedNativeRequest(scope,'terminal native stylesheet activation: '+name);return call.set(value);}});
+    for(const name of ['CSSStyleSheet.prototype.deleteRule','CSSStyleSheet.prototype.removeRule','CSSStyleDeclaration.prototype.removeProperty','MediaList.prototype.appendMedium','MediaList.prototype.deleteMedium','Element.prototype.attachShadow'])
+      client.Proxy(name,{apply(){untrackedNativeRequest(scope,'terminal native style/shadow mutation: '+name);}});
+  }
+  function noteNativeRewrite(context, options, kind = 'URL') {
+    // Parent response rewriting stays inside its admitted fetch handler. Only
+    // a source client realm can create a new native DOM/resource producer.
+    if (!global[clientSymbol]) return;
+    if (options && admittedRewriteOptions.has(options)) return;
+    const scope=context?.config?.domBrowserStorage?.scope;
+    if (typeof scope === 'string') untrackedNativeRequest(scope, 'terminal native '+kind+' rewrite without request admission');
+  }
+
+  function dispatchNativeRequest(scope, call, urlIndex, kind) {
+    const owner = committedOwner(scope);
+    if (!owner) return;
+    const admitted = owner.annotate(call.args[urlIndex], kind, {redirect: kind === 'fetch' ? call.args[1]?.redirect ?? 'follow' : 'follow'});
+    call.args[urlIndex] = admitted.url;
+    try {
+      const result = call.call();
+      if (kind === 'beacon' && result === false) owner.cancel(admitted.id);
+      call.return(result);
+    } catch (error) { owner.cancel(admitted.id); throw error; }
+  }
+  function prepareNativeXHR(scope, call) {
+    const owner = committedOwner(scope);
+    if (!owner || !call.args[1]) return;
+    const admitted = owner.annotate(call.args[1], 'xhr', {reserved: true});
+    call.args[1] = admitted.url; nativeXHR.set(call.this, {owner, id: admitted.id});
+  }
+  function dispatchNativeXHR(scope, call) {
+    const pending = nativeXHR.get(call.this), owner = committedOwner(scope);
+    if (!pending || pending.owner !== owner || !pending.id) { owner?.untracked('XHR without synchronous admission'); return; }
+    const admitted = owner.admit(pending.id);
+    try { call.return(call.call()); }
+    catch (error) { if (admitted) owner.cancel(pending.id); throw error; }
+  }
+  function receiveNativeRequest(scope, request, run) {
+    const owner = committedOwner(scope);
+    if (!owner) return run();
+    if (committedOwners.get(scope) !== owner) owner.untracked('guest-owned response pipeline');
+    return owner.receive(request, run);
+  }
+  function submitCookieMutation(scope, payload, fallback) {
+    const owner = committedOwner(scope);
+    if (!owner) return fallback();
+    const result = owner.cookie(payload);
+    // Publish the original parent Promise directly to the owning bridge.
+    // Promise.resolve in a dying guest would otherwise create a guest-owned
+    // adoption Promise whose completion need never run after retirement.
+    for (const bridge of storageActivityTargets()) if (bridge.committedOwnerLocal?.(scope) === owner)
+      bridge.trackWriteLocal(result, scope);
+    return result;
+  }
+  function storageDatabaseKey(scope) { scopedName('',scope);return '__dombrowser_storage_v2__|'+scope.toLowerCase()+'|$database-admissions'; }
+  function knownStorageDatabases(scope = configuredScope) {
+    scopedName('',scope);
+    let names=storageDatabases.get(scope);if(!names){names=new Set();storageDatabases.set(scope,names);}
+    const raw=activityStorage().getItem(storageDatabaseKey(scope));
+    if(raw!==null){
+      const saved=JSON.parse(raw),prefix='__dombrowser_storage_v2__|'+scope.toLowerCase()+'|';
+      if(!Array.isArray(saved)||saved.length>4096||saved.some(name=>typeof name!=='string'||!name.startsWith(prefix)||name.length>131072))
+        throw new Error('Persistent database admissions are unreadable');
+      for(const name of saved)names.add(name);
+    }
+    return [...names].sort();
+  }
+  function noteStorageDatabaseLocal(scope, name) {
+    scopedName('', scope);
+    if (typeof name !== 'string' || !name.startsWith('__dombrowser_storage_v2__|' + scope.toLowerCase() + '|'))
+      throw new TypeError('Invalid native storage database admission');
+    try{
+      const names=new Set(knownStorageDatabases(scope));names.add(name);storageDatabases.set(scope,names);
+      if(names.size>4096||name.length>131072)throw new Error('Database admission budget');
+      activityStorage().setItem(storageDatabaseKey(scope),JSON.stringify([...names].sort()));
+    }catch{
+      // The native database operation still executes. A failed journal makes
+      // its transfer outcome explicitly unresolved; it is never permission to
+      // ignore the operation or recreate it from an intention after a crash.
+      const value=storageActivityState(scope);value.untracked++;value.epoch++;
+      try{activityStorage().setItem(persistentActivityKey(scope),'1');}catch{}
+      committedOwner(scope)?.untracked('database admission journal failure');
+    }
+  }
+  function noteStorageDatabase(scope, name) {
+    for (const bridge of storageActivityTargets()) bridge.noteStorageDatabaseLocal(scope, name);
   }
   function noteStorageWrite(scope = configuredScope) {
     for (const bridge of storageActivityTargets()) bridge.noteStorageWriteLocal(scope);
@@ -672,7 +788,8 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
   }
   const api = Object.freeze({
     version: 1, configure, scopedName, jarScope, createScopedJar, track, trackWrite, trackWriteLocal, beforeRequest, flush, flushLocal, persist, readPersistedCookies, get scope() { return configuredScope; },
-    activity, noteStorageWrite, noteStorageWriteLocal, beginStorageActivity, beginStorageActivityLocal,
+    installCommittedOwner, committedOwnerLocal, untrackedNativeRequest, rewriteAdmittedRequest, noteNativeRewrite, installTerminalStyleSinks, dispatchNativeRequest, prepareNativeXHR, dispatchNativeXHR, receiveNativeRequest, submitCookieMutation,
+    activity, noteStorageWrite, noteStorageWriteLocal, noteStorageDatabase, noteStorageDatabaseLocal, knownStorageDatabases, beginStorageActivity, beginStorageActivityLocal,
     markUntrackedActivity, markUntrackedActivityLocal, installRealm, ...documentTracking,
     documentContext, storageContext, metaContext, encodeContext, prepareRequest,
     siteForURL, cookiesToStorageState, cookiesFromStorageState

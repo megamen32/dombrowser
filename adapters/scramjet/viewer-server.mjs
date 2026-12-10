@@ -16,27 +16,36 @@ import {toStorageState,fromStorageState,sessionStorageTransferOf} from './handof
 import {createGoBackend} from './go-backend.mjs';
 import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
 import {patchScramjetStorageSource} from './storage-bridge.js';
+import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
+const allowedModes=configuredModes(),localEnabled=allowedModes.includes('scramjet'),serverOnly=!localEnabled;
 const base=process.env.CLIENT_FIRST_ORIGIN;
 const mirror=process.env.CLIENT_FIRST_MIRROR_ORIGIN;
 if(!base||!mirror||base===mirror)throw Error('Separate client and mirror origins are required');
 const clientHost=new URL(base).host,mirrorHost=new URL(mirror).host;
 const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_SOCKET||'/run/dombrowser-client-first/control.sock';
 const owner=randomBytes(32).toString('hex');
-const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1';
+const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1'&&localEnabled&&Boolean(process.env.DOM_GO_ENGINE_URL)&&allowedModes.some(mode=>mode!=='scramjet');
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
-const liveOptions={owner,publicBase:mirror,threeModes:true,onReturnClient:returnClient,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
+const liveOptions={owner,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
-const {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown,capacity}=goBackend||await import('../../engine/browser.mjs');
+// A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
+// entry points remain available through their existing all-modes application.
+const legacyNative=!goBackend&&allowedModes.some(mode=>mode!=='scramjet')?await import('../../engine/browser.mjs'):null;
+const {openHandoff,returnHandoff,idleHandoff,expireHandoff,act,shutdown}=goBackend||legacyNative||{};
+const capacity=goBackend?.capacity||legacyNative?.capacity||(async()=>({sessions:0,pending:0,availableContexts:0,allowedModes:[...allowedModes]}));
 const {serveResource,resourceOrigin}=goBackend||await import('../../engine/resources/runtime.mjs');
-const live=goBackend?.live||(await import('../../engine/live-view.mjs')).createLiveView({...liveOptions,secret:randomBytes(32).toString('hex')});
+const live=goBackend?.live||(legacyNative?(await import('../../engine/live-view.mjs')).createLiveView({...liveOptions,secret:randomBytes(32).toString('hex')}):null);
 const root=new URL('.',import.meta.url);
 const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
  ['/storage-transfer.js',['../../engine/storage-transfer.js','text/javascript; charset=utf-8']],
  ['/storage-bridge.js',['storage-bridge.js','text/javascript; charset=utf-8']],
+ ['/committed-transfer.mjs',['committed-transfer.mjs','text/javascript; charset=utf-8']],
+ ['/committed-network.mjs',['committed-network.mjs','text/javascript; charset=utf-8']],
+ ['/committed-return.mjs',['committed-return.mjs','text/javascript; charset=utf-8']],
  ['/cookie-bridge.mjs',['cookie-bridge.mjs','text/javascript; charset=utf-8']],
  ['/sw.js',['sw.js','text/javascript; charset=utf-8']],
  ['/scramjet/scramjet.js',['node_modules/@mercuryworkshop/scramjet/dist/scramjet.js','text/javascript']],
@@ -57,8 +66,8 @@ async function clientAsset(path,file){
  return transformedAssets.get(path);
 }
 // Reject npm asset drift before accepting any browser session.
-for(const [path,[file]] of assets)if(path==='/scramjet/scramjet.js'||path.startsWith('/controller/'))await clientAsset(path,file);
-const clientAssetVersion=createHash('sha256').update(await readFile(new URL('sw.js',root))).update(JSON.stringify([...transformedAssets].sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex');
+if(localEnabled)for(const [path,[file]] of assets)if(path==='/scramjet/scramjet.js'||path.startsWith('/controller/'))await clientAsset(path,file);
+const clientAssetVersion=localEnabled?createHash('sha256').update(await readFile(new URL('sw.js',root))).update(JSON.stringify([...transformedAssets].sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'):'';
 const staticHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
 const json=(res,status,value)=>{res.writeHead(status,{...staticHeaders,'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))};
 function webURL(raw){
@@ -93,7 +102,7 @@ function sweep(){
    if(s.serverId){serverSessions.delete(s.serverId);void expireHandoff(owner,s.serverId).catch(()=>{});}
    continue;
   }
-  if(s.phase!=='transferred'||!s.serverId||s.idleChecking||now<(s.nextIdleCheck||0))continue;
+  if(!localEnabled||s.phase!=='transferred'||!s.serverId||s.idleChecking||now<(s.nextIdleCheck||0))continue;
   s.idleChecking=true;
   void (async()=>{
    if(!await idleHandoff(owner,s.serverId,idleReturnMs))return;
@@ -104,8 +113,11 @@ function sweep(){
 }
 const timer=setInterval(sweep,sweepMs);timer.unref();
 const excluded=new Set(['host','connection','proxy-connection','proxy-authorization','transfer-encoding','content-length','content-encoding','accept-encoding','upgrade','te','trailer','keep-alive']);
+function clientTransportAllowed(s){
+ return s.phase==='client'||s.forward?.committedStorageTransferVersion===1&&!s.forward.finalSealed&&!['aborted','activated','acknowledged'].includes(s.forward.nativeReceipt?.transfer_phase);
+}
 async function transport(req,res,s){
- if(s.phase!=='client')return json(res,409,{error:'Browser ownership was transferred'});
+ if(!clientTransportAllowed(s))return json(res,409,{error:'Browser ownership was transferred'});
  if(s.inFlight>=48)return json(res,429,{error:'Too many requests'});
  s.inFlight++;
  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),60_000);
@@ -114,7 +126,7 @@ async function transport(req,res,s){
  try{
   const a=await body(req);
   if(!['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'].includes(a.method))return json(res,405,{error:'Method not supported'});
-  if(s.phase!=='client')return json(res,409,{error:'Browser ownership was transferred'});
+  if(!clientTransportAllowed(s))return json(res,409,{error:'Browser ownership was transferred'});
   write=!['GET','HEAD','OPTIONS'].includes(a.method);
   if(write)s.writes++;else s.reads.add(ctl);
   const url=webURL(a.url);
@@ -181,8 +193,81 @@ async function stageClientReturn(s,id,idleMs=0){
  }
  return prepared.result;
 }
+function committedReturnReceipt(s){
+ const value=s.committedReturn.nativeReceipt;
+ return {phase:s.phase,transferDirection:'to-local',committedStorageTransferVersion:1,storageTransferVersion:2,sessionStorageTransferVersion:1,deferredActivationVersion:1,
+  clientAssetVersion,handoff:handoffEnabled,returnSourceSessionId:s.serverId,openOperationId:value.transfer_id,handoffOwner:value.source_instance,
+  sourceStorageScope:value.storage_scope,storageScope:value.storage_scope,nativeJournalId:value.transfer_journal_id,commitToken:value.commit_token,
+  baselineDigest:value.baseline_digest,transferPhase:value.transfer_phase,transferRevision:value.transfer_revision,
+  finalOperationId:value.final_operation_id,finalPayloadDigest:value.final_payload_digest,finalGeneration:value.final_generation,
+  sourceClosed:value.source_closed===true,destinationScope:value.destination_scope,alive:value.alive===true,
+  ...(value.payload_json?{payloadJSON:value.payload_json}:{}),url:value.snapshot?.url||s.url,recent:s.recent||[],chrome:s.chrome};
+}
+function adoptCommittedReturn(id,value,previous){
+ const derived=goBackend.committedReturn.identity(id),token=derived.capability;
+ const s=previous||{inFlight:0,writes:0,reads:new Set()};
+ if(s.token&&s.token!==token)sessions.delete(s.token);
+ s.token=token;s.serverId=id;s.forward=undefined;s.committedNegotiated=true;s.expires=Date.now()+lifetime;
+ s.committedReturn={nativeReceipt:value};s.url=value.snapshot?.url||s.url||'';
+ s.storageScope=value.destination_scope||value.storage_scope;
+ s.phase=value.source_closed?'client':'returning-committed';
+ s.returnURL=base+'/?return='+encodeURIComponent(id)+'#'+token;
+ sessions.set(token,s);serverSessions.set(id,s);return s;
+}
+async function returnCommittedClient(id,data,idleMs){
+ const previous=serverSessions.get(id);
+ if(previous?.handoff)throw Object.assign(Error('Browser return is already in progress'),{code:'return_busy'});
+ if(previous)previous.handoff=true;
+ try{
+  const value=await goBackend.committedReturn.prepare(id,{idleMs});
+  const s=adoptCommittedReturn(id,value,previous);
+  s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);s.chrome=chromePreferences(data.chrome)||s.chrome;
+  return {viewer_url:s.returnURL};
+ }finally{if(previous)previous.handoff=false;}
+}
+async function recoverCommittedReturnClient(req,res,s,data){
+ const id=data.returnSourceSessionId||s?.serverId,token=clientToken(req),instance=req.headers['x-client-instance'];
+ if(!goBackend||typeof id!=='string'||!id||id.length>256||!token||!committedScope(instance))return json(res,401,{error:'Committed return recovery is not authorized'});
+ const expected=goBackend.committedReturn.identity(id);
+ if(createHash('sha256').update(token).digest('hex')!==expected.owner_capability_digest)return json(res,401,{error:'Committed return recovery is not authorized'});
+ if(s&&s.instance!==instance&&s.inFlight)return json(res,409,{error:'Previous return client is still busy',code:'return_busy'});
+ try{
+  const value=await goBackend.committedReturn.recover(id);
+  s=adoptCommittedReturn(id,value,s);s.instance=instance;
+  return json(res,200,committedReturnReceipt(s));
+ }catch(error){return json(res,503,{error:'Committed return recovery is pending; retained data is unchanged',code:error.code||'committed_transfer_pending'});}
+}
+async function committedReturnRoute(req,res,s,action,provided){
+ const data=provided??await body(req,16384);
+ if(!s){if(action==='status')return recoverCommittedReturnClient(req,res,s,data);return json(res,401,{error:'Committed return recovery is required'});}
+ if(!s.committedReturn||!currentClient(req,res,s))return;
+ if(s.handoff)return json(res,409,{error:'Browser return is already in progress',code:'return_busy'});
+ const current=s.committedReturn.nativeReceipt,id=s.serverId;
+ if(data.committedStorageTransferVersion!==1||data.returnSourceSessionId!==id||data.openOperationId!==current.transfer_id||
+  data.nativeJournalId!==current.transfer_journal_id||data.commitToken!==current.commit_token||data.baselineDigest!==current.baseline_digest||data.sourceStorageScope!==current.storage_scope)
+  return json(res,409,{error:'Committed return identity changed',code:'committed_transfer_binding'});
+ const args={session_id:id,transfer_id:current.transfer_id,source_instance:current.source_instance,storage_scope:current.storage_scope,owner_capability_digest:current.owner_capability_digest,
+  transfer_journal_id:current.transfer_journal_id,commit_token:current.commit_token,baseline_digest:current.baseline_digest,
+  final_operation_id:data.finalOperationId,final_payload_digest:data.finalPayloadDigest,final_generation:data.finalGeneration,destination_proof:data.destinationProof};
+ s.handoff=true;
+ try{
+  let value;
+  if(action==='status')value=await goBackend.committedReturn.recover(id,args);
+  else if(action==='retire')value=await goBackend.committedReturn.retire(id,args);
+  else if(action==='final')value=await goBackend.committedReturn.final(id,args);
+  else if(action==='ackFinal')value=await goBackend.committedReturn.ackFinal(id,args);
+  else if(action==='acknowledge')value=await goBackend.committedReturn.acknowledge(id,args);
+  else throw Error('Unknown committed return action');
+  s.committedReturn.nativeReceipt=value;
+  if(value.source_closed){s.phase='client';s.storageScope=value.destination_scope;s.bootstrap=undefined;}
+  return json(res,200,committedReturnReceipt(s));
+ }catch(error){return json(res,error.status===409?409:503,{error:'Committed browser return is pending; retained data is unchanged',code:error.code||'committed_transfer_pending'});}
+ finally{s.handoff=false;}
+}
 async function returnClient(id,data={},idleMs=0){
+ requireMode(allowedModes,'scramjet');
  if(Object.hasOwn(data,'discardUnsupportedStorage'))throw Error('Storage discard is not supported');
+ if(goBackend){const available=await goBackend.capacity();if(available.committedStorageTransferVersion===1&&available.transferJournalId)return returnCommittedClient(id,data,idleMs);}
  const s=serverSessions.get(id);
  if(!s||s.expires<=Date.now()||s.serverId!==id)throw Error('Browser session expired');
  if(s.returnURL)return {viewer_url:s.returnURL};
@@ -256,6 +341,7 @@ async function cancelReturn(req,res,s){
 }
 function forwardReceipt(s){
  const pending=s.forward;
+ if(pending.committedStorageTransferVersion===1)return committedForwardReceipt(s);
  return {phase:s.phase,handoffStatus:pending.status,handoffRevision:pending.revision,handoffOwner:pending.owner,storageScope:pending.scope,retiredStorageScopes:s.retiredStorageScopes||[],...(pending.deferredActivationVersion===1?{deferredActivationVersion:1,handoffActivationState:pending.activationState,openOperationId:pending.operationId,openExpiresAt:pending.expires,openPayloadDigest:pending.payloadDigest,handoffRecoveryOnly:pending.recoveryOnly===true,url:pending.url}:{}),...(pending.status!=='aborted'&&pending.viewerURL?{viewer_url:pending.viewerURL}:{})};
 }
 function currentForward(req,res,s,revision,storageScope){
@@ -266,6 +352,7 @@ function currentForward(req,res,s,revision,storageScope){
  return true;
 }
 async function completeHandoff(req,res,s){
+ if(s.forward?.committedStorageTransferVersion===1)return json(res,409,{error:'Committed storage transfer requires its journal commit',code:'committed_transfer_pending'});
  const {revision,storageScope}=await body(req,8192);
  if(!currentForward(req,res,s,revision,storageScope))return;
  const pending=s.forward;
@@ -305,6 +392,7 @@ async function activateHandoff(req,res,s){
  finally{s.handoff=false}
 }
 async function abortHandoff(req,res,s){
+ if(s.forward?.committedStorageTransferVersion===1)return json(res,409,{error:'Committed storage transfer requires journal cancellation',code:'committed_transfer_pending'});
  const {revision,storageScope}=await body(req,8192);
  if(!currentForward(req,res,s,revision,storageScope))return;
  const pending=s.forward;
@@ -403,33 +491,131 @@ async function recoverHandoff(req,res,s){
   return json(res,200,forwardReceipt(s));
  }catch{return json(res,503,{error:'Browser preparation recovery is still pending',code:'handoff_open_pending'});}
 }
+const effectiveModeError=error=>error?.code==='mode_disabled';
+const committedScope=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+function committedForwardReceipt(s){
+ const pending=s.forward,value=pending.nativeReceipt||{};
+ return {phase:s.phase,handoffStatus:pending.status,handoffRevision:pending.operationId,handoffOwner:pending.owner,storageScope:pending.scope,
+  committedStorageTransferVersion:1,deferredActivationVersion:1,storageTransferVersion:2,sessionStorageTransferVersion:1,clientAssetVersion,allowedModes:goBackend?.allowedModes()||allowedModes,handoff:handoffEnabled,openOperationId:pending.operationId,
+  nativeJournalId:value.transfer_journal_id,commitToken:value.commit_token,baselineDigest:value.baseline_digest,
+  transferPhase:value.transfer_phase,transferRevision:value.transfer_revision,handoffActivationState:value.activation_state||'prepared',
+  finalOperationId:value.final_operation_id,finalPayloadDigest:value.final_payload_digest,finalGeneration:value.final_generation,
+  alive:value.alive===true,destinationDocumentId:value.destination_document_id,url:pending.url,
+  ...(value.final_operation_id&&pending.viewerURL?{viewer_url:pending.viewerURL}:{}),retiredStorageScopes:s.retiredStorageScopes||[]};
+}
+function bindCommittedReceipt(s,value){
+ const pending=s.forward;
+ if(!pending||pending.operationId!==value.transfer_id||pending.owner!==value.source_instance||pending.scope!==value.storage_scope)throw Error('Committed browser binding changed');
+ pending.committedStorageTransferVersion=1;pending.nativeReceipt=value;if(value.final_operation_id)pending.finalSealed=true;
+ if(value.transfer_phase==='aborted'){
+  if(value.closed!==true)throw Error('Committed preparation disposal is unresolved');
+  pending.status='aborted';pending.activationState='aborted';s.phase='client';return;
+ }
+ if(['final-prepared','activation-pending','activated','acknowledged'].includes(value.transfer_phase)){
+  if(s.serverId&&s.serverId!==value.session_id)serverSessions.delete(s.serverId);
+  s.serverId=pending.serverId=value.session_id;serverSessions.set(s.serverId,s);
+  pending.viewerURL=s.viewerURL=live.link(value.session_id);pending.status='completed';s.phase='transferred';pending.finalSealed=true;
+ }else if(value.transfer_phase==='prepared'){pending.status='prepared';s.phase='handoff-prepared';}
+ else{pending.status='committed';s.phase='handoff-committed';}
+ pending.activationState=value.activation_state||'prepared';
+}
+function committedIdentity(s,data){
+ if(data.committedStorageTransferVersion!==1||!validOpenOperationId(data.openOperationId)||!data.openOperationId.startsWith('op-')||
+  !committedScope(s.instance)||!committedScope(data.storageScope)||data.storageScope!==s.storageScope||
+  typeof data.nativeJournalId!=='string'||!data.nativeJournalId||typeof data.commitToken!=='string'||!data.commitToken||
+  !/^[a-f0-9]{64}$/.test(data.baselineDigest||''))throw Error('Invalid committed transfer identity');
+ if(s.forward&&(s.forward.operationId!==data.openOperationId||s.forward.committedStorageTransferVersion!==1))throw Error('A different source operation is retained');
+ return {transfer_id:data.openOperationId,source_instance:s.instance,storage_scope:s.storageScope,
+  owner_capability_digest:createHash('sha256').update(s.token).digest('hex'),transfer_journal_id:data.nativeJournalId,
+  commit_token:data.commitToken,baseline_digest:data.baselineDigest};
+}
+async function committedRoute(req,res,s,action,provided){
+ if(!goBackend)return json(res,503,{error:'Committed storage backend is unavailable',code:'committed_transfer_pending'});
+ const data=provided??await body(req,action==='finalize'?8*1024*1024:16384),token=clientToken(req),instance=req.headers['x-client-instance'];
+ if(!s){
+  if(action!=='status'||!token||!committedScope(instance)||sessions.size>=maxSessions)return json(res,401,{error:'Committed recovery is not authorized'});
+  s={token,instance,storageScope:data.storageScope,url:'',phase:'handoff-committed',expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()};
+ }else if(!currentClient(req,res,s))return;
+ if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
+ let identity;try{identity=committedIdentity(s,data);}catch{return json(res,409,{error:'Committed transfer identity changed',code:'committed_transfer_binding'});}
+ s.handoff=true;
+ try{
+  let value;
+  if(action==='status')value=await goBackend.committed.status(identity);
+  else if(action==='commit')value=await goBackend.committed.commit(identity);
+  else if(action==='abort')value=await goBackend.committed.abort(identity);
+  else if(action==='finalize'){
+   if(data.sourceRetired!==true||s.inFlight)return json(res,503,{error:'Terminal request outcomes are still pending',code:'committed_transfer_pending'});
+   if(data.storageVersion!==2||!Array.isArray(data.origins)||data.sessionStorageTransferVersion!==1||!Object.hasOwn(data,'sessionStorage'))throw Error('Full supported final storage is required');
+   const url=webURL(data.url);await resolvePublic(url.hostname);
+   const mode=nativeMode(allowedModes,data.mode);
+   s.forward.finalSealed=true;
+   value=await goBackend.committed.finalize({...identity,final_operation_id:data.finalOperationId,source_retired:true,url:url.href},
+    toStorageState(data,url.origin),mode,data.environment,sessionStorageTransferOf(data));
+  }else if(action==='activate'){
+   if(data.sourceRetired!==true)throw Error('Source retirement is required');
+   value=await goBackend.committed.activate({...identity,final_operation_id:data.finalOperationId,final_payload_digest:data.finalPayloadDigest,final_generation:data.finalGeneration});
+  }else if(action==='acknowledge'){
+   value=await goBackend.committed.acknowledge({...identity,final_operation_id:data.finalOperationId,final_payload_digest:data.finalPayloadDigest,
+    final_generation:data.finalGeneration,destination_proof:data.destinationProof});
+  }else throw Error('Unknown committed transfer operation');
+  if(!s.forward){s.forward=newForward(s,data.openOperationId,value.url||value.final_payload?.url||'');s.forward.committedStorageTransferVersion=1;}
+  bindCommittedReceipt(s,value);sessions.set(token,s);
+  return json(res,200,committedForwardReceipt(s));
+ }catch(error){return json(res,error.status===409?409:503,{error:'Committed storage transfer is pending; retained data is unchanged',code:error.code||'committed_transfer_pending'});}
+ finally{s.handoff=false}
+}
+async function recoverCommittedOpen(req,res){
+ if(!goBackend)return json(res,401,{error:'No admitted committed preparation is available'});
+ const token=clientToken(req),instance=req.headers['x-client-instance'],state=await body(req);
+ if(!token||!committedScope(instance)||state.committedStorageTransferVersion!==1||!committedScope(state.storageScope)||
+  !validOpenOperationId(state.openOperationId)||!state.openOperationId.startsWith('op-')||state.storageVersion!==2||
+  !Array.isArray(state.origins)||state.sessionStorageTransferVersion!==1||!Object.hasOwn(state,'sessionStorage')||sessions.size>=maxSessions)
+  return json(res,401,{error:'No admitted committed preparation is available'});
+ try{
+  const url=webURL(state.url),mode=nativeMode(allowedModes,state.mode);
+  const s={token,instance,url:url.href,storageScope:state.storageScope,phase:'handoff-prepared',committedNegotiated:true,
+   expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()};
+  const value=await goBackend.committed.open({...forwardIdentity(s,state.openOperationId),url:url.href,recover_only:true},
+   toStorageState(state,url.origin),mode,state.environment,sessionStorageTransferOf(state));
+  s.forward=newForward(s,state.openOperationId,url.href);s.forward.committedStorageTransferVersion=1;
+  bindCommittedReceipt(s,value);sessions.set(token,s);return json(res,200,committedForwardReceipt(s));
+ }catch{return json(res,503,{error:'Previously admitted committed preparation is unresolved',code:'committed_transfer_pending'});}
+}
 async function handoffGo(req,res,s){
  if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
- if(!['client','handoff-prepared','transferred'].includes(s.phase)||s.inFlight)return json(res,409,{error:'Client still has active requests',code:'handoff_requests'});
- const priorPhase=s.phase;s.handoff=true;if(s.phase==='client')s.phase='transferring';
+ if(!['client','handoff-prepared','handoff-committed','transferred'].includes(s.phase))return json(res,409,{error:'Client ownership changed',code:'handoff_requests'});
+ const priorPhase=s.phase;s.handoff=true;
  let admitted=false;
  try{
-  const state=await body(req),operationId=state.openOperationId;
+  const state=await body(req),operationId=state.openOperationId,isCommitted=state.committedStorageTransferVersion===1;
+  if(isCommitted&&!s.committedNegotiated)throw Error('Committed storage transfer was not negotiated');
+  if(!isCommitted&&s.inFlight)return json(res,409,{error:'Client still has active requests',code:'handoff_requests'});
+  if(!isCommitted&&s.phase==='client')s.phase='transferring';
   if(state.storageVersion!==2||state.storageScope!==s.storageScope||!Array.isArray(state.origins)||state.sessionStorageTransferVersion!==1||!Object.hasOwn(state,'sessionStorage')||
    !validOpenOperationId(operationId))throw Error('Versioned storage and persistent open identity are required');
   if(s.forward&&s.forward.scope===s.storageScope&&s.forward.status!=='aborted'&&s.forward.operationId!==operationId)return json(res,409,{error:'A different preparation already owns this source',code:'handoff_revision'});
   const url=webURL(state.url);await resolvePublic(url.hostname);
-  const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
+  const mode=nativeMode(allowedModes,state.mode);
   const storageState=toStorageState(state,url.origin),transfer=sessionStorageTransferOf(state);
   s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);s.chrome=chromePreferences(state.chrome)||s.chrome;
   if(!s.forward||s.forward.operationId!==operationId)s.forward=newForward(s,operationId,url.href);
+  if(isCommitted){s.forward.committedStorageTransferVersion=1;s.committedReturn=undefined;}
+  else if(s.forward.committedStorageTransferVersion===1)throw Error('Committed operation cannot change protocols');
   admitted=true;s.phase='handoff-prepared';
-  const opened=await openHandoff(owner,{url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
+  const opened=isCommitted?await goBackend.committed.open({url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer):
+   await openHandoff(owner,{url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
   // Even a replay reads and hashes its body. A prepared receipt cannot bypass
   // the native same-nonce/different-payload collision check.
-  bindOpenReceipt(s,opened);
+  if(isCommitted)bindCommittedReceipt(s,opened);else bindOpenReceipt(s,opened);
   return json(res,200,forwardReceipt(s));
  }catch(error){
-  if(!admitted){s.phase=priorPhase;return json(res,502,{error:'Server browser handoff failed'});}
+  if(!admitted){s.phase=priorPhase;return json(res,effectiveModeError(error)?403:502,{error:effectiveModeError(error)?'Requested browser mode is disabled':'Server browser handoff failed',...(effectiveModeError(error)?{code:'mode_disabled'}:{})});}
   return json(res,error.code==='open_operation_conflict'?409:503,{...forwardReceipt(s),error:'Browser preparation is not confirmed; source and recovery data are retained',code:error.code==='open_operation_conflict'?error.code:'handoff_open_pending'});
  }finally{s.handoff=false}
 }
 async function handoff(req,res,s){
+ if(!goBackend)return json(res,403,{error:'Local handoff requires a deferred Go backend',code:'handoff_backend_unavailable'});
  if(!handoffEnabled)return json(res,503,{error:'Server handoff is not enabled yet'});
  if(goBackend)return handoffGo(req,res,s);
  if(s.phase==='transferred')return json(res,200,s.forward?forwardReceipt(s):{phase:s.phase,viewer_url:s.viewerURL});
@@ -443,7 +629,7 @@ async function handoff(req,res,s){
   s.recent=recentSites([...(s.recent||[]),...recentSites(state.recent)]);
   s.chrome=chromePreferences(state.chrome)||s.chrome;
   const url=webURL(state.url);await resolvePublic(url.hostname);
-  const mode=state.mode||'dom';if(!['dom','pixels'].includes(mode))throw Error('Invalid display mode');
+  const mode=nativeMode(allowedModes,state.mode);
   const storageState=toStorageState(state,url.origin,{legacy:!goBackend});
   opened=await openHandoff(owner,{url:url.href},storageState,mode,state.environment,sessionStorageTransferOf(state,{legacy:!goBackend}));
   if(process.env.CLIENT_FIRST_DEBUG==='1')console.log('handoff prepared',new URL(opened.url).hostname);
@@ -480,26 +666,31 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(workerEnabled&&resourceOrigin&&host===new URL(resourceOrigin).host&&(path.startsWith('/p/')||path.startsWith('/r/'))){if(await serveResource(req,res,path))return;}
   if(host===mirrorHost){
    if(await serveResource(req,res,path))return;
-   if(await live.handle(req,res,path))return;
+   if(!serverOnly&&live&&await live.handle(req,res,path))return;
    return json(res,404,{error:'Unknown mirror route'});
   }
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
+  if(serverOnly&&await live.handle(req,res,path))return;
   if(req.method==='GET'&&path==='/'){
    res.writeHead(200,{...staticHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN'});
-   return res.end(buildClientViewer());
+   return res.end(buildClientViewer({allowedModes}));
   }
   if(req.method==='GET'&&assets.has(path)){
    const [file,mime]=assets.get(path);
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
    return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(req.method!=='POST'||!['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(!localEnabled)return json(res,403,{error:'Local browser mode is disabled',code:'mode_disabled'});
   const s=auth(req);
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
    if(path==='/recover-handoff')return await recoverHandoff(req,res,s);
-   if(!s)return json(res,401,{error:'Client link expired or invalid'});
+   if(path==='/transfer-status'){const data=await body(req,16384);return data.returnSourceSessionId?await committedReturnRoute(req,res,s,'status',data):await committedRoute(req,res,s,'status',data);}
+   if(path==='/hello'&&(!s||s.committedReturn)){const data=await body(req,16384);if(s?.committedReturn||data.returnSourceSessionId)return await recoverCommittedReturnClient(req,res,s,data);}
+   if(!s){if(path==='/handoff')return await recoverCommittedOpen(req,res);return json(res,401,{error:'Client link expired or invalid'});}
   if(path==='/hello'){
+   if(s.forward?.committedStorageTransferVersion===1&&s.forward.status!=='aborted'){if(!currentClient(req,res,s))return;return json(res,200,committedForwardReceipt(s));}
    if(s.phase==='handoff-prepared'){
     if(!currentClient(req,res,s))return;
     return json(res,200,forwardReceipt(s));
@@ -516,11 +707,20 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
     finally{s.handoff=false}
    }else s.phase='client';
    s.instance=instance;
-   return json(res,200,{url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,...(goBackend?{sessionStorageTransferVersion:1,deferredActivationVersion:1}:{}),clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,retiredStorageScopes:s.retiredStorageScopes||[],recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{}),...(s.forward?.status==='aborted'&&s.forward.owner===instance&&s.forward.scope===s.storageScope?{handoffRevision:s.forward.revision,handoffOwner:s.forward.owner,handoffStatus:'aborted'}:{})});
+   let committedCapability;
+   if(goBackend)try{const current=await goBackend.capacity();if(current.committedStorageTransferVersion===1&&typeof current.transferJournalId==='string'&&current.transferJournalId){committedCapability={committedStorageTransferVersion:1,transferJournalId:current.transferJournalId};s.committedNegotiated=true;}}catch{}
+   return json(res,200,{...committedCapability,allowedModes:goBackend?.allowedModes()||allowedModes,url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,...(goBackend?{sessionStorageTransferVersion:1,deferredActivationVersion:1}:{}),clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,retiredStorageScopes:s.retiredStorageScopes||[],recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{}),...(s.forward?.status==='aborted'&&s.forward.owner===instance&&s.forward.scope===s.storageScope?{handoffRevision:s.forward.revision,handoffOwner:s.forward.owner,handoffStatus:'aborted'}:{})});
   }
+  if(path==='/commit-handoff')return await committedRoute(req,res,s,'commit');
+  if(path==='/finalize-handoff')return await committedRoute(req,res,s,'finalize');
+  if(path==='/abort-transfer')return await committedRoute(req,res,s,'abort');
+  if(path==='/ack-transfer')return s.committedReturn?await committedReturnRoute(req,res,s,'acknowledge'):await committedRoute(req,res,s,'acknowledge');
+  if(path==='/retire-return')return await committedReturnRoute(req,res,s,'retire');
+  if(path==='/final-return')return await committedReturnRoute(req,res,s,'final');
+  if(path==='/ack-final-return')return await committedReturnRoute(req,res,s,'ackFinal');
   if(path==='/complete-handoff')return await completeHandoff(req,res,s);
   if(path==='/abort-handoff')return await abortHandoff(req,res,s);
-   if(path==='/activate-handoff')return await activateHandoff(req,res,s);
+   if(path==='/activate-handoff')return s.forward?.committedStorageTransferVersion===1?await committedRoute(req,res,s,'activate'):await activateHandoff(req,res,s);
   if(path==='/complete-return')return await completeReturn(req,res,s);
   if(path==='/cancel-return')return await cancelReturn(req,res,s);
    if(path==='/renew-return')return await renewReturn(req,res,s);
@@ -530,28 +730,46 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
  }catch(e){if(res.destroyed||res.writableEnded)return;if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
 });
 async function mint(req,res){
+ let openOperationId;
  try{
   if(req.method!=='POST')return json(res,404,{error:'Unknown control route'});
-  sweep();if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
-  const {url:raw}=await body(req,8192),url=raw?webURL(raw):null;
-  if(url)await resolvePublic(url.hostname);
+  sweep();
+  const input=await body(req,16384),raw=input.url,url=raw?webURL(raw):null;
+  const nativeLaunch=input.prepare===true||input.launchToken!==undefined;
+  const mode=input.mode??(nativeLaunch||!localEnabled?nativeMode(allowedModes):'scramjet');requireMode(allowedModes,mode);
+  // Only the private native launcher admits the engine's exact built-in demo.
+  // Local transport and arbitrary reserved domains retain their DNS policy.
+  if(url&&!(nativeLaunch&&mode!=='scramjet'&&url.href==='https://demo.invalid/fixture'))await resolvePublic(url.hostname);
+  if(mode!=='scramjet'||nativeLaunch){
+   if(!goBackend)throw Object.assign(Error('Configured server launch requires the Go backend'),{status:503});
+   if(input.prepare===true){
+    if(input.launchToken!==undefined||input.openOperationId!==undefined)throw Object.assign(Error('Preparation requires a fresh operation'),{status:400,code:'invalid_server_launch'});
+    return json(res,200,await goBackend.prepareServerLaunch({url:url?.href||'',mode}));
+   }
+   const opened=await goBackend.openServer({launchToken:input.launchToken,...(raw!==undefined?{url:url?.href||''}:{}),...(input.mode!==undefined?{mode:input.mode}:{})});
+   openOperationId=opened.open_operation_id;
+   if(opened.open_state!=='active'||opened.alive!==true)throw Object.assign(Error('Server browser startup is pending'),{status:503,code:'server_open_pending'});
+   let session=serverSessions.get(opened.session_id);
+   if(!session){session={serverOnly:true,expires:opened.open_expires_at,recent:[],viewerURL:live.link(opened.session_id)};serverSessions.set(opened.session_id,session);}
+   return json(res,200,{url:session.viewerURL,expires_in:Math.max(0,Math.floor((session.expires-Date.now())/1000)),server_only:true,session_id:opened.session_id,openOperationId,mode:opened.display_mode});
+  }
   if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
   const token=capability(32);
   sessions.set(token,{token,url:url?.href||'',phase:'new',storageScope:randomUUID(),expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
   json(res,200,{url:base+'/#'+token,expires_in:lifetime/1000});
- }catch(e){json(res,400,{error:'Cannot open this URL'})}
+ }catch(e){json(res,[400,403,409,410,503].includes(e.status)?e.status:400,{error:e.code==='mode_disabled'?'Requested browser mode is disabled':openOperationId?'Server browser startup is not confirmed':'Cannot open this URL',...(e.code?{code:e.code}:{}),...(openOperationId?{openOperationId}:{})})}
 }
 const control=http.createServer((req,res)=>{if(req.url!=='/new')return json(res,404,{error:'Unknown control route'});return mint(req,res);});
 await mkdir(new URL('.', 'file://'+controlPath).pathname,{recursive:true,mode:0o700});
 await unlink(controlPath).catch(e=>{if(e.code!=='ENOENT')throw e});
 await new Promise((resolve,reject)=>control.once('error',reject).listen(controlPath,resolve));
 await chmod(controlPath,0o600);
-live.attach(server,mirrorHost);
+live?.attach(server,serverOnly?clientHost:mirrorHost);
 await new Promise((resolve,reject)=>server.once('error',reject).listen(port,bindAddress,resolve));
-console.log('Client-first viewer listening on loopback; separate mirror origin configured');
+console.log(serverOnly?'Server browser viewer listening on loopback; separate resource origin configured':'Client-first viewer listening on loopback; separate mirror origin configured');
 let stopping=false;
 async function stop(){
  if(stopping)return;stopping=true;clearInterval(timer);control.close();server.close();server.closeAllConnections();
- await dispatcher?.destroy();await shutdown();await closePublicProxy();await unlink(controlPath).catch(()=>{});
+ await dispatcher?.destroy();await shutdown?.();await closePublicProxy();await unlink(controlPath).catch(()=>{});
 }
 for(const sig of ['SIGINT','SIGTERM'])process.once(sig,()=>void stop().finally(()=>process.exit(0)));

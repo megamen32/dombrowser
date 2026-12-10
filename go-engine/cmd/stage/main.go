@@ -31,6 +31,7 @@ const maxTabs = 8
 const cookie = "dombrowser_go_stage"
 
 type session struct {
+	modes                         *displayModes
 	mu                            sync.Mutex
 	browser                       *engine.Session
 	tabs                          map[string]*engine.Tab
@@ -39,6 +40,7 @@ type session struct {
 	closed                        bool
 	mcpOwned                      bool
 	handoff                       bool
+	adapterOwned                  bool
 	sessionStorageTransferVersion int
 	expires                       time.Time
 	viewers                       int
@@ -59,6 +61,7 @@ type session struct {
 	view                          viewState
 }
 type stage struct {
+	modes               *displayModes
 	mu                  sync.Mutex
 	engine              *engine.Engine
 	sessions            map[string]*session
@@ -73,6 +76,7 @@ type stage struct {
 	appPage             []byte
 	viewKey             [32]byte
 	pool                poolConfig
+	nativeInstance      string
 	admission           engine.AdmissionConfig
 	publicBase          string
 	clientKey           [32]byte
@@ -82,6 +86,9 @@ type stage struct {
 	activationAborts    map[string]returnReceipt
 	clientOpens         map[string]*clientOpenOperation
 	clientOpenTerminals map[string]clientOpenTerminal
+	transfers           *transferStore
+	transferInstance    string
+	transferActionLocks map[string]*transferActionLock
 	idleTimeout         time.Duration
 	preview             bool
 	mcpKey              [32]byte
@@ -220,7 +227,7 @@ func (s *session) state(active string) any {
 	if tab := s.tabs[active]; tab != nil {
 		u, _ = tab.URL()
 	}
-	return map[string]any{"tabs": s.order, "active": active, "public": s.browser.Public(), "url": u}
+	return map[string]any{"tabs": s.order, "active": active, "public": s.browser.Public(), "url": u, "allowedModes": s.allowedModes()}
 }
 
 type openRequest struct {
@@ -233,6 +240,10 @@ func fixtureURL(url string) bool {
 	return url == engine.FixtureURL || url == engine.NextURL || url == "about:blank"
 }
 func (s *stage) open(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.modes.nativeMode(""); err != nil {
+		problem(w, http.StatusForbidden, err)
+		return
+	}
 	var a openRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
 	dec.DisallowUnknownFields()
@@ -350,6 +361,13 @@ func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engin
 	return s.createWithActivationPolicy(mcpOwned, url, state, environment, origins, sessionState, sessionVersion, false, publicMode...)
 }
 func (s *stage) createWithActivationPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, deferred bool, publicMode ...bool) (string, *session, error) {
+	return s.createWithCommittedActivationPolicy(mcpOwned, url, state, environment, origins, sessionState, sessionVersion, deferred, 0, publicMode...)
+}
+func (s *stage) createWithCommittedActivationPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, deferred bool, committedVersion int, publicMode ...bool) (string, *session, error) {
+	initialMode, modeErr := s.modes.nativeMode("")
+	if modeErr != nil {
+		return "", nil, modeErr
+	}
 	s.mu.Lock()
 	if s.stopping || s.capacityForLocked(mcpOwned).AvailableSlots < 1 {
 		s.mu.Unlock()
@@ -409,12 +427,18 @@ func (s *stage) createWithActivationPolicy(mcpOwned bool, url string, state *eng
 		}
 		return "", nil, err
 	}
+	if committedVersion != 0 {
+		if err := b.EnableCommittedStorageTransfer(committedVersion); err != nil {
+			return "", nil, closeFailed(b, err)
+		}
+	}
 	if sessionVersion == engine.SessionStorageTransferVersion {
 		if err := b.EnableSessionStorageTransfer(sessionVersion); err != nil {
 			return "", nil, closeFailed(b, err)
 		}
 	}
-	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), expires: time.Now().Add(3 * time.Hour), mcpOwned: mcpOwned, startURL: url, sessionStorageTransferVersion: sessionVersion}
+	st := &session{modes: s.modes, browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), expires: time.Now().Add(3 * time.Hour), mcpOwned: mcpOwned, startURL: url, sessionStorageTransferVersion: sessionVersion}
+	st.view.forcePixels = initialMode == "pixels"
 	var active string
 	if deferred {
 		native, prepareErr := b.PrepareActivation(url, state, sessionState)
@@ -470,6 +494,9 @@ func (s *stage) forgetSessionLocked(id string, st *session) {
 }
 
 func (s *stage) expire(id string, st *session) {
+	if s.transfers != nil && s.transfers.RetainsSession(id) {
+		return
+	}
 	if st.activation != nil && st.activation.state == "aborting" {
 		if err := s.finishActivationAbort(id, st); err != nil {
 			log.Printf("prepared activation disposal pending: %v", err)
@@ -515,6 +542,10 @@ func (s *stage) reapSessions() {
 	var pending []string
 	for id, st := range copyMap {
 		if st.mu.TryLock() {
+			if s.transfers != nil && s.transfers.RetainsSession(id) || st.returning != nil && st.returning.committed != nil && st.returning.committed.committed {
+				st.mu.Unlock()
+				continue
+			}
 			if !st.browser.Alive() {
 				pending = append(pending, id)
 				st.mu.Unlock()
@@ -611,7 +642,11 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if s.pool.serveStatus(w, r, s.capacity) {
+	poolStatus := s.pool
+	if r.URL.Path == "/internal/pool/status" && s.transfers != nil {
+		poolStatus.transferJournalID = s.transfers.JournalID()
+	}
+	if poolStatus.serveStatus(w, r, s.capacity) {
 		return
 	}
 	if s.metricsHTTP(w, r) {
@@ -784,6 +819,7 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:18479", "loopback HTTP address")
 	chrome := flag.String("chrome", "/usr/bin/google-chrome", "Chrome executable")
 	fixture := flag.String("fixture", "../engine/fixture.html", "fixture")
+	fixtureResources := flag.String("fixture-resources", "", "preview-only exact in-memory fixture resource manifest")
 	next := flag.String("next", "../engine/next.html", "next fixture")
 	rrweb := flag.String("rrweb", "../engine/node_modules/rrweb/dist/rrweb.umd.min.cjs", "rrweb 2.2.2 UMD bundle")
 	canonicalAssets := flag.String("canonical-assets", "", "directory generated by build-assets.mjs")
@@ -794,7 +830,29 @@ func main() {
 	clientTokenFile := flag.String("client-token-file", os.Getenv("DOM_GO_ENGINE_TOKEN_FILE"), "dedicated client-first adapter credential file")
 	publicBase := flag.String("public-base", os.Getenv("DOM_MIRROR_PUBLIC_URL"), "external viewer base URL")
 	sitesPath := flag.String("sites", os.Getenv("DOM_MIRROR_SITES"), "registered site definitions")
+	transferJournalDir := flag.String("transfer-journal-dir", os.Getenv("DOM_TRANSFER_JOURNAL_DIR"), "private durable supported-storage transfer journal")
+	initTransferJournal := flag.String("init-transfer-journal", "", "explicitly initialize a new private transfer journal and exit")
 	flag.Parse()
+	if *initTransferJournal != "" {
+		if err := initializeTransferJournal(*initTransferJournal, transferStoreOptions{}); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("Private committed storage journal initialized")
+		return
+	}
+	modes, err := displayModesFromEnv(os.LookupEnv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var transfers *transferStore
+	if *transferJournalDir != "" {
+		var err error
+		transfers, err = openTransferStore(*transferJournalDir, transferStoreOptions{})
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer transfers.Close()
+	}
 	if *canonicalAssets == "" {
 		log.Fatal("generate the original viewer with build-assets.mjs and pass --canonical-assets")
 	}
@@ -802,6 +860,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	pool.displayModes = modes
 	admission, err := engine.AdmissionConfigFromEnv(os.Getenv, pool.enabled())
 	if err != nil {
 		log.Fatal(err)
@@ -839,6 +898,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(read(*next)), engine.WithRouteID(pool.routeID), engine.WithBrowserIdleTimeout(idle)}
+	fixtureOption, err := fixtureResourceOption(*fixtureResources, *preview)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if fixtureOption != nil {
+		opts = append(opts, fixtureOption)
+	}
 	if *publicWeb {
 		opts = append(opts, engine.WithPublicWeb())
 	}
@@ -858,7 +924,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer e.Close()
-	st := &stage{engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, admission.StreamLimit), pool: pool, admission: admission, publicBase: strings.TrimRight(*publicBase, "/"), preview: *preview}
+	st := &stage{modes: modes, nativeInstance: token(), engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, admission.StreamLimit), pool: pool, admission: admission, publicBase: strings.TrimRight(*publicBase, "/"), preview: *preview}
+	st.transfers = transfers
+	if transfers != nil {
+		st.transferInstance = st.nativeInstanceID()
+		st.pool.transferJournalID = transfers.JournalID()
+	}
 	st.profiles = newProfileStore(os.Getenv)
 	if *sitesPath == "" {
 		*sitesPath = filepath.Join(filepath.Dir(*fixture), "sites.json")

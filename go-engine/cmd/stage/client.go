@@ -38,28 +38,41 @@ type returnState struct {
 	closing                       bool
 	quiescence                    *engine.StorageQuiescence
 	resuming                      bool
+	committed                     *committedReturn
 }
 type returnReceipt struct {
 	token   string
 	expires time.Time
 }
 type clientRequest struct {
-	SessionID                     string                      `json:"session_id"`
-	ActivationToken               string                      `json:"activation_token"`
-	DeferredActivationVersion     int                         `json:"deferredActivationVersion"`
-	OpenOperationID               string                      `json:"open_operation_id"`
-	SourceInstance                string                      `json:"source_instance"`
-	StorageScope                  string                      `json:"storage_scope"`
-	OwnerCapabilityDigest         string                      `json:"owner_capability_digest"`
-	Token                         string                      `json:"return_token"`
-	URL                           string                      `json:"url"`
-	Mode                          string                      `json:"mode"`
-	IdleMS                        int64                       `json:"idleMs"`
-	StorageTransferVersion        int                         `json:"storageTransferVersion"`
-	SessionStorageTransferVersion int                         `json:"sessionStorageTransferVersion"`
-	SessionStorage                *engine.SessionStorageState `json:"sessionStorage"`
-	State                         *engine.StorageState        `json:"storageState"`
-	Environment                   *engine.ClientEnvironment   `json:"environment"`
+	CommittedStorageTransferVersion int                         `json:"committedStorageTransferVersion"`
+	TransferID                      string                      `json:"transfer_id"`
+	TransferJournalID               string                      `json:"transfer_journal_id"`
+	CommitToken                     string                      `json:"commit_token"`
+	BaselineDigest                  string                      `json:"baseline_digest"`
+	FinalOperationID                string                      `json:"final_operation_id"`
+	FinalPayloadDigest              string                      `json:"final_payload_digest"`
+	TransferRevision                uint64                      `json:"transfer_revision"`
+	FinalGeneration                 uint64                      `json:"final_generation"`
+	SourceRetired                   bool                        `json:"source_retired"`
+	DestinationProof                json.RawMessage             `json:"destination_proof"`
+	RetirementEvidence              json.RawMessage             `json:"retirement_evidence"`
+	SessionID                       string                      `json:"session_id"`
+	ActivationToken                 string                      `json:"activation_token"`
+	DeferredActivationVersion       int                         `json:"deferredActivationVersion"`
+	OpenOperationID                 string                      `json:"open_operation_id"`
+	SourceInstance                  string                      `json:"source_instance"`
+	StorageScope                    string                      `json:"storage_scope"`
+	OwnerCapabilityDigest           string                      `json:"owner_capability_digest"`
+	Token                           string                      `json:"return_token"`
+	URL                             string                      `json:"url"`
+	Mode                            string                      `json:"mode"`
+	IdleMS                          int64                       `json:"idleMs"`
+	StorageTransferVersion          int                         `json:"storageTransferVersion"`
+	SessionStorageTransferVersion   int                         `json:"sessionStorageTransferVersion"`
+	SessionStorage                  *engine.SessionStorageState `json:"sessionStorage"`
+	State                           *engine.StorageState        `json:"storageState"`
+	Environment                     *engine.ClientEnvironment   `json:"environment"`
 }
 
 func (s *stage) configureClient(secret string) error {
@@ -89,6 +102,14 @@ func (st *session) cancelReturn(p *returnState) error {
 	if p.closing {
 		return errors.New("browser return is already closing and cannot be cancelled")
 	}
+	if c := p.committed; c != nil {
+		if c.committed {
+			return errCommittedReturnPending
+		}
+		if _, err := c.journal.AbortPrepared(c.owner); err != nil && !c.journal.ExpiredPrepared(c.owner.ID) {
+			return err
+		}
+	}
 	p.resuming = true
 	if err := p.quiescence.Resume(); err != nil {
 		return errors.Join(errReturnResumePending, err)
@@ -99,7 +120,7 @@ func (st *session) cancelReturn(p *returnState) error {
 
 func (st *session) clearExpiredReturn() {
 	p := st.returning
-	if p != nil && !p.closing && (p.resuming || time.Now().After(p.Expires)) {
+	if p != nil && !p.closing && (p.committed == nil || !p.committed.committed) && (p.resuming || time.Now().After(p.Expires)) {
 		// Callers retain the pending owner and keep actions blocked if native
 		// resume fails. The next access or reaper pass retries the same lease.
 		_ = st.cancelReturn(p)
@@ -107,6 +128,12 @@ func (st *session) clearExpiredReturn() {
 }
 
 func (s *stage) lockClient(id string) (*session, error) {
+	return s.lockClientOwner(id, false)
+}
+func (s *stage) lockAdapterClient(id string) (*session, error) {
+	return s.lockClientOwner(id, true)
+}
+func (s *stage) lockClientOwner(id string, allowServer bool) (*session, error) {
 	s.mu.Lock()
 	st := s.sessions[id]
 	s.mu.Unlock()
@@ -114,14 +141,14 @@ func (s *stage) lockClient(id string) (*session, error) {
 		return nil, errors.New("unknown client-first browser session")
 	}
 	st.mu.Lock()
-	if st.closed || !st.handoff || st.mcpOwned {
+	if st.closed || !(st.handoff || allowServer && st.adapterOwned) || st.mcpOwned {
 		st.mu.Unlock()
 		return nil, errors.New("unknown client-first browser session")
 	}
 	st.clearExpiredReturn()
 	// A sealed return retains its validated payload while only disposal is
 	// pending. Its browser handle is already closed to ordinary tab access.
-	if (st.returning == nil || !st.returning.closing) && !st.activationPending() {
+	if (st.returning == nil || !st.returning.closing) && !st.activationPending() && (st.returning == nil || st.returning.committed == nil || !st.returning.committed.committed) {
 		st.syncTabs()
 	}
 	return st, nil
@@ -145,8 +172,12 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return true
 	}
-	if expected := r.Header.Get("X-DOMBrowser-Worker-Instance"); expected != "" && (!s.pool.enabled() || subtle.ConstantTimeCompare([]byte(expected), []byte(s.pool.instanceID)) != 1) {
+	if expected := r.Header.Get("X-DOMBrowser-Worker-Instance"); expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(s.nativeInstanceID())) != 1 {
 		problem(w, http.StatusServiceUnavailable, errors.New("the original browser process is unavailable"))
+		return true
+	}
+	if expected := r.Header.Get("X-DOMBrowser-Transfer-Journal"); expected != "" && (s.transfers == nil || !transferSame(expected, s.transfers.JournalID())) {
+		problem(w, http.StatusServiceUnavailable, errors.New("the original supported-storage journal is unavailable"))
 		return true
 	}
 	if r.Method != "POST" {
@@ -170,6 +201,10 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		problem(w, 400, errors.New("invalid client adapter request"))
 		return true
 	}
+	if a.CommittedStorageTransferVersion != 0 && a.CommittedStorageTransferVersion != committedStorageTransferVersion {
+		problem(w, 400, errors.New("unsupported committed storage transfer version"))
+		return true
+	}
 	if a.DeferredActivationVersion != 0 && a.DeferredActivationVersion != engine.DeferredActivationVersion {
 		problem(w, 400, errors.New("unsupported deferred activation version"))
 		return true
@@ -191,13 +226,59 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
-	if op != "open" && a.SessionStorage != nil {
+	if op != "open" && op != "finalize-transfer" && a.SessionStorage != nil {
 		problem(w, 400, errors.New("unexpected sessionStorage payload"))
 		return true
 	}
 	if op == "capacity" {
-		writeJSON(w, s.capacity())
+		response := struct {
+			engine.BrowserCapacity
+			ServerOpenVersion               int      `json:"serverOpenVersion"`
+			NativeInstanceID                string   `json:"nativeInstanceId"`
+			ClientHandoff                   bool     `json:"clientHandoff"`
+			AllowedModes                    []string `json:"allowedModes"`
+			CommittedStorageTransferVersion int      `json:"committedStorageTransferVersion,omitempty"`
+			TransferJournalID               string   `json:"transferJournalId,omitempty"`
+		}{BrowserCapacity: s.capacity(), ServerOpenVersion: serverOpenVersion, NativeInstanceID: s.nativeInstanceID(), ClientHandoff: true, AllowedModes: s.modes.allowedModes()}
+		if s.transfers != nil && s.transfers.JournalID() != "" {
+			response.CommittedStorageTransferVersion = committedStorageTransferVersion
+			response.TransferJournalID = s.transfers.JournalID()
+		}
+		writeJSON(w, response)
 		return true
+	}
+	if s.clientServerOpenHTTP(w, r, a, op, body) {
+		return true
+	}
+	if op == "open" && !s.modes.enabled("scramjet") {
+		problem(w, http.StatusForbidden, errors.New("Scramjet source mode is disabled"))
+		return true
+	}
+	if op == "open" || op == "finalize-transfer" {
+		mode, err := s.modes.nativeMode(a.Mode)
+		if err != nil {
+			problem(w, http.StatusForbidden, err)
+			return true
+		}
+		a.Mode = mode
+	}
+	if op == "prepare-return" && !s.modes.enabled("scramjet") {
+		problem(w, http.StatusForbidden, errors.New("Scramjet mode is disabled"))
+		return true
+	}
+	if s.clientCommittedTransferHTTP(w, a, op, body) {
+		return true
+	}
+	if s.clientCommittedReturnRoute(w, a, op) {
+		return true
+	}
+	if s.transfers != nil {
+		if (op == "activate" || op == "activation-status" || op == "abort-prepared") && s.transfers.OwnsSession(a.SessionID) ||
+			(op == "abort-open" || op == "open-status" || op == "open" && a.CommittedStorageTransferVersion != committedStorageTransferVersion) && s.transfers.OwnsOperation(a.OpenOperationID) ||
+			op == "expire" && s.transfers.RetainsSession(a.SessionID) {
+			problem(w, 409, errors.New("committed transfer requires its exact durable lineage operation"))
+			return true
+		}
 	}
 	if op == "open-status" || op == "abort-open" {
 		var result map[string]any
@@ -234,6 +315,11 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 				problem(w, 400, err)
 				return true
 			}
+		}
+		if a.CommittedStorageTransferVersion == committedStorageTransferVersion {
+			result, code, err := s.openCommittedTransfer(a, body)
+			writeOpenOperation(w, result, code, err)
+			return true
 		}
 		if a.DeferredActivationVersion == engine.DeferredActivationVersion {
 			result, code, err := s.openOperation(a, sha256.Sum256(body))
@@ -290,7 +376,13 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		writeJSON(w, map[string]bool{"closed": true})
 		return true
 	}
-	st, err := s.lockClient(a.SessionID)
+	var st *session
+	var err error
+	if op == "status" || op == "expire" {
+		st, err = s.lockAdapterClient(a.SessionID)
+	} else {
+		st, err = s.lockClient(a.SessionID)
+	}
 	if err != nil {
 		if (op == "abort-prepared" || op == "activation-status") && s.activationAbortReceipt(a.SessionID, a.ActivationToken) {
 			writeJSON(w, map[string]any{"session_id": a.SessionID, "activation_state": "aborted", "closed": true})
@@ -325,7 +417,20 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 	switch op {
 
 	case "status":
-		writeJSON(w, map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false})
+		response := map[string]any{"idle": st.idleEligible(time.Duration(a.IdleMS) * time.Millisecond), "viewers": st.viewers, "closed": false}
+		if st.adapterOwned && !st.handoff {
+			response["server_only"], response["session_id"] = true, a.SessionID
+			response["nativeInstanceId"], response["allowedModes"] = s.nativeInstanceID(), st.allowedModes()
+			response["alive"] = st.browser != nil && st.browser.Alive() && st.tabs[st.active] != nil
+			response["active_tab"], response["display_mode"] = st.active, "dom"
+			if st.view.forcePixels {
+				response["display_mode"] = "pixels"
+			}
+			if tab := st.tabs[st.active]; tab != nil {
+				response["url"], _ = tab.URL()
+			}
+		}
+		writeJSON(w, response)
 	case "prepare-return":
 		prepared, err := s.prepareReturn(st, time.Duration(a.IdleMS)*time.Millisecond, a.StorageTransferVersion, a.SessionStorageTransferVersion)
 		if err != nil {
@@ -392,6 +497,9 @@ func sameToken(a, b string) bool {
 // The session remains alive until the adapter has validated the inverse
 // cookie conversion. An interrupted preparation expires and can be retried.
 func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) (prepared *returnState, result error) {
+	return s.prepareReturnMode(st, idle, false, versions...)
+}
+func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode bool, versions ...int) (prepared *returnState, result error) {
 	version := 0
 	if len(versions) > 0 {
 		version = versions[0]
@@ -407,6 +515,9 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) 
 		return nil, errors.New("sessionStorage transfer negotiation mismatch")
 	}
 	if st.returning != nil {
+		if (st.returning.committed != nil) != committedMode {
+			return nil, errors.New("return commitment mode changed")
+		}
 		if st.returning.resuming {
 			return nil, errReturnResumePending
 		}
@@ -439,7 +550,12 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) 
 	// transition. QuiesceStorage performs the complete page-state inspection
 	// after those steps and before capture. Keep this exact source lease until
 	// ACK, cancellation, or preparation expiry.
-	lease, err := st.browser.QuiesceStorage()
+	var lease *engine.StorageQuiescence
+	if committedMode {
+		lease, err = st.browser.QuiesceCommittedStorage()
+	} else {
+		lease, err = st.browser.QuiesceStorage()
+	}
 	if err != nil {
 		if lease != nil {
 			// A pre-capture rollback can also remain uncertain. Keep its exact
@@ -504,6 +620,9 @@ func (s *stage) prepareReturn(st *session, idle time.Duration, versions ...int) 
 
 func (s *stage) commitReturn(id string, st *session, ticket string) (result error) {
 	p := st.returning
+	if p != nil && p.committed != nil {
+		return errCommittedReturnPending
+	}
 	if p == nil || !sameToken(p.Token, ticket) {
 		return errors.New("return preparation expired or changed")
 	}

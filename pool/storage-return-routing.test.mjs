@@ -71,7 +71,7 @@ test('restore acknowledgement and cancellation retain original client affinity a
 
 test('prepared forward acknowledgement and abort retain exact client affinity, payload and owner',async t=>{
  const f=await fixture(t),auth='Client front-b~'+'a'.repeat(43),instance='11111111-2222-4333-8444-555555555555';
- const payload={handoffRevision:'exact-prepared-forward-revision',storageScope:'exact-local-source-scope'};
+ const payload={revision:'exact-prepared-forward-revision',storageScope:'exact-local-source-scope'};
  const routes=['/complete-handoff','/abort-handoff'];
  for(const [index,path] of routes.entries()){
   for(const invalid of [undefined,'Client invalid','View front-b~'+'a'.repeat(43)]){
