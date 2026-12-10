@@ -259,6 +259,16 @@
     startPage?.hide();
     clearTimeout(timer);scheduleResize();installWebMCP();if(!pushMode)void poll(id);
   }
+  function detachSession(){
+    session=undefined;cursor=undefined;generation=undefined;activeTab=undefined;
+    transportEpoch++;resizeEpoch++;clearTimeout(timer);clearTimeout(resizeTimer);lastSize='';
+    cancelDisplay();inputSync.reset();releasePixelURLs();lastPixels=[];
+    if(player)player.destroy();player=null;pixelMode=false;domReady=false;domPresentation=null;
+    lastDisplayFrame=null;displayError='';surfaceKey='';surfaceVersion++;
+    root.replaceChildren();root.inert=false;address.disabled=false;
+    const tabs=document.querySelector('#tabbar');if(tabs)tabs.inert=false;
+    startPage?.hide();globalThis.DOMBrowserChrome?.setNavigation(false,false,false);renderDisplayStatus();
+  }
   function receive(data,e){
     if(!data||data.jsonrpc!=='2.0')return;
     if(data.id!==undefined && pending.has(data.id) && ('result' in data||'error' in data)){
@@ -266,6 +276,7 @@
       const waiter=pending.get(data.id);pending.delete(data.id);
       if(data.error)waiter.reject(Error(data.error.message));else waiter.resolve(data.result);
     }else if(data.method==='ui/notifications/tool-result'){attach(data.params);}
+    else if(data.method==='dom-browser/session-unavailable'){detachSession();}
     else if(data.method==='dom-browser/transport'){setTransport(data.params?.mode);}
     else if(data.method==='dom-browser/batch'){
       if(pushMode&&data.params?.session_id===session&&!disposed)showPushed(data.params);

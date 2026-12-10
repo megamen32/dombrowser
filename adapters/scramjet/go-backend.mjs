@@ -12,6 +12,7 @@ import {sessionStorageTransferOf} from './handoff.mjs';
 import {createCommittedBackend} from './committed-backend.mjs';
 import {createCommittedReturnBackend} from './committed-return-backend.mjs';
 import {createServerLaunchTokens} from './server-launch-token.mjs';
+import {createServerLauncher,configuredStartURL} from './server-launcher.mjs';
 import {configuredModes,checkedModes,intersectModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
 
 const MAX_STATE=8*1024*1024,MAX_COMMITTED_RESPONSE=32*1024*1024;
@@ -73,7 +74,8 @@ export async function createGoBackend({
  ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),
  frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",
  now=()=>Math.floor(Date.now()/1000),onHello=null,onReturnClient=null,
- allowedModes=configuredModes(),canonicalRoot=false
+ allowedModes=configuredModes(),canonicalRoot=false,startURL=configuredStartURL(),
+ launcherStateDir=process.env.DOMBROWSER_LAUNCHER_STATE_DIR,launcherCheckURL=null
 }={}){
  const configured=checkedModes(allowedModes);
  let effectiveModes=configured;
@@ -99,7 +101,7 @@ export async function createGoBackend({
  }});
  const committedReturn=createCommittedReturnBackend({key,request});
  const resourceOrigin=checkedOrigin(origin);
- const page=buildLiveViewer(true,{allowedModes:configured,canonicalRoot});
+ const page=buildLiveViewer(true,{allowedModes:configured,canonicalRoot,startURL});
  let stopped=false;
  function validate(id){
   const item=known.get(id);
@@ -260,6 +262,18 @@ export async function createGoBackend({
   const record=serverRecord(launchToken);
   return serverReceipt(await request('abort-server-open',{open_operation_id:record.id},30000,undefined,record.instance),record);
  }
+ async function launcherSessionStatus(session){
+  if(!session||typeof session.id!=='string'||!session.id||typeof session.nativeInstanceId!=='string'||!session.nativeInstanceId||!Number.isSafeInteger(session.expires))throw serverPending();
+  const expired=session.expires<=now()*1000;
+  const value=await request(expired?'expire':'status',{session_id:session.id},30000,undefined,session.nativeInstanceId);
+  if(value.closed===true){known.delete(session.id);return {closed:true};}
+  if(expired||value.server_only!==true||value.alive!==true||value.session_id!==session.id||value.nativeInstanceId!==session.nativeInstanceId)throw serverPending();
+  const available=intersectModes(effectiveModes,value.allowedModes).filter(mode=>mode!=='scramjet');
+  nativeMode(available,value.display_mode);
+  known.set(session.id,{expires:Math.min(Math.floor(session.expires/1000),now()+ttlSeconds),serverOnly:true,nativeInstanceId:session.nativeInstanceId,
+   allowedModes:available,pending:null,activation:{state:'activated'}});
+  return value;
+ }
  async function ensureActive(id){
   const previous=known.get(id);
   if(previous&&!previous.serverOnly)return activeSession(id);
@@ -268,7 +282,7 @@ export async function createGoBackend({
    typeof value.nativeInstanceId!=='string'||!value.nativeInstanceId||previous?.nativeInstanceId&&previous.nativeInstanceId!==value.nativeInstanceId)throw Object.assign(Error('Server browser is unavailable'),{status:409});
   const available=intersectModes(effectiveModes,value.allowedModes).filter(mode=>mode!=='scramjet');
   nativeMode(available,value.display_mode);
-  const item={expires:previous?.expires??now()+ttlSeconds,serverOnly:true,nativeInstanceId:value.nativeInstanceId,allowedModes:available,pending:null,activation:{state:'activated'}};
+  const item={expires:previous?.expires??now()+ttlSeconds,serverOnly:true,nativeInstanceId:value.nativeInstanceId,url:typeof value.url==='string'?value.url:'',allowedModes:available,pending:null,activation:{state:'activated'}};
   known.set(id,item);return activeSession(id);
  }
   const openRequests=new Map();
@@ -436,7 +450,7 @@ export async function createGoBackend({
      const extra=onHello&&claims.mode==='control'?await onHello(claims.session_id):{};
      if(extra?.return_url)requireMode(effectiveModes,'scramjet');
      const item=!extra?.return_url?await ensureActive(claims.session_id):null;
-     json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:'',...extra,allowedModes:item?.serverOnly?item.allowedModes:[...effectiveModes]},content:[]});return true;
+     json(res,200,{structuredContent:{session_id:claims.session_id,mode:claims.mode,url:'',...extra,...(item?.serverOnly?{url:item.url}:{}),allowedModes:item?.serverOnly?item.allowedModes:[...effectiveModes]},content:[]});return true;
     }
     if(pathname==='/view-api/return-client'){
      requireMode(effectiveModes,'scramjet');
@@ -573,8 +587,13 @@ export async function createGoBackend({
   await request('cancel-return',{session_id:id,return_token:pending.return_token});
   item.pending=null;
  }
+ const launcher=canonicalRoot&&launcherStateDir?createServerLauncher({
+  key:createHash('sha256').update('dombrowser:launcher-key:v1\n'+secret).digest(),origin:new URL(publicBase).origin,frontRoute,
+  directory:launcherStateDir,startURL,allowedModes:()=>[...effectiveModes],prepare:prepareServerLaunch,open:openServer,
+  status:launcherSessionStatus,link:id=>live.link(id),checkURL:launcherCheckURL||(()=>{throw Object.assign(Error('Public launch URL validation is unavailable'),{status:503,code:'launcher_unavailable'});}),viewTTL:ttlSeconds,now
+ }):null;
  return {
-  live,resourceOrigin,committed,committedReturn,prepareServerLaunch,openServer,recoverServerOpen,abortServerOpen,
+  live,resourceOrigin,committed,committedReturn,prepareServerLaunch,openServer,recoverServerOpen,abortServerOpen,launcher,
   allowedModes:()=>[...effectiveModes],
   async serveResource(req,res,pathname){
    if(!/^\/p\/[A-Za-z0-9_~-]+\/[A-Za-z0-9_-]+$/.test(pathname))return false;
@@ -602,6 +621,7 @@ export async function createGoBackend({
   async capacity(){return backendCapacity();},
   async shutdown(){
    if(stopped)return;
+   await launcher?.close();
    await Promise.allSettled([...known].filter(([,item])=>!item.serverOnly).map(([id])=>expireHandoff('',id)));
    known.clear();stopped=true;for(const socket of sockets)socket.destroy();agent.destroy();
   }

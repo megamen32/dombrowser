@@ -14,12 +14,14 @@ import {recentSites} from '../../engine/home.mjs';
 import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState,sessionStorageTransferOf} from './handoff.mjs';
 import {createGoBackend} from './go-backend.mjs';
+import {configuredStartURL} from './server-launcher.mjs';
 import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
 import {patchScramjetStorageSource} from './storage-bridge.js';
 import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
 const allowedModes=configuredModes(),localEnabled=allowedModes.includes('scramjet'),serverOnly=!localEnabled;
+const startURL=configuredStartURL();
 const base=process.env.CLIENT_FIRST_ORIGIN;
 const mirror=process.env.CLIENT_FIRST_MIRROR_ORIGIN;
 if(!base||!mirror||base===mirror)throw Error('Separate client and mirror origins are required');
@@ -28,7 +30,7 @@ const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1'&&localEnabled&&Boolean(process.env.DOM_GO_ENGINE_URL)&&allowedModes.some(mode=>mode!=='scramjet');
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
-const liveOptions={owner,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
+const liveOptions={owner,startURL,launcherCheckURL:checkedLauncherURL,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
 // A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
@@ -74,6 +76,15 @@ function webURL(raw){
  const url=parseWebURL(raw);
  if(!['http:','https:'].includes(url.protocol))throw Error('HTTP(S) URL required');
  return url;
+}
+async function checkedLauncherURL(raw){
+ if(raw==='')return ''; // Explicit blank startup has no external DNS dependency.
+ try{
+  const url=webURL(raw);
+  if(url.username||url.password)throw Error('Credentials are not allowed');
+  if(url.href!=='https://demo.invalid/fixture')await resolvePublic(url.hostname);
+  return url.href;
+ }catch{throw Object.assign(Error('Cannot open this URL'),{status:400,code:'invalid_launch_url'});}
 }
 async function body(req,limit=8*1024*1024){
  const chunks=[];let size=0;
@@ -670,6 +681,20 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    return json(res,404,{error:'Unknown mirror route'});
   }
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
+  if(serverOnly&&path==='/view-api/bootstrap'){
+   if(req.method!=='GET')return json(res,405,{error:'GET required'});
+   return json(res,200,goBackend?.launcher?.bootstrap()||{startURL,allowedModes:(goBackend?.allowedModes()||allowedModes).filter(mode=>mode!=='scramjet')});
+  }
+  if(serverOnly&&path==='/view-api/start'){
+   if(req.method!=='POST')return json(res,405,{error:'POST required'});
+   try{
+    if(!goBackend?.launcher)throw Object.assign(Error('Private launcher is unavailable'),{status:503,code:'launcher_unavailable'});
+    const opened=await goBackend.launcher.start({authorization:req.headers.authorization,requestOrigin:req.headers.origin,input:await body(req,16384)});
+    const previous=serverSessions.get(opened.session_id);
+    serverSessions.set(opened.session_id,{...previous,serverOnly:true,expires:Date.now()+opened.expires_in*1000,recent:previous?.recent||[],viewerURL:opened.url});
+    return json(res,200,opened);
+   }catch(error){return json(res,[400,401,403,409,503].includes(error.status)?error.status:400,{error:error.code?error.message:'Invalid server launch request',code:error.code||'invalid_launch_request'});}
+  }
   if(serverOnly&&await live.handle(req,res,path))return;
   if(req.method==='GET'&&path==='/'){
    res.writeHead(200,{...staticHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN'});
@@ -734,7 +759,13 @@ async function mint(req,res){
  try{
   if(req.method!=='POST')return json(res,404,{error:'Unknown control route'});
   sweep();
-  const input=await body(req,16384),raw=input.url,url=raw?webURL(raw):null;
+  const input=await body(req,16384);
+  if(input.launcher===true){
+   if(Object.keys(input).some(key=>key!=='launcher'))throw Object.assign(Error('Invalid launcher mint request'),{status:400,code:'invalid_launch_request'});
+   if(!serverOnly||!goBackend?.launcher)throw Object.assign(Error('Private launcher is unavailable'),{status:503,code:'launcher_unavailable'});
+   return json(res,200,await goBackend.launcher.mint());
+  }
+  const raw=input.url,url=raw?webURL(raw):null;
   const nativeLaunch=input.prepare===true||input.launchToken!==undefined;
   const mode=input.mode??(nativeLaunch||!localEnabled?nativeMode(allowedModes):'scramjet');requireMode(allowedModes,mode);
   // Only the private native launcher admits the engine's exact built-in demo.

@@ -2,22 +2,97 @@
 // token from the URL fragment (never sent to the server in a request line),
 // pushes the mirror over SSE and falls back to polling the same RPC.
 (() => {
- let token=decodeURIComponent(location.hash.slice(1)),tokenRetained=!token;
+ const canonicalEntry=document.body.dataset.canonicalEntry||location.pathname;
+ const bootstrap=globalThis.DOMBrowserBootstrap||{},viewKey='dombrowser:view-token',launcherKey='dombrowser:launcher-grant';
+ let fragment='';try{fragment=decodeURIComponent(location.hash.slice(1));}catch{}
+ const launcherFragment=fragment.startsWith('launcher=');
+ let grant=launcherFragment?fragment.slice('launcher='.length):'',grantRetained=!launcherFragment;
  try{
-  if(token){sessionStorage.setItem('dombrowser:view-token',token);tokenRetained=sessionStorage.getItem('dombrowser:view-token')===token;}
-  else{token=sessionStorage.getItem('dombrowser:view-token')||'';tokenRetained=true;}
+  if(grant){localStorage.setItem(launcherKey,grant);grantRetained=localStorage.getItem(launcherKey)===grant;}
+  else grant=localStorage.getItem(launcherKey)||'';
  }catch{}
- if(tokenRetained)history.replaceState(null,'',document.body.dataset.canonicalEntry||location.pathname);
- let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false;
+ let token=launcherFragment?'':fragment,tokenRetained=!token;
+ try{
+  if(token){sessionStorage.setItem(viewKey,token);tokenRetained=sessionStorage.getItem(viewKey)===token;}
+  else{token=sessionStorage.getItem(viewKey)||'';tokenRetained=true;}
+ }catch{}
+ if(tokenRetained&&grantRetained)history.replaceState(null,'',canonicalEntry);
+ let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false,launchVisible=false,launchPromise=null,entryMessage='',queuedURL='';
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
  const error=e=>{const el=document.querySelector('#error');if(el)el.textContent=' '+(e?.message||String(e));};
- const headers={'Content-Type':'application/json','Authorization':'View '+token};
+ const viewHeaders=()=>({'Content-Type':'application/json','Authorization':'View '+token});
+ function showLauncher(message){
+  launchVisible=true;
+  entryMessage=message||'Введи адрес или выбери сайт, чтобы начать серверный сеанс.';
+  const home=globalThis.DOMBrowserHome;
+  home?.configure(url=>{void launch(url);},!!grant);
+  home?.show(entryMessage);
+  const address=document.querySelector('#address');
+  if(address){address.disabled=false;if(address.value==='about:blank')address.value='';}
+  const button=document.querySelector('#start-session');
+  if(button){
+   if(!button.dataset.launchBound){button.dataset.launchBound='1';button.addEventListener('click',()=>{void launch(address?.value);});}
+   button.hidden=!grant;button.disabled=!!launchPromise;
+  }
+  const state=document.querySelector('#state');if(state)state.textContent=launchPromise?'Запуск…':grant?'Готов к запуску':'Нужна приватная ссылка';
+ }
+ function unavailable(message){
+  stop();session='';
+  emit('dom-browser/session-unavailable',{});
+  showLauncher(message||'Сеанс завершён. Можно начать новый по адресу в строке браузера.');
+ }
  async function request(path,body,signal){
-  const r=await fetch(path,{method:'POST',headers,body:JSON.stringify(body),signal,cache:'no-store'});
-  if(r.status===401)throw Error('Ссылка просмотра недействительна или истекла');
+  const usedToken=token;
+  const r=await fetch(path,{method:'POST',headers:viewHeaders(),body:JSON.stringify(body),signal,cache:'no-store'});
+  if([401,404,410].includes(r.status)){
+   if(usedToken===token)unavailable('Сеанс завершён или ссылка просмотра истекла. Начни новый сеанс.');
+   throw Error('Ссылка просмотра недействительна или истекла');
+  }
   if(!r.ok)throw Error('HTTP '+r.status);
   return r;
  }
+ function launch(rawURL){
+  if(rawURL?.trim()){
+   try{queuedURL=globalThis.DOMBrowserHome?.address(rawURL.trim())||rawURL.trim();}
+   catch{showLauncher('Проверь адрес сайта');return Promise.resolve();}
+   const address=document.querySelector('#address');if(address)address.value=queuedURL;
+  }
+  if(launchPromise)return launchPromise;
+  if(!grant){showLauncher('Для первого входа открой приватную ссылку запуска, выданную владельцем приложения. После этого основной адрес будет работать в этом браузере.');return Promise.resolve();}
+  const ctl=new AbortController(),deadline=setTimeout(()=>ctl.abort(),30000);
+  launchPromise=(async()=>{
+   try{
+    // Admission must not depend on the destination site's DNS or availability.
+    const r=await fetch('/view-api/start',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Launch '+grant},body:JSON.stringify({url:''}),signal:ctl.signal,cache:'no-store'});
+    const result=await r.json();
+    if(!r.ok){
+     const messages={401:'Приватная ссылка запуска недействительна или истекла. Открой новую приватную ссылку.',403:'Запрошенный режим отключён в приложении.',409:'Запуск ещё не подтверждён. Повтори попытку: будет проверен тот же сеанс.',503:'Сервер запуска временно недоступен. Повтори попытку.'};
+     throw Error(messages[r.status]||result.error||'Не удалось начать сеанс');
+    }
+    const url=new URL(result.url,location.href);
+    if(url.origin!==location.origin||url.pathname!==canonicalEntry||url.search||!url.hash||url.hash.startsWith('#launcher='))throw Error('Получена неверная ссылка просмотра');
+    const next=decodeURIComponent(url.hash.slice(1));if(!next||/\s/.test(next))throw Error('Получена неверная ссылка просмотра');
+    stop();token=next;let retained=false;
+    try{sessionStorage.setItem(viewKey,token);retained=sessionStorage.getItem(viewKey)===token;}catch{}
+    if(grantRetained)history.replaceState(null,'',canonicalEntry+(retained?'':'#'+encodeURIComponent(token)));
+    wsDisabled=false;
+    await connect();
+    while(queuedURL){
+     const requestedURL=queuedURL;queuedURL='';
+     try{
+      const navigation=await (await request('/view-api/rpc',{name:'browser_action',arguments:{session_id:session,action:'navigate',url:requestedURL}})).json();
+      if(navigation.isError)throw Error(navigation.content?.[0]?.text||'Не удалось открыть страницу');
+     }catch(e){error(e);if(session)globalThis.DOMBrowserHome?.show('Не удалось открыть сайт. Введи другой адрес или повтори попытку.');}
+    }
+   }catch(e){unavailable(e.name==='AbortError'?'Запуск ещё не подтверждён. Повтори попытку: будет проверен тот же сеанс.':e.message);}
+   finally{clearTimeout(deadline);launchPromise=null;if(launchVisible)showLauncher(entryMessage);}
+  })();
+  showLauncher('Запускаем серверный браузер…');
+  return launchPromise;
+ }
+ document.querySelector('#nav')?.addEventListener('submit',e=>{
+  if(!launchVisible)return;e.preventDefault();e.stopImmediatePropagation();void launch(document.querySelector('#address')?.value);
+ },true);
  function transport(next){if(mode!==next){mode=next;emit('dom-browser/transport',{mode});}}
  function receive(event,value){
   if(event==='mirror'&&value.session_id===session)emit('dom-browser/batch',value);
@@ -94,7 +169,7 @@
    }
   }catch(e){if(!ctl.signal.aborted)error(e);}
   finally{
-   if(stream===ctl){stream=null;transport('poll');if(!document.hidden)retry=setTimeout(startStream,3000);}
+   if(stream===ctl){stream=null;transport('poll');if(session&&!launchVisible&&!document.hidden)retry=setTimeout(startStream,3000);}
   }
  }
  function stop(){clearTimeout(retry);const s=stream;stream=null;s?.abort();}
@@ -104,24 +179,39 @@
   async returnClient(){
    if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
    const payload={recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
-   const r=await fetch('/view-api/return-client',{method:'POST',headers,body:JSON.stringify(payload),cache:'no-store'});
+   const r=await fetch('/view-api/return-client',{method:'POST',headers:viewHeaders(),body:JSON.stringify(payload),cache:'no-store'});
    const result=await r.json();
    if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
    stop();return result;
   },
   start(){if(!started){started=true;void boot()}},
  });
- async function boot(){
-  try{
+ async function connect(){
    const hello=await (await request('/view-api/hello',{})).json();
    if(resumeLocal(hello))return;
    if(hello.isError)throw Error(hello.content?.[0]?.text||'Сессия браузера недоступна');
    session=hello.structuredContent.session_id;
+   if(!session)throw Error('Сессия браузера недоступна');
+   launchVisible=false;const launchButton=document.querySelector('#start-session');if(launchButton)launchButton.hidden=true;
    if(hello.structuredContent.mode==='watch')document.body.dataset.readonly='';
+   else delete document.body.dataset.readonly;
+   const err=document.querySelector('#error');if(err)err.textContent='';
+   const home=globalThis.DOMBrowserHome,address=document.querySelector('#address'),search=document.querySelector('#home-search');
+   const keepHome=hello.structuredContent.url==='about:blank'&&!queuedURL;
+   const addressDraft=address?.value,searchDraft=search?.value;
+   const focused=document.activeElement,selection=focused===address||focused===search?[focused.selectionStart,focused.selectionEnd]:null;
    emit('ui/notifications/tool-result',hello);
+   if(keepHome){
+    home?.show();if(address)address.value=addressDraft||'';if(search)search.value=searchDraft||'';
+    if(selection){focused.focus({preventScroll:true});if(selection.every(Number.isInteger))focused.setSelectionRange(...selection);}
+   }
    if(hello.structuredContent.return_error)error(hello.structuredContent.return_error);
    void startStream();
-  }catch(e){error(e);const home=globalThis.DOMBrowserHome;home?.configure(null,false);home?.show('Сессия недоступна. Открой новую ссылку запуска.');}
+ }
+ async function boot(){
+  if(token){try{await connect();return;}catch(e){error(e);}}
+  if(grant){await launch('');return;}
+  unavailable('Для первого входа открой приватную ссылку запуска, выданную владельцем приложения. После этого основной адрес будет работать в этом браузере.');
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else void startStream();});
  window.addEventListener('pagehide',stop);

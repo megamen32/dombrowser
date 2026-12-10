@@ -5,7 +5,7 @@ import vm from 'node:vm';
 function fixture(hello){
  const error={textContent:''},calls=[],redirects=[],notifications=[],buttons=['scramjet','dom','pixels'].map(mode=>({dataset:{mode},hidden:false,disabled:false}));
  const context={document:{body:{dataset:{allowedModes:'dom pixels'},hasAttribute:name=>name==='data-three-modes'},hidden:true,
-  querySelector:()=>error,querySelectorAll:()=>buttons,addEventListener(){}},location:{hash:'#test-token',pathname:'/',replace:url=>redirects.push(url)},
+  querySelector:selector=>selector==='#error'?error:null,querySelectorAll:()=>buttons,addEventListener(){}},location:{hash:'#test-token',pathname:'/',replace:url=>redirects.push(url)},
   history:{replaceState(){}},sessionStorage:{setItem(){},getItem(){return null;}},setTimeout,clearTimeout,AbortController,
   fetch:async(path,options)=>{calls.push({path,options});return{status:200,ok:true,json:async()=>hello};},addEventListener(){}};
  context.window=context;vm.createContext(context);

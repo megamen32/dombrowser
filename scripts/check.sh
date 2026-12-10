@@ -47,10 +47,13 @@ node --test --test-concurrency=1 --test-timeout=90000 \
   engine/mode-policy.test.mjs \
   engine/mode-shell.test.mjs \
   engine/live-mode-policy.test.mjs \
+  engine/live-launcher.test.mjs \
   engine/legacy-mode-policy.test.mjs \
   engine/server-ui-regressions.test.mjs \
   adapters/scramjet/go-backend-modes.test.mjs \
+  adapters/scramjet/go-backend-hello-url.test.mjs \
   adapters/scramjet/server-launch-token.test.mjs \
+  adapters/scramjet/server-launcher.test.mjs \
   adapters/scramjet/server-only-http.test.mjs \
   adapters/scramjet/viewer-shell.test.mjs \
   pool/pool.test.mjs \
