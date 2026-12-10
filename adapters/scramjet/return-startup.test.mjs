@@ -4,18 +4,21 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source=await readFile(new URL('viewer.js',import.meta.url),'utf8');
+const modePolicySource=await readFile(new URL('../../engine/mode-policy-client.js',import.meta.url),'utf8');
+const modeBindings=source.match(/^const modePolicy=.*modeAllowed=.*$/m)?.[0];
+assert.ok(modeBindings,'The production viewer mode-policy binding must be present');
 const startSource=source.slice(source.indexOf('async function start(){'),source.indexOf("\nsetPhase('starting'"));
 const abandonSource=source.slice(source.indexOf('async function abandonRestore(data){'),source.indexOf('async function restoreClientState('));
 const helperStart=source.indexOf('function rememberForward');
 const forwardHelpers=helperStart<0?'':source.slice(helperStart,source.indexOf('async function transfer(mode)'));
 const scope='11111111-1111-4111-8111-111111111111',previous='22222222-2222-4222-8222-222222222222';
 
-function startup({failLedger='destination',cancelFails=false}={}){
+function startup({failLedger='destination',cancelFails=false,allowedModes=['scramjet','dom','pixels']}={}){
  const events=[];
  const data={phase:'returning',storageTransferVersion:2,sessionStorageTransferVersion:1,deferredActivationVersion:1,
   storageScope:scope,returnRevision:'exact-return-revision',retiredStorageScopes:[previous],
   url:'https://site.test/',handoff:true,bootstrap:{storageVersion:2,origins:[],cookies:{}}};
- const context={returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
+ const context={document:{body:{dataset:{allowedModes:allowedModes.join(' ')}},querySelectorAll:()=>[]},returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
   token:'fixture-client-token',sessionStorageTransferVersion:0,deferredActivationVersion:0,forwardRecoveryKey:'',storageScope:null,canHandoff:false,home:null,
    instance:'33333333-3333-4333-8333-333333333333',headers:{},sessionStorage:{getItem:()=>null,removeItem(){},setItem(){}},
   navigator:{},startPage:{merge(){},show(){}},URL,JSON,Object,Array,Promise,Error,
@@ -42,7 +45,7 @@ function startup({failLedger='destination',cancelFails=false}={}){
   location:{replace(url){events.push({kind:'navigate',url});}},
   newTab(){events.push({kind:'website-start'});}
  };
- vm.runInNewContext(forwardHelpers+'\n'+abandonSource+'\n'+startSource+'\nglobalThis.runStart=start;',context);
+ vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+forwardHelpers+'\n'+abandonSource+'\n'+startSource+'\nglobalThis.runStart=start;',context);
  return {run:()=>context.runStart(),events,context};
 }
 for(const boundary of ['historical','destination']){
@@ -66,7 +69,7 @@ test('return startup preserves the staged destination when quota cancellation is
 });
 
 
-function forwardStartup({stage='retired',record=true,activationFails=false,lockFails=false,serverRestart=false,timestamped=false}={}){
+function forwardStartup({stage='retired',record=true,activationFails=false,lockFails=false,serverRestart=false,timestamped=false,allowedModes=['scramjet','dom','pixels']}={}){
  const events=[],owner='33333333-3333-4333-8333-333333333333',nextOwner='44444444-4444-4444-8444-444444444444';
  const key='dombrowser:forward-handoff:fixture-capability-hash';
  const ledger=new Map();
@@ -75,7 +78,7 @@ function forwardStartup({stage='retired',record=true,activationFails=false,lockF
  let cancelled=false,recovered=false,clock=0;
  const receipt={phase:'transferred',handoffStatus:'completed',handoffOwner:owner,handoffRevision:operationId,openOperationId:operationId,openPayloadDigest:'a'.repeat(64),openExpiresAt:2000000000000,storageScope:scope,deferredActivationVersion:1,handoffActivationState:'prepared',viewer_url:'https://mirror.test/view#same-go',retiredStorageScopes:[]};
  const local={phase:'client',storageTransferVersion:2,sessionStorageTransferVersion:1,deferredActivationVersion:1,storageScope:scope,retiredStorageScopes:[],handoff:true,url:'https://site.test/'};
- const context={returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
+ const context={document:{body:{dataset:{allowedModes:allowedModes.join(' ')}},querySelectorAll:()=>[]},returnSourceSessionId:'',committedStorageTransferVersion:0,restoreWork:new WeakMap(),
   token:'fixture-client-token',sessionStorageTransferVersion:0,deferredActivationVersion:0,forwardRecoveryKey:'',instance:nextOwner,headers:{'X-Client-Instance':nextOwner},
   storageScope:null,canHandoff:false,home:null,root:{inert:false,style:{}},navigator:{},startPage:{merge(){},show(){}},domButton:{},display:{},
   URL,JSON,Object,Array,Promise,Error,Date:{now:()=>clock+=60000},setTimeout,clearTimeout,
@@ -106,7 +109,7 @@ function forwardStartup({stage='retired',record=true,activationFails=false,lockF
   location:{replace(url){events.push({kind:'navigate',url});}},
   newTab(){events.push({kind:'website-start'});}
  };
- vm.runInNewContext(forwardHelpers+'\n'+startSource+'\nglobalThis.runStart=start;',context);
+ vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+forwardHelpers+'\n'+startSource+'\nglobalThis.runStart=start;',context);
  return {run:()=>context.runStart(),events,ledger,key};
 }
 test('reload after physical Local retirement resumes only the stored exact activation receipt',async()=>{
@@ -165,3 +168,11 @@ test('timestamped retired-source identity survives frontend and adapter restart 
  assert.ok(recover>=0&&activate>recover);assert.equal(h.ledger.has(h.key),false);
  assert.equal(h.events.some(e=>e.path==='/abort-handoff'||e.kind==='website-start'),false);
 });
+
+for(const create of [startup,forwardStartup]){
+ test(create.name+' VM refuses disabled Local before recovery or disposal',async()=>{
+  const h=create({allowedModes:['dom','pixels']});
+  await assert.rejects(h.run(),/Локальный режим отключён/);
+  assert.deepEqual(h.events,[],'no request, cleanup or website start may precede the mode guard');
+ });
+}

@@ -50,7 +50,7 @@ export function buildClientViewer({allowedModes=configuredModes()}={}){
 export function buildLiveViewer(threeModes=false,options){
  const config=options||{},start=new URL(config.startURL||'https://airlockrun.ru/');
  if(!['http:','https:'].includes(start.protocol)||start.username||start.password)throw Error('DOMBROWSER_START_URL must be an HTTP(S) URL without credentials');
- const bootstrap=JSON.stringify({startURL:start.href,allowedModes:checkedModes(config.allowedModes||configuredModes())}).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+ const bootstrap=JSON.stringify({startURL:start.href,allowedModes:checkedModes(config.allowedModes||configuredModes()),publicLaunch:config.publicLaunch===true}).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
  return assemble('globalThis.DOMBrowserBootstrap=Object.freeze('+bootstrap+');\n'+read('live-host.js'),threeModes,config);
 }
 export function writeAirlockViewer(dir){

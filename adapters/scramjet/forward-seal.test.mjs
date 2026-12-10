@@ -4,6 +4,9 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {canonicalSessionStorageTransfer} from '../../engine/storage-transfer.js';
 const viewer=await readFile(new URL('viewer.js',import.meta.url),'utf8');
+const modePolicySource=await readFile(new URL('../../engine/mode-policy-client.js',import.meta.url),'utf8');
+const modeBindings=viewer.match(/^const modePolicy=.*modeAllowed=.*$/m)?.[0];
+assert.ok(modeBindings,'The production viewer mode-policy binding must be present');
 const helperStart=viewer.indexOf('function rememberForward');
 const transferSource=(helperStart<0?'':viewer.slice(helperStart,viewer.indexOf('async function transfer(mode)')))+viewer.slice(viewer.indexOf('async function transfer(mode)'),viewer.indexOf('localButton.onclick'));
 const snapshotSource=viewer.slice(viewer.indexOf('function storageSnapshot(state)'),viewer.indexOf('let capabilityHashPromise'));
@@ -45,7 +48,7 @@ function harness(options={}){
   }
  }
  const cookieBridge={flush:async()=>{},readPersistedCookies:async()=>'[]'};
- const context={phase,committedStorageTransferVersion:0,canHandoff:true,validScope:value=>/^[a-f0-9-]{36}$/.test(value),tabs:[tab],active:tab,transferMode:null,root:{inert:false,style:{}},
+ const context={document:{body:{dataset:{allowedModes:(options.allowedModes||['scramjet','dom','pixels']).join(' ')}},querySelectorAll:()=>[]},phase,committedStorageTransferVersion:0,canHandoff:true,validScope:value=>/^[a-f0-9-]{36}$/.test(value),tabs:[tab],active:tab,transferMode:null,root:{inert:false,style:{}},
   storageScope:scope,deferredActivationVersion:1,forwardRecoveryKey:'fixture-forward-record',sessionStorageTransferVersion:options.session?1:0,canonicalTabStorage:canonicalSessionStorageTransfer,instance:clientInstance,controller:{frames:[{element:tab.element}],persistCookies:async()=>{},cookieJar:{dump:()=>'[]'}},
   storageBridge:{activity:()=>Object.freeze({epoch,pending:0,untracked:0}),assertTransferable:async()=>true,assertTransferableNow:()=>true,collect:async()=>state()},
   DOMBrowserCookieBridge:cookieBridge,api,XMLHttpRequest,headers:{Authorization:'Client test','X-Client-Instance':clientInstance},
@@ -57,7 +60,7 @@ function harness(options={}){
   setPhase(p){context.phase=p;},selectTab(){},say(message){context.message=message;},
   releaseLocalScope:async()=>{assert.equal(activationState,'activated','persistent Local backup survives uncertain activation');cleared=true;},location:{replace(){navigated=true;}}
  };
- vm.runInNewContext(snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);
+ vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);
  return {run:()=>context.runTransfer('dom'),result:()=>({operationId,version,epoch,removed,cleared,navigated,sourceAtRemoval,stageVersion,serverPhase,asyncComplete,syncComplete,syncHello,asyncHello,activationAttempts,nativeNavigations,aborts,ledgerEvents,forwardRecord:forwardLedger.get('fixture-forward-record'),message:context.message,phase:context.phase,inert:context.root.inert})};
 }
 test('a write reverted before the second snapshot still cancels the prepared transfer',async()=>{
@@ -157,3 +160,12 @@ test('timestamped open identity is saved before admission and survives the seale
  const h=harness({assertOperationAdmission:true,assertTimestampedOperation:true});await h.run();const r=h.result();
  assert.match(r.operationId,/^op-[0-9]{13}-[a-f0-9-]{36}$/);assert.equal(r.nativeNavigations,1);assert.equal(r.removed,true);assert.equal(r.navigated,true);
 });
+
+for(const [disabled,allowedModes] of [['scramjet',['dom','pixels']],['dom',['scramjet','pixels']]]){
+ test('forward VM uses the real policy when '+disabled+' is disabled',async()=>{
+  const h=harness({allowedModes});await h.run();const r=h.result();
+  assert.match(r.message,/отключён/);
+  assert.equal(r.stageVersion,undefined);assert.equal(r.removed,false);assert.equal(r.cleared,false);
+  assert.equal(r.nativeNavigations,0);assert.equal(r.aborts,0);assert.equal(r.navigated,false);
+ });
+}

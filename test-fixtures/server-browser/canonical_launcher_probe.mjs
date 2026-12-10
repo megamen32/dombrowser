@@ -7,7 +7,6 @@ import {createHash,randomBytes} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer} from 'node:net';
-import http from 'node:http';
 import {createRequire} from 'node:module';
 import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {dirname,join,resolve,relative} from 'node:path';
@@ -21,7 +20,7 @@ const binary=process.env.DOMBROWSER_TEST_BINARY,assets=process.env.DOMBROWSER_TE
 const reportPath=resolve(process.env.DOMBROWSER_TEST_REPORT||join(root,'reports/canonical-launcher-probe.json'));
 const destination='https://www.iana.org/domains/reserved',startURL='https://airlockrun.ru/';
 const policy={DOMBROWSER_ENABLE_SCRAMJET:'false',DOMBROWSER_ENABLE_DOM:'true',DOMBROWSER_ENABLE_SCREEN:'true',DOMBROWSER_START_URL:startURL};
-const report={profile:'canonical-launcher-cold-entry-v1',boundary:'owned-canonical-launcher',releaseAcceptance:false,
+const report={profile:'canonical-public-root-cold-entry-v1',boundary:'owned-canonical-launcher',releaseAcceptance:false,
   status:'failed',productionChanged:false,cases:[],timings:[],startRequests:[],pageErrors:[],unexpectedHttpRequests:[],cleanupErrors:[],modePolicy:policy,
   networkDependency:{target:destination,offline:false,reason:'The genuine launcher creates a public blank session; reserved fixture navigation remains denied.'}};
 const began=performance.now(),at=()=>Number((performance.now()-began).toFixed(3));
@@ -47,7 +46,6 @@ function rememberStart(value){
   if(typeof value?.url==='string'){secrets.add(value.url);const u=new URL(value.url);assert.equal(u.origin,primary);const token=decodeURIComponent(u.hash.slice(1));secrets.add(token);if(value.session_id)viewTokens.set(value.session_id,token);}
   if(value?.session_id){assert.equal(value.server_only,true);sessions.set(value.session_id,{closed:false});}
 }
-async function privateMint(){return new Promise((resolve,reject)=>{const raw=JSON.stringify({launcher:true}),q=http.request({socketPath,path:'/new',method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}},r=>{let text='';r.on('data',part=>{text+=part;if(text.length>32768)q.destroy(Error('Private mint reply too large'));});r.on('end',()=>{try{assert.equal(r.statusCode,200);resolve(JSON.parse(text));}catch(e){reject(e);}});});q.setTimeout(15000,()=>q.destroy(Error('Private mint timeout')));q.on('error',reject);q.end(raw);});}
 function observePage(p){
   p.setDefaultTimeout(15000);p.on('pageerror',error=>report.pageErrors.push(safe(error)));
   p.on('websocket',socket=>{const u=new URL(socket.url());if(u.host===new URL(primary).host&&u.pathname==='/view-api/ws'){report.viewerWebSockets=(report.viewerWebSockets||0)+1;socket.on('framereceived',event=>{if(Buffer.isBuffer(event.payload)&&event.payload.length>4)report.binaryFrames=(report.binaryFrames||0)+1;});}});
@@ -96,17 +94,33 @@ try{
   report.initialMetrics=await metrics();assert.equal(report.initialMetrics.capacity.sessions,0);assert.equal(report.initialMetrics.capacity.pending,0);assert.equal(report.initialMetrics.chromiumRunning,false);
   phase='owned_adapter_start';
   adapter=spawn(process.execPath,['viewer-server.mjs'],{cwd:adapterDir,env:{...clean,...policy,PORT:String(frontPort),CLIENT_FIRST_ORIGIN:primary,CLIENT_FIRST_MIRROR_ORIGIN:resourceOrigin,
-    CLIENT_FIRST_SOCKET:socketPath,DOM_GO_ENGINE_URL:base,DOM_GO_ENGINE_TOKEN_FILE:engineFile,DOM_MIRROR_RESOURCE_ORIGIN:resourceOrigin,DOMBROWSER_LAUNCHER_STATE_DIR:stateDir},stdio:['ignore','pipe','pipe']});
+    CLIENT_FIRST_SOCKET:socketPath,DOM_GO_ENGINE_URL:base,DOM_GO_ENGINE_TOKEN_FILE:engineFile,DOM_MIRROR_RESOURCE_ORIGIN:resourceOrigin,DOMBROWSER_LAUNCHER_STATE_DIR:stateDir,DOMBROWSER_PUBLIC_LAUNCH:'true'},stdio:['ignore','pipe','pipe']});
   adapterExit=once(adapter,'exit');adapterExit.catch(()=>{});for(const stream of [adapter.stdout,adapter.stderr])stream.on('data',data=>{adapterLog=(adapterLog+data).slice(-6000);});
   await until(async()=>existsSync(socketPath)&&(await fetch(primary+'/',{signal:AbortSignal.timeout(1000)})).ok,'Adapter readiness');
-  phase='private_launcher_grant';const minted=await privateMint();assert.equal(minted.launcher,true);assert.equal(minted.startURL,startURL);assert.deepEqual(minted.allowedModes,['dom','pixels']);
-  const grantURL=new URL(minted.url);assert.equal(grantURL.origin,primary);assert.ok(grantURL.hash.startsWith('#launcher='));secrets.add(minted.url);secrets.add(decodeURIComponent(grantURL.hash.slice('#launcher='.length)));
-  assert.equal((await metrics()).capacity.sessions,0);record('private_grant_mint_without_allocation',{start_url:startURL,allowed_modes:minted.allowedModes,sessions:0});
+  report.publicLauncherRequests=0;
   phase='sandboxed_viewer';browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,timeout:15000});
   report.browserVersion=browser.version();report.chromiumSandbox=true;const context=await browser.newContext({viewport:{width:1280,height:1000},serviceWorkers:'block'});
   await context.route('**/*',async route=>{
     const request=route.request(),u=new URL(request.url());
     if(['http:','https:'].includes(u.protocol)&&![primary,resourceOrigin].includes(u.origin)){report.unexpectedHttpRequests.push({method:request.method(),origin:u.origin,path:u.pathname});return route.abort('blockedbyclient');}
+    if(u.origin===primary&&u.pathname==='/view-api/launcher'){
+      report.publicLauncherRequests++;const requestAt=at();
+      try{
+        const headers=await request.allHeaders();assert.equal(request.method(),'POST');assert.equal(headers.origin,primary);assert.equal(headers.authorization,undefined);
+        const entry=await request.frame().evaluate(()=>globalThis.__launcherProbeCleanEntry);
+        assert.deepEqual(entry,{url:primary+'/',localEntries:0,sessionEntries:0});
+        const response=await route.fetch({timeout:15000}),value=await response.json();
+        if(typeof value.launcher_token==='string')secrets.add(value.launcher_token);
+        assert.equal(response.status(),200,safe(value.error||'Public launcher issuance failed'));
+        assert.ok(value.launcher_token);assert.equal(value.startURL,startURL);assert.deepEqual(value.allowedModes,['dom','pixels']);
+        assert.equal(value.session_id,undefined);assert.equal(value.url,undefined);
+        const m=await metrics();assert.equal(m.capacity.sessions,0);assert.equal(m.capacity.pending,0);assert.equal(report.startRequests.length,0);
+        timed('public_launcher_issue_http',requestAt);
+        record('clean_public_root_bootstrap_without_native_allocation',{entry,private_link_used:false,authorization_sent:false,
+          method:'POST',path:'/view-api/launcher',start_url:value.startURL,allowed_modes:value.allowedModes,sessions:0,pending:0});
+        await route.fulfill({response});
+      }catch(error){report.publicLauncherFailure=safe(error);await route.abort('failed').catch(()=>{});}return;
+    }
     if(u.origin===primary&&u.pathname==='/view-api/start'){
       const requestAt=at(),body=request.postDataJSON();const entry={request_at_ms:requestAt,url:body.url};report.startRequests.push(entry);
       const first=!firstHeld;if(first){firstHeld=true;holdTrace.request_at_ms=requestAt;firstSeenResolve();holdTimer=setTimeout(releaseFirst,25000);}
@@ -118,10 +132,12 @@ try{
     }
     return route.continue();
   });
-  page=await context.newPage();observePage(page);phase='cold_home_queued_navigation';started=at();
+  page=await context.newPage();observePage(page);
+  await page.addInitScript(()=>{if(window===window.top)globalThis.__launcherProbeCleanEntry={url:location.href,localEntries:localStorage.length,sessionEntries:sessionStorage.length};});
+  assert.deepEqual(await context.cookies(primary),[]);phase='cold_home_queued_navigation';started=at();
   const firstReply=page.waitForResponse(r=>new URL(r.url()).pathname==='/view-api/start',{timeout:35000});
   firstReply.catch(()=>{});
-  await page.goto(minted.url,{waitUntil:'domcontentloaded',timeout:15000});await bounded(firstSeen,10000,'No automatic warmup start');
+  await page.goto(primary+'/',{waitUntil:'domcontentloaded',timeout:15000});await bounded(firstSeen,10000,'No automatic warmup start');
   await page.locator('#home-search').waitFor({state:'visible'});assert.equal(await page.locator('#home-search').isEnabled(),true);assert.equal(await page.locator('#address').isEnabled(),true);
   await page.locator('#home-search').fill(destination);holdTrace.user_enter_at_ms=at();await page.locator('#home-search').press('Enter');
   assert.equal(report.startRequests.length,1,'Pending URL entry duplicated the warmup request');assert.equal(report.startRequests[0].url,'');
@@ -145,6 +161,7 @@ try{
   timed('expired_view_to_fresh_native_session',started);await page.locator('#home-search').waitFor({state:'visible'});await page.locator('#home-search').fill(destination);const navigationAt=at();await page.locator('#home-search').press('Enter');
   const recovered=await domReady(page,currentSession);timed('recovery_url_enter_to_rendered_dom',navigationAt);assert.equal((await nativeRequest('status',{session_id:oldSession})).closed,true);
   record('expired_owned_session_recovers_via_same_grant',{old_session_id:oldSession,new_session_id:currentSession,old_closed:true,new_alive:recovered.alive,new_url:recovered.url});
+  assert.equal(report.publicLauncherRequests,1,'Reload/new tab/recovery must reuse the automatically issued access');
   assert.deepEqual(report.unexpectedHttpRequests,[]);assert.deepEqual(report.pageErrors,[]);assert.ok(report.viewerWebSockets>0);report.status='passed';
 }catch(error){
   report.cases.push({name:phase,status:'failed',error:safe(error)});

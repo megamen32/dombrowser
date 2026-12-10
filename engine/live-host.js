@@ -1,9 +1,10 @@
-// Standalone live viewer transport: the page at /view reads its capability
-// token from the URL fragment (never sent to the server in a request line),
-// pushes the mirror over SSE and falls back to polling the same RPC.
+// Standalone live viewer transport. Public deployments create the browser
+// session automatically from the canonical root; capabilities stay internal.
+// The mirror uses WebSocket/SSE and falls back to polling the same RPC.
 (() => {
  const canonicalEntry=document.body.dataset.canonicalEntry||location.pathname;
  const bootstrap=globalThis.DOMBrowserBootstrap||{},viewKey='dombrowser:view-token',launcherKey='dombrowser:launcher-grant';
+ const publicLaunch=bootstrap.publicLaunch===true;
  let fragment='';try{fragment=decodeURIComponent(location.hash.slice(1));}catch{}
  const launcherFragment=fragment.startsWith('launcher=');
  let grant=launcherFragment?fragment.slice('launcher='.length):'',grantRetained=!launcherFragment;
@@ -25,16 +26,16 @@
   launchVisible=true;
   entryMessage=message||'Введи адрес или выбери сайт, чтобы начать серверный сеанс.';
   const home=globalThis.DOMBrowserHome;
-  home?.configure(url=>{void launch(url);},!!grant);
+  home?.configure(url=>{void launch(url);},!!grant||publicLaunch);
   home?.show(entryMessage);
   const address=document.querySelector('#address');
   if(address){address.disabled=false;if(address.value==='about:blank')address.value='';}
   const button=document.querySelector('#start-session');
   if(button){
    if(!button.dataset.launchBound){button.dataset.launchBound='1';button.addEventListener('click',()=>{void launch(address?.value);});}
-   button.hidden=!grant;button.disabled=!!launchPromise;
+   button.hidden=!grant&&!publicLaunch;button.disabled=!!launchPromise;
   }
-  const state=document.querySelector('#state');if(state)state.textContent=launchPromise?'Запуск…':grant?'Готов к запуску':'Нужна приватная ссылка';
+  const state=document.querySelector('#state');if(state)state.textContent=launchPromise?'Запуск…':grant||publicLaunch?'Готов к запуску':'Запуск недоступен';
  }
  function unavailable(message){
   stop();session='';
@@ -51,6 +52,16 @@
   if(!r.ok)throw Error('HTTP '+r.status);
   return r;
  }
+ async function ensureGrant(signal,renew=false){
+  if(renew){grant='';try{localStorage.removeItem(launcherKey);}catch{}}
+  if(grant)return;
+  const r=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal,cache:'no-store'});
+  const result=await r.json();
+  if(!r.ok)throw Error('Сервер запуска временно недоступен. Повтори попытку.');
+  if(typeof result.launcher_token!=='string'||!result.launcher_token||result.launcher_token.length>8192||/\s/.test(result.launcher_token))throw Error('Не удалось подготовить запуск браузера. Повтори попытку.');
+  grant=result.launcher_token;grantRetained=false;
+  try{localStorage.setItem(launcherKey,grant);grantRetained=localStorage.getItem(launcherKey)===grant;}catch{}
+ }
  function launch(rawURL){
   if(rawURL?.trim()){
    try{queuedURL=globalThis.DOMBrowserHome?.address(rawURL.trim())||rawURL.trim();}
@@ -58,15 +69,19 @@
    const address=document.querySelector('#address');if(address)address.value=queuedURL;
   }
   if(launchPromise)return launchPromise;
-  if(!grant){showLauncher('Для первого входа открой приватную ссылку запуска, выданную владельцем приложения. После этого основной адрес будет работать в этом браузере.');return Promise.resolve();}
+  if(!grant&&!publicLaunch){showLauncher('Запуск браузера сейчас недоступен в этом приложении.');return Promise.resolve();}
   const ctl=new AbortController(),deadline=setTimeout(()=>ctl.abort(),30000);
   launchPromise=(async()=>{
    try{
+    await ensureGrant(ctl.signal);
     // Admission must not depend on the destination site's DNS or availability.
-    const r=await fetch('/view-api/start',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Launch '+grant},body:JSON.stringify({url:''}),signal:ctl.signal,cache:'no-store'});
-    const result=await r.json();
+    const start=()=>fetch('/view-api/start',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Launch '+grant},body:JSON.stringify({url:''}),signal:ctl.signal,cache:'no-store'});
+    let r=await start(),result=await r.json();
+    // A rejected grant never allocated a session. Renew it once on public entry;
+    // uncertain allocation outcomes keep their original durable identity.
+    if(r.status===401&&publicLaunch){await ensureGrant(ctl.signal,true);r=await start();result=await r.json();}
     if(!r.ok){
-     const messages={401:'Приватная ссылка запуска недействительна или истекла. Открой новую приватную ссылку.',403:'Запрошенный режим отключён в приложении.',409:'Запуск ещё не подтверждён. Повтори попытку: будет проверен тот же сеанс.',503:'Сервер запуска временно недоступен. Повтори попытку.'};
+     const messages={401:'Не удалось подтвердить запуск браузера. Повтори попытку.',403:'Запрошенный режим отключён в приложении.',409:'Запуск ещё не подтверждён. Повтори попытку: будет проверен тот же сеанс.',503:'Сервер запуска временно недоступен. Повтори попытку.'};
      throw Error(messages[r.status]||result.error||'Не удалось начать сеанс');
     }
     const url=new URL(result.url,location.href);
@@ -74,7 +89,7 @@
     const next=decodeURIComponent(url.hash.slice(1));if(!next||/\s/.test(next))throw Error('Получена неверная ссылка просмотра');
     stop();token=next;let retained=false;
     try{sessionStorage.setItem(viewKey,token);retained=sessionStorage.getItem(viewKey)===token;}catch{}
-    if(grantRetained)history.replaceState(null,'',canonicalEntry+(retained?'':'#'+encodeURIComponent(token)));
+    if(!launcherFragment||grantRetained)history.replaceState(null,'',canonicalEntry+(retained?'':'#'+encodeURIComponent(token)));
     wsDisabled=false;
     await connect();
     while(queuedURL){
@@ -210,8 +225,8 @@
  }
  async function boot(){
   if(token){try{await connect();return;}catch(e){error(e);}}
-  if(grant){await launch('');return;}
-  unavailable('Для первого входа открой приватную ссылку запуска, выданную владельцем приложения. После этого основной адрес будет работать в этом браузере.');
+  if(grant||publicLaunch){await launch('');return;}
+  unavailable('Запуск браузера сейчас недоступен в этом приложении.');
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();else void startStream();});
  window.addEventListener('pagehide',stop);

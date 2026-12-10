@@ -74,7 +74,7 @@ export async function createGoBackend({
  ttlSeconds=Number(process.env.DOM_MIRROR_VIEW_TTL_S||43200),
  frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'",
  now=()=>Math.floor(Date.now()/1000),onHello=null,onReturnClient=null,
- allowedModes=configuredModes(),canonicalRoot=false,startURL=configuredStartURL(),
+ allowedModes=configuredModes(),canonicalRoot=false,startURL=configuredStartURL(),publicLaunch=false,
  launcherStateDir=process.env.DOMBROWSER_LAUNCHER_STATE_DIR,launcherCheckURL=null
 }={}){
  const configured=checkedModes(allowedModes);
@@ -101,7 +101,7 @@ export async function createGoBackend({
  }});
  const committedReturn=createCommittedReturnBackend({key,request});
  const resourceOrigin=checkedOrigin(origin);
- const page=buildLiveViewer(true,{allowedModes:configured,canonicalRoot,startURL});
+ const page=buildLiveViewer(true,{allowedModes:configured,canonicalRoot,startURL,publicLaunch});
  let stopped=false;
  function validate(id){
   const item=known.get(id);

@@ -27,7 +27,7 @@ fi
 unset CHROME_BIN RRWEB_BUNDLE REWRITE_BUNDLE FRAME_DOM_BUNDLE STORAGE_CODEC_BUNDLE
 unset CANONICAL_ASSETS PUBLIC_WEB_TEST PUBLIC_WEB_TEST_URL PUBLIC_WEB_TEST_TEXT
 unset DOM_GO_TEST_BINARY DOM_GO_TEST_ASSETS STAGE_BINARY STAGE_URL
-unset DOMBROWSER_ENABLE_SCRAMJET DOMBROWSER_ENABLE_DOM DOMBROWSER_ENABLE_SCREEN
+unset DOMBROWSER_ENABLE_SCRAMJET DOMBROWSER_ENABLE_DOM DOMBROWSER_ENABLE_SCREEN DOMBROWSER_PUBLIC_LAUNCH
 
 npm run check:cookie-bridge --prefix adapters/scramjet
 
@@ -54,6 +54,7 @@ node --test --test-concurrency=1 --test-timeout=90000 \
   adapters/scramjet/go-backend-hello-url.test.mjs \
   adapters/scramjet/server-launch-token.test.mjs \
   adapters/scramjet/server-launcher.test.mjs \
+  adapters/scramjet/public-launcher.test.mjs \
   adapters/scramjet/server-only-http.test.mjs \
   adapters/scramjet/viewer-shell.test.mjs \
   pool/pool.test.mjs \

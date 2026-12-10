@@ -15,13 +15,14 @@ import {duration} from '../../engine/session-lifecycle.mjs';
 import {toStorageState,fromStorageState,sessionStorageTransferOf} from './handoff.mjs';
 import {createGoBackend} from './go-backend.mjs';
 import {configuredStartURL} from './server-launcher.mjs';
+import {configuredPublicLaunch,createPublicLauncher} from './public-launcher.mjs';
 import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
 import {patchScramjetStorageSource} from './storage-bridge.js';
 import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
 const allowedModes=configuredModes(),localEnabled=allowedModes.includes('scramjet'),serverOnly=!localEnabled;
-const startURL=configuredStartURL();
+const startURL=configuredStartURL(),publicLaunch=configuredPublicLaunch()&&serverOnly;
 const base=process.env.CLIENT_FIRST_ORIGIN;
 const mirror=process.env.CLIENT_FIRST_MIRROR_ORIGIN;
 if(!base||!mirror||base===mirror)throw Error('Separate client and mirror origins are required');
@@ -30,9 +31,10 @@ const port=Number(process.env.PORT||37865),controlPath=process.env.CLIENT_FIRST_
 const owner=randomBytes(32).toString('hex');
 const handoffEnabled=process.env.CLIENT_FIRST_HANDOFF==='1'&&localEnabled&&Boolean(process.env.DOM_GO_ENGINE_URL)&&allowedModes.some(mode=>mode!=='scramjet');
 const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSessions=clientLimit;
-const liveOptions={owner,startURL,launcherCheckURL:checkedLauncherURL,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
+const liveOptions={owner,startURL,publicLaunch,launcherCheckURL:checkedLauncherURL,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
+const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:goBackend?.launcher});
 // A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
 // entry points remain available through their existing all-modes application.
 const legacyNative=!goBackend&&allowedModes.some(mode=>mode!=='scramjet')?await import('../../engine/browser.mjs'):null;
@@ -683,8 +685,9 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
   if(serverOnly&&path==='/view-api/bootstrap'){
    if(req.method!=='GET')return json(res,405,{error:'GET required'});
-   return json(res,200,goBackend?.launcher?.bootstrap()||{startURL,allowedModes:(goBackend?.allowedModes()||allowedModes).filter(mode=>mode!=='scramjet')});
+   return json(res,200,{...(goBackend?.launcher?.bootstrap()||{startURL,allowedModes:(goBackend?.allowedModes()||allowedModes).filter(mode=>mode!=='scramjet')}),publicLaunch});
   }
+  if(serverOnly&&path==='/view-api/launcher')return publicLauncher.handle(req,res);
   if(serverOnly&&path==='/view-api/start'){
    if(req.method!=='POST')return json(res,405,{error:'POST required'});
    try{
