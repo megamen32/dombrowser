@@ -9,7 +9,7 @@ const source=path=>readFileSync(resolve(root,path),'utf8');
 
 test('live server launch keeps its fragment when session storage cannot retain the capability',()=>{
  const history=[],context={location:{hash:'#owned-test-capability',pathname:'/',search:''},sessionStorage:{setItem(){throw Error('quota');},getItem(){return null;}},
-  document:{body:{dataset:{canonicalEntry:'/'},hasAttribute:()=>true},addEventListener(){}},history:{replaceState(...args){history.push(args);}},addEventListener(){}};
+  document:{body:{dataset:{canonicalEntry:'/'},hasAttribute:()=>true},querySelector(){return null;},addEventListener(){}},history:{replaceState(...args){history.push(args);}},addEventListener(){}};
  context.window=context;vm.runInNewContext(source('engine/live-host.js'),context);
  assert.deepEqual(history,[],'reload must retain the only usable capability');
 });
