@@ -10,10 +10,10 @@ import {createGoBackend} from './go-backend.mjs';
 const {WebSocketServer,WebSocket}=createRequire(new URL('../../engine/package.json',import.meta.url))('ws');
 const secret='test-engine-secret-'.repeat(4);
 const storage={cookies:[],origins:[]};
-async function fixture(t){
+async function fixture(t,{transfer}={}){
  const dir=await mkdtemp(join(tmpdir(),'dombrowser-go-adapter-'));
  const tokenFile=join(dir,'engine.token');await writeFile(tokenFile,secret,{mode:0o600});
- const calls=[],upgrades=[],control={alive:true,loseCommit:false,committed:false};
+ const calls=[],upgrades=[],control={alive:true,loseCommit:false,committed:false,transfer};
  const wss=new WebSocketServer({noServer:true,handleProtocols:ps=>ps.has('dombrowser-v1')?'dombrowser-v1':false});
  const engine=http.createServer(async(req,res)=>{
   const chunks=[];for await(const c of req)chunks.push(c);
@@ -23,10 +23,10 @@ async function fixture(t){
    const b=JSON.parse(raw||'{}'),path=req.url.slice('/internal/client/'.length);
    const answer=x=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(x));
    if(control.reject?.path===path)return res.writeHead(control.reject.status,{'content-type':'application/json'}).end(control.reject.body);
-   if(path==='open'){control.alive=true;return answer({session_id:'fixture-session',url:b.url});}
+   if(path==='open'){control.alive=true;return answer({session_id:'fixture-session',url:b.url,...(b.sessionStorageTransferVersion===1&&!control.omitTransferEcho?{sessionStorageTransferVersion:1}:{})});}
    if(path==='capacity')return answer({availableContexts:3});
    if(path==='status')return answer({idle:true,closed:!control.alive});
-   if(path==='prepare-return')return answer({session_id:b.session_id,return_token:'test-return-ticket',url:'https://example.com/',storageState:storage});
+   if(path==='prepare-return')return answer({session_id:b.session_id,return_token:'test-return-ticket',url:'https://example.com/',storageState:storage,...(control.unsolicitedTransfer||(b.sessionStorageTransferVersion===1&&!control.omitTransferEcho?control.transfer:{}))});
    if(path==='cancel-return')return answer({cancelled:true});
    if(path==='commit-return'){
     control.alive=false;control.committed=true;
@@ -67,7 +67,7 @@ async function fixture(t){
   await Promise.all([new Promise(r=>front.close(r)),new Promise(r=>engine.close(r))]);
   await rm(dir,{recursive:true,force:true});
  });
- await api.openHandoff('owner',{url:'https://example.com/'},storage,'dom',{language:'en-US'});
+ await api.openHandoff('owner',{url:'https://example.com/'},storage,'dom',{language:'en-US'},transfer);
  const link=api.live.link('fixture-session'),token=decodeURIComponent(new URL(link).hash.slice(1));
  return {api,origin,token,calls,upgrades,control};
 }
@@ -242,4 +242,45 @@ test('Go adapter maps only the exact pending-disposal commit error',async t=>{
    return true;
   });
  });
+});
+
+const tabTransfer=()=>({sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[{origin:'https://example.com',entries:[{name:String.fromCharCode(0xd800),value:String.fromCharCode(0xdfff)}]}]}});
+test('Go adapter negotiates and retains separate tab session state in both directions',async t=>{
+ const transfer=tabTransfer(),f=await fixture(t,{transfer});
+ const open=JSON.parse(f.calls.find(c=>c.path.endsWith('/open')).raw);
+ assert.deepEqual(open.sessionStorage,transfer.sessionStorage);
+ assert.equal(open.sessionStorageTransferVersion,1);
+ assert.equal('sessionStorage' in open.storageState,false);
+ const prepared=await f.api.prepareHandoff('owner','fixture-session',(url,state,received)=>({url,state,...received}));
+ assert.equal(prepared.result.sessionStorageTransferVersion,1);
+ assert.deepEqual(prepared.result.sessionStorage,transfer.sessionStorage);
+ assert.equal(JSON.parse(f.calls.find(c=>c.path.endsWith('/prepare-return')).raw).sessionStorageTransferVersion,1);
+ assert.equal(f.control.alive,true);
+});
+test('Go adapter cancels return when native session negotiation is missing',async t=>{
+ const f=await fixture(t,{transfer:tabTransfer()});f.control.omitTransferEcho=true;
+ await assert.rejects(f.api.prepareHandoff('owner','fixture-session',(url,state,received)=>({url,state,...received})));
+ assert.ok(f.calls.some(c=>c.path.endsWith('/cancel-return')));
+ assert.equal(f.control.alive,true);
+ assert.equal(f.calls.some(c=>c.path.endsWith('/commit-return')),false);
+});
+test('Go adapter refuses a converter that discards or alters native tab state',async t=>{
+ const f=await fixture(t,{transfer:tabTransfer()});
+ await assert.rejects(f.api.prepareHandoff('owner','fixture-session',(url,state)=>({url,state})));
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel-return')).length,1);
+ await assert.rejects(f.api.prepareHandoff('owner','fixture-session',(url,state,received)=>({url,state,...received,sessionStorage:{version:1,origins:[]}})));
+ assert.equal(f.calls.filter(c=>c.path.endsWith('/cancel-return')).length,2);
+ assert.equal(f.control.alive,true);
+});
+test('Go adapter retires a newly opened context without the requested tab-state acknowledgement',async t=>{
+ const f=await fixture(t);f.control.omitTransferEcho=true;
+ await assert.rejects(f.api.openHandoff('owner',{url:'https://example.com/'},storage,'dom',undefined,tabTransfer()));
+ assert.ok(f.calls.some(c=>c.path.endsWith('/expire')));
+ assert.equal(f.control.alive,false);
+});
+test('Go adapter rejects unsolicited native tab state on an unnegotiated session',async t=>{
+ const f=await fixture(t);f.control.unsolicitedTransfer=tabTransfer();
+ await assert.rejects(f.api.prepareHandoff('owner','fixture-session',(url,state,received)=>({url,state,...received})));
+ assert.ok(f.calls.some(c=>c.path.endsWith('/cancel-return')));
+ assert.equal(f.control.alive,true);
 });

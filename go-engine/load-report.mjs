@@ -19,7 +19,7 @@ export function reportJSON(value) {
 }
 
 const requestDetails = new WeakMap();
-const requestPaths = new Set(['/new', '/hello', '/handoff', '/internal/metrics', '/view-api/rpc', '/view-api/ws', '/view-api/return-client']);
+const requestPaths = new Set(['/new', '/hello', '/handoff', '/complete-handoff', '/abort-handoff', '/internal/metrics', '/view-api/rpc', '/view-api/ws', '/view-api/return-client']);
 const failureTypes = new Set(['Error', 'TypeError', 'SyntaxError', 'AssertionError', 'AbortError', 'TimeoutError']);
 const failureCodes = new Set(['ERR_ASSERTION', 'ABORT_ERR', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 

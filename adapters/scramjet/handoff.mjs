@@ -1,6 +1,20 @@
 // Translate the complete client storage envelope. Browser-specific storage
 // operations live in the shared codec and scoped browser bridge.
 import {cookiesToStorageState,cookiesFromStorageState} from './cookie-bridge.mjs';
+import {canonicalSessionStorageTransfer} from '../../engine/storage-transfer.js';
+
+export function sessionStorageTransferOf(state,{legacy=false}={}){
+ const hasVersion=Object.hasOwn(state,'sessionStorageTransferVersion'),hasState=Object.hasOwn(state,'sessionStorage');
+ if(!hasVersion&&!hasState)return undefined;
+ if(!hasVersion||!hasState||state.sessionStorageTransferVersion!==1)throw Error('Explicit sessionStorage transfer version 1 is required');
+ const sessionStorage=canonicalSessionStorageTransfer(state.sessionStorage);
+ if(legacy){
+  if(sessionStorage.origins.length)throw Error('Legacy Node does not support sessionStorage transfer');
+  return undefined;
+ }
+ return {sessionStorageTransferVersion:1,sessionStorage};
+}
+
 
 function originsOf(state){
  if(!state||typeof state!=='object'||!Array.isArray(state.origins))throw Error('Invalid browser storage state');
@@ -13,6 +27,7 @@ function originsOf(state){
  return origins;
 }
 export function toStorageState(state,origin,{legacy=false}={}){
+ sessionStorageTransferOf(state,{legacy});
  const url=new URL(state.url),site=new URL(origin);
  if(url.origin!==site.origin)throw Error('Handoff origin mismatch');
  const origins=state.storageVersion===2||(legacy&&state.origins!==undefined)?originsOf(state):[{
@@ -29,10 +44,11 @@ export function toStorageState(state,origin,{legacy=false}={}){
  }
  return {storageVersion:2,cookies,origins};
 }
-export function fromStorageState(url,state){
+export function fromStorageState(url,state,transfer={}){
+ const sessionTransfer=sessionStorageTransferOf(transfer);
  const u=new URL(url);
  if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Expected HTTP(S) page');
  const origins=originsOf(state),storage=origins.find(o=>o.origin===u.origin&&!o.partition)?.localStorage||[];
- return {url:u.href,storageVersion:2,cookies:cookiesFromStorageState(state.cookies),origins,
+ return {url:u.href,storageVersion:2,cookies:cookiesFromStorageState(state.cookies),origins,...sessionTransfer,
   storage:storage.map(({name,value})=>[name,value])};
 }

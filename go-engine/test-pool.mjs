@@ -174,6 +174,8 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    const original=await local('/hello',localToken);assert.equal(original.phase,'client');
    assert.equal((await client('capacity')).sessions,0,'minting local client allocated Go Chromium');
    const opened=await local('/handoff',localToken,{url:target,cookies:{},storageVersion:2,storageScope:original.storageScope,origins:[],mode:'pixels',recent:[{url:'https://example.org/',at:Date.now()}],chrome:{tabs:false,fade:false,x:0.25,y:0.75}});
+   assert.equal(opened.phase,'handoff-prepared');
+   assert.equal((await local('/complete-handoff',localToken,{revision:opened.handoffRevision,storageScope:opened.storageScope})).handoffStatus,'completed');
    const viewerToken=tokenOf(opened.viewer_url);
    const claims=JSON.parse(Buffer.from(viewerToken.split('.')[0],'base64url').toString());
    assert.equal(claims.f,'pool-front');assert.equal(capabilityRoute(claims.s,32),'b-m');
@@ -228,6 +230,8 @@ test('Go workers preserve gateway admission, DOM/WS affinity, resource routing a
    const filler=await client('open',{url:'https://demo.invalid/fixture',storageTransferVersion:2,storageState:localState});
    assert.equal(capabilityRoute(filler.session_id,32),'b-m');
    const reopened=await local('/handoff',nextToken,{...resumed.bootstrap,storageScope:resumed.storageScope,mode:'pixels'},resumed.instance);
+   assert.equal(reopened.phase,'handoff-prepared');
+   assert.equal((await local('/complete-handoff',nextToken,{revision:reopened.handoffRevision,storageScope:reopened.storageScope},resumed.instance)).handoffStatus,'completed');
    const nextViewer=tokenOf(reopened.viewer_url),nextClaims=JSON.parse(Buffer.from(nextViewer.split('.')[0],'base64url').toString());
    assert.equal(nextClaims.f,'pool-front');assert.equal(capabilityRoute(nextClaims.s,32),'a-m','next placement ignored current browser capacity');
    assert.equal((await view('/view-api/hello',nextViewer)).structuredContent.chrome.tabs,false);

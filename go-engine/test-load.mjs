@@ -88,7 +88,7 @@ try{
  console.log('PASS100 local capabilities allocate0 server Chromium contexts');
  const latency=[];
  report.phase='handoff';
- await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const opened=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storageVersion:2,storageScope:c.storageScope,origins:[],mode:'pixels'},c.instance);latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
+ await parallel(clients.slice(0,serverCount),4,async c=>{const start=performance.now();const prepared=await json(clientURL+'/handoff','Client '+token(c.local),{url:target,cookies:{},storageVersion:2,storageScope:c.storageScope,origins:[],mode:'pixels'},c.instance);assert.equal(prepared.phase,'handoff-prepared');const opened=await json(clientURL+'/complete-handoff','Client '+token(c.local),{revision:prepared.handoffRevision,storageScope:prepared.storageScope},c.instance);assert.equal(opened.handoffStatus,'completed');latency.push(performance.now()-start);c.viewer=opened.viewer_url;assert.ok(c.viewer);handoffsCompleted++;if(handoffsCompleted%20===0)console.log('handoffs completed',handoffsCompleted,JSON.stringify(await cgroupTasks()))});
  report.phase='viewers';
  let frames=0;await parallel(clients.slice(0,serverCount),4,async c=>{c.session=await binaryFrame(c.viewer);frames++});
  const holdStart=Date.now(),samples=[];

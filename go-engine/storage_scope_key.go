@@ -12,6 +12,20 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+// Chromium keeps a mapped address as an IPv6 origin. net.IP.String collapses
+// it into an IPv4 spelling, which would change both origin and partition key.
+func storageIPHost(host string, ip net.IP) string {
+	if strings.Contains(host, ":") {
+		if v4 := ip.To4(); v4 != nil {
+			first := uint64(v4[0])<<8 | uint64(v4[1])
+			second := uint64(v4[2])<<8 | uint64(v4[3])
+			return "[::ffff:" + strconv.FormatUint(first, 16) + ":" + strconv.FormatUint(second, 16) + "]"
+		}
+		return "[" + ip.String() + "]"
+	}
+	return ip.String()
+}
+
 func storageOriginURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") ||
@@ -30,10 +44,7 @@ func storageOriginURL(raw string) (*url.URL, error) {
 	}
 	canonicalHost := host
 	if ip := net.ParseIP(host); ip != nil {
-		canonicalHost = ip.String()
-		if strings.Contains(canonicalHost, ":") {
-			canonicalHost = "[" + canonicalHost + "]"
-		}
+		canonicalHost = storageIPHost(host, ip)
 	} else if strings.ContainsAny(host, ":[]") {
 		return nil, errors.New("invalid storage host")
 	}
@@ -63,10 +74,7 @@ func storageSchemefulSite(origin string) (string, error) {
 	}
 	host := u.Hostname()
 	if ip := net.ParseIP(host); ip != nil {
-		host = ip.String()
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
+		host = storageIPHost(host, ip)
 		return u.Scheme + "://" + host, nil
 	}
 	trailingDot := strings.HasSuffix(host, ".")

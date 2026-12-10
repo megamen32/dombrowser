@@ -75,7 +75,10 @@ function cookiesToStorageState(jar, {now = Date.now()} = {}) {
     const dotted = jarDomain(source.domain), cookie = {
       name: source.name, value: source.value,
       domain: source.hostOnly ? dotted.slice(1) : dotted,
-      path: source.path || '/', expires: Number.isFinite(expires) ? expires / 1000 : -1,
+      path: source.path || '/', expires: Number.isFinite(expires) ?
+        (typeof source._domBrowserNativeExpires === 'number' && Number.isFinite(source._domBrowserNativeExpires) &&
+          source._domBrowserNativeExpires > 0 && source._domBrowserNativeExpires * 1000 === expires ?
+          source._domBrowserNativeExpires : expires / 1000) : -1,
       httpOnly: !!source.httpOnly, secure: !!source.secure,
       sameSite: ({strict: 'Strict', lax: 'Lax', none: 'None'})[String(source.sameSite || 'lax').toLowerCase()]
     };
@@ -105,7 +108,12 @@ function cookiesFromStorageState(cookies, {now = Date.now()} = {}) {
       hostOnly: !source.domain.startsWith('.'), path: source.path || '/',
       secure: !!source.secure, httpOnly: !!source.httpOnly,
       sameSite: String(source.sameSite || 'Lax').toLowerCase(),
-      ...(source.expires > 0 ? {expires: source.expires * 1000} : {})
+      // Native seconds doubles are not always recovered by dividing their
+      // rounded millisecond equivalent. Keep exact seconds through persistence,
+      // and use them only while the matching millisecond expiry is unchanged.
+      // The pinned response/document.cookie writer replaces this whole record,
+      // so ordinary updates and deletions retire this import-only metadata.
+      ...(source.expires > 0 ? {expires: source.expires * 1000, _domBrowserNativeExpires: source.expires} : {})
     };
     if (!['strict', 'lax', 'none'].includes(cookie.sameSite)) throw new Error('Invalid cookie SameSite');
     if (partition) {
@@ -172,10 +180,12 @@ function createSchemefulSite(icann, privateSuffixes) {
 
 function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globalThis}) {
   const states = new WeakMap(), original = {};
-  for (const key of ['getCookies', 'setCookies', 'load', 'clear', 'dump']) {
+  for (const key of ['getCookies', 'setCookies', 'load', 'clear', 'dump', 'defaultPath', 'pathMatches']) {
     if (typeof CookieJar?.prototype[key] !== 'function') throw new Error('Unsupported Scramjet CookieJar');
     original[key] = CookieJar.prototype[key];
   }
+  const parseCookies = CookieJar.parseCookies;
+  if (typeof parseCookies !== 'function') throw new Error('Pinned Scramjet cookie parser is unavailable');
   let configuredScope = null;
   const rawJar = () => new CookieJar();
   const partitionID = (context, hostOnly) => JSON.stringify([context.topLevelSite, context.hasCrossSiteAncestor, hostOnly]);
@@ -234,19 +244,31 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     for (const entry of value.partitions.values()) merge(entry.jar, entry.context);
     return JSON.stringify(result);
   }
-  function headerIdentity(text, url) {
-    const parts = text.split(';'), first = parts.shift() || '', split = first.indexOf('=');
-    const name = split < 0 ? '' : first.slice(0, split).trim();
-    let domain = url.hostname, hostOnly = true, path = url.pathname.slice(0, url.pathname.lastIndexOf('/')) || '/';
-    for (const attr of parts) {
-      const at = attr.indexOf('='), key = (at < 0 ? attr : attr.slice(0, at)).trim().toLowerCase();
-      const val = at < 0 ? '' : attr.slice(at + 1).trim();
-      if (key === 'domain') { domain = val; hostOnly = false; }
-      if (key === 'path' && val.startsWith('/')) path = val;
-    }
-    const dotted = jarDomain(domain), bare = dotted.slice(1);
+  function headerIdentity(cookie, url) {
+    // Use the pinned writer's parser and default-path rule for both the
+    // permission check and the write. Attribute whitespace is significant.
+    const hostOnly = !cookie.domain;
+    let dotted;
+    try { dotted = jarDomain(cookie.domain || url.hostname); } catch { return null; }
+    const bare = dotted.slice(1);
     if (url.hostname !== bare && (!url.hostname.endsWith('.' + bare) || siteForURL('https://' + bare) !== siteForURL('https://' + url.hostname))) return null;
-    return {key: dotted + '@' + path + '@' + name, hostOnly};
+    if (!hostOnly) cookie.domain = dotted;
+    const path = cookie.path && cookie.path.startsWith('/') ? cookie.path : original.defaultPath.call(null, url);
+    return {key: dotted + '@' + path + '@' + cookie.name, hostOnly, domain: bare, path};
+  }
+  function hasSecureOverlay(value, cookie, identity) {
+    const now = Date.now();
+    // Cookie partition keys remain independent. An HTTP write cannot enter a
+    // partitioned bucket; inspect only the two ordinary identity buckets.
+    for (const jar of [value.plain, value.host]) {
+      for (const stored of Object.values(JSON.parse(original.dump.call(jar)))) {
+        if (!stored.secure || stored.name !== cookie.name || stored.expires !== undefined && stored.expires <= now) continue;
+        const domain = stored.domain.replace(/^\./, '');
+        const overlaps = identity.domain === domain || identity.domain.endsWith('.' + domain) || domain.endsWith('.' + identity.domain);
+        if (overlaps && original.pathMatches.call(null, identity.path, stored.path)) return true;
+      }
+    }
+    return false;
   }
   Object.assign(CookieJar.prototype, {
     load(input) { load(this, input); },
@@ -255,17 +277,24 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     setCookies(text, inputURL, context, options = {}) {
       if (typeof text !== 'string') return false;
       const url = inputURL instanceof URL ? inputURL : new URL(inputURL);
-      const partitioned = /;\s*partitioned\s*(?:[=;]|$)/i.test(text);
-      const secure = /;\s*secure\s*(?:[=;]|$)/i.test(text);
-      if (partitioned && (!secure || !['https:', 'wss:'].includes(url.protocol))) return false;
-      if (options.fromJs && /;\s*httponly\s*(?:[=;]|$)/i.test(text)) return false;
-      const normalized = partitioned ? normalizeCookieContext(context) : null;
-      const identity = headerIdentity(text, url);
-      if (!identity) return false;
-      const target = bucket(state(this), normalized, identity.hostOnly, true);
-      if (options.fromJs && JSON.parse(original.dump.call(target))[identity.key]?.httpOnly) return false;
-      original.setCookies.call(target, text, url);
-      return true;
+      const secureSource = ['https:', 'wss:'].includes(url.protocol);
+      let accepted = false;
+      for (const cookie of parseCookies(text)) {
+        const partitioned = cookie.partitioned === true;
+        if (cookie.secure && !secureSource || partitioned && !cookie.secure) continue;
+        if (options.fromJs && cookie.httpOnly) continue;
+        const normalized = partitioned ? normalizeCookieContext(context) : null;
+        const identity = headerIdentity(cookie, url);
+        if (!identity) continue;
+        const value = state(this);
+        if (!secureSource && hasSecureOverlay(value, cookie, identity)) continue;
+        const target = bucket(value, normalized, identity.hostOnly, true);
+        if (options.fromJs && JSON.parse(original.dump.call(target))[identity.key]?.httpOnly) continue;
+        original.setCookies.call(target, [cookie], url);
+        accepted = true;
+      }
+      if (accepted && state(this).scope) noteStorageWrite(state(this).scope);
+      return accepted;
     },
     getCookies(inputURL, fromJs, sameSite = 'strict', context) {
       const url = inputURL instanceof URL ? inputURL : new URL(inputURL), value = state(this);
@@ -303,6 +332,127 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     return jar;
   }
   const pending = new Map(), pendingWrites = new Map();
+  // Source activity is tracked synchronously in every native parent realm.
+  // A started writer owns its own one-shot completion closure, so no caller can
+  // decrement a different writer or reset a scope's monotonic history.
+  const storageActivities = new Map();
+  // Inherited about:blank documents use their parent's cookie implementation,
+  // but must prove their own storage and teardown instrumentation was installed.
+  // Never reuse the parent's installation flags for an unhooked child realm.
+  function realmTracking() {
+    const installations = new Map(), lifecycleChecks = new Map();
+    return {
+      markStorageInstalled(scope, kind) {
+        scopedName('', scope);
+        if (!['storage', 'indexedDB'].includes(kind)) throw new TypeError('Unknown storage instrumentation');
+        let installed = installations.get(scope);
+        if (!installed) { installed = new Set(); installations.set(scope, installed); }
+        installed.add(kind);
+      },
+      hasStorageActivity(scope) {
+        const installed = installations.get(scope);
+        return installed?.has('storage') === true && installed.has('indexedDB');
+      },
+      registerLifecycleCheck(scope, check) {
+        scopedName('', scope);
+        if (typeof check !== 'function') throw new TypeError('Lifecycle instrumentation is unavailable');
+        lifecycleChecks.set(scope, check);
+      },
+      lifecycleState(scope) {
+        const check = lifecycleChecks.get(scope);
+        if (!check) throw new Error('Lifecycle instrumentation is unavailable');
+        return check();
+      },
+      hasLifecycleListeners(scope) {
+        const check = lifecycleChecks.get(scope);
+        if (!check) throw new Error('Lifecycle instrumentation is unavailable');
+        return check().types.length > 0;
+      }
+    };
+  }
+  const documentTracking = realmTracking();
+  function installRealm(target, scope = configuredScope) {
+    scopedName('', scope);
+    if (!target || !target.document) throw new TypeError('Inherited document is unavailable');
+    const existing = target.DOMBrowserCookieBridge;
+    if (existing) {
+      if (existing.scope !== scope) throw new Error('Inherited document scope mismatch');
+      return existing;
+    }
+    const inherited = Object.freeze({...api, ...realmTracking(),
+      configure(options) {
+        if (options?.scope !== scope) throw new Error('Inherited document scope mismatch');
+        return scope;
+      },
+      get scope() { return scope; }
+    });
+    Object.defineProperty(target, 'DOMBrowserCookieBridge', {value: inherited, configurable: true});
+    return inherited;
+  }
+  // Capture native storage before Scramjet replaces the guest-facing facade.
+  // Independent executors can outlive this document, so their presence cannot
+  // be represented by an in-memory counter alone.
+  let nativeActivityStorage;
+  try { nativeActivityStorage = global.localStorage; } catch { /* A later guard refuses unreadable native state. */ }
+  function persistentActivityKey(scope) {
+    scopedName('', scope);
+    return '__dombrowser_storage_v2__|' + scope.toLowerCase() + '|$untracked';
+  }
+  function activityStorage() {
+    if (!nativeActivityStorage || typeof nativeActivityStorage.getItem !== 'function' || typeof nativeActivityStorage.setItem !== 'function')
+      throw new Error('Native source activity storage is unavailable');
+    return nativeActivityStorage;
+  }
+  function storageActivityState(scope) {
+    scopedName('', scope);
+    let value = storageActivities.get(scope);
+    if (!value) { value = {epoch: 0, pending: 0, untracked: 0}; storageActivities.set(scope, value); }
+    return value;
+  }
+  function noteStorageWriteLocal(scope) { storageActivityState(scope).epoch++; }
+  function markUntrackedActivityLocal(scope) {
+    // Do this before the native constructor/cache operation. If persistence
+    // fails, the operation must not start outside the tracked source lifetime.
+    const value = storageActivityState(scope); value.epoch++; value.untracked++;
+    activityStorage().setItem(persistentActivityKey(scope), '1');
+  }
+  function beginStorageActivityLocal(scope) {
+    const value = storageActivityState(scope); value.epoch++; value.pending++;
+    let completed = false;
+    return () => { if (!completed) { completed = true; value.pending--; value.epoch++; } };
+  }
+  function storageActivityTargets() {
+    const targets = new Set([api]), seen = new Set(); let win = global;
+    while (win && !seen.has(win)) {
+      seen.add(win);
+      if (seen.size > 128) throw new Error('Invalid storage controller ancestry');
+      const client = win[clientSymbol], parent = client ? nativeWindow(client, 'parent') : win.parent;
+      if (!parent || parent === win) break;
+      const bridge = parent.DOMBrowserCookieBridge;
+      if (bridge) {
+        if (typeof bridge.beginStorageActivityLocal !== 'function') throw new Error('Storage activity owner is unavailable');
+        targets.add(bridge);
+      }
+      win = parent;
+    }
+    return [...targets];
+  }
+  function noteStorageWrite(scope = configuredScope) {
+    for (const bridge of storageActivityTargets()) bridge.noteStorageWriteLocal(scope);
+  }
+  function markUntrackedActivity(scope = configuredScope) {
+    for (const bridge of storageActivityTargets()) bridge.markUntrackedActivityLocal(scope);
+  }
+  function beginStorageActivity(scope = configuredScope) {
+    const finish = storageActivityTargets().map(bridge => bridge.beginStorageActivityLocal(scope));
+    return () => { for (const complete of finish) complete(); };
+  }
+  function activity(scope = configuredScope) {
+    const value = storageActivityState(scope);
+    const persisted = activityStorage().getItem(persistentActivityKey(scope)) !== null;
+    return Object.freeze({epoch: value.epoch, pending: value.pending + (pendingWrites.get(scope)?.size || 0), untracked: Math.max(value.untracked, persisted ? 1 : 0)});
+  }
+
   function enqueue(map, promise, scope) {
     scopedName('', scope);
     let queue = map.get(scope);
@@ -314,7 +464,16 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
   }
   function track(promise, scope = configuredScope) { return enqueue(pending, promise, scope); }
   function trackWriteLocal(promise, scope = configuredScope) {
-    return enqueue(pendingWrites, track(promise, scope), scope);
+    const result = enqueue(pendingWrites, track(promise, scope), scope);
+    result.catch(() => {
+      // document.cookie has already changed the source's synchronous jar. A
+      // failed RPC may never reach the controller snapshot; leaving the queue
+      // is not proof of persistence. Keep both a realm-local refusal and, when
+      // writable, its native lifetime latch. Quota errors cannot erase the
+      // in-memory accounting or create a second unhandled rejection.
+      try { markUntrackedActivityLocal(scope); } catch { /* The source remains unsafe in this realm. */ }
+    });
+    return result;
   }
   function trackWrite(promise, scope = configuredScope) {
     const result = trackWriteLocal(promise, scope), seen = new Set();
@@ -356,7 +515,70 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     return (async () => {
       await Promise.all([...runtimes].map(bridge => bridge.flushLocal(scope)));
       await flushLocal(scope);
+      // A failure which settled before this barrier must not disappear when
+      // its Promise leaves the queue. Retry one fresh full-jar write; a
+      // continuing failure rejects the transfer and preserves its source.
+      if (persistenceStates.get(controller)?.failure) await controller.persistCookies();
     })();
+  }
+  const persistenceStates = new WeakMap();
+  function persist(controller, write) {
+    const scope = controller.cookieScope ?? jarScope(controller.cookieJar);
+    let status = persistenceStates.get(controller);
+    if (!status) {
+      status = {sequence: 0, committed: 0, failure: null};
+      persistenceStates.set(controller, status);
+    }
+    const sequence = ++status.sequence;
+    return track(Promise.resolve().then(write).then(value => {
+      status.committed = Math.max(status.committed, sequence);
+      if (status.failure?.sequence <= status.committed) status.failure = null;
+      return value;
+    }, error => {
+      // An older failed operation cannot invalidate a newer committed full jar.
+      if (sequence > status.committed && (!status.failure || sequence > status.failure.sequence)) status.failure = {sequence, error};
+      throw error;
+    }), scope);
+  }
+  function readPersistedCookies(scope = configuredScope) {
+    const name = scopedName('__scramjet_controller', scope);
+    return new Promise((resolve, reject) => {
+      let settled = false, db, transaction;
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        if (error && transaction) { try { transaction.abort(); } catch {} }
+        db?.close();
+        if (error) reject(error); else resolve(value);
+      };
+      const timer = setTimeout(() => finish(new Error('Timed out reading persisted cookies')), 5000);
+      let request;
+      try { request = global.indexedDB.open(name); }
+      catch (error) { finish(error); return; }
+      request.onupgradeneeded = () => {
+        // A readback must never silently create an empty destination database.
+        try { request.transaction.abort(); } catch {}
+        finish(new Error('Persisted cookie database is missing'));
+      };
+      request.onerror = () => finish(request.error ?? new Error('Failed to open persisted cookies'));
+      request.onsuccess = () => {
+        db = request.result;
+        if (settled) { db.close(); return; }
+        let record;
+        try {
+          transaction = db.transaction('state', 'readonly');
+          const read = transaction.objectStore('state').get('cookies');
+          read.onsuccess = () => { record = read.result; };
+          read.onerror = () => finish(read.error ?? new Error('Failed to read persisted cookies'));
+          transaction.onabort = transaction.onerror = () => finish(transaction.error ?? new Error('Cookie readback transaction aborted'));
+          transaction.oncomplete = () => {
+            if (!record || typeof record.cookies !== 'string' || typeof record.updatedAt !== 'number' || !Number.isFinite(record.updatedAt)) {
+              finish(new Error('Persisted cookie record is missing or invalid'));
+            } else finish(null, record.cookies);
+          };
+        } catch (error) { finish(error); }
+      };
+    });
   }
   function nativeWindow(client, key) {
     const value = client.descriptors?.get?.('window.' + key, client.global);
@@ -449,7 +671,9 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     if (navigation) parsed.isIframe = !!nested;
   }
   const api = Object.freeze({
-    version: 1, configure, scopedName, jarScope, createScopedJar, track, trackWrite, trackWriteLocal, beforeRequest, flush, flushLocal, get scope() { return configuredScope; },
+    version: 1, configure, scopedName, jarScope, createScopedJar, track, trackWrite, trackWriteLocal, beforeRequest, flush, flushLocal, persist, readPersistedCookies, get scope() { return configuredScope; },
+    activity, noteStorageWrite, noteStorageWriteLocal, beginStorageActivity, beginStorageActivityLocal,
+    markUntrackedActivity, markUntrackedActivityLocal, installRealm, ...documentTracking,
     documentContext, storageContext, metaContext, encodeContext, prepareRequest,
     siteForURL, cookiesToStorageState, cookiesFromStorageState
   });

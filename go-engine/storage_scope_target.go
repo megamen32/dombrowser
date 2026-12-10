@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,39 +26,9 @@ import (
 // Recreating the complete ancestor chain gives Chromium the original native
 // partition, including the same-site A -> B -> A ancestor bit.
 func (s *Session) withStorageScope(scope StorageOrigin, work func(context.Context, *chromedp.Target, runtime.ExecutionContextID) error) error {
-	site, err := storageSchemefulSite(scope.Origin)
+	m, urls, err := storageScopeDocuments(scope)
 	if err != nil {
 		return err
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	token := hex.EncodeToString(nonce[:])
-	origins := []string{scope.Origin}
-	if p := scope.Partition; p != nil {
-		top, err := storageSchemefulSite(p.TopLevelSite)
-		if err != nil || top != p.TopLevelSite || !p.HasCrossSiteAncestor {
-			return errors.New("invalid storage partition")
-		}
-		origins = []string{top}
-		if top == site {
-			bridge := "https://dombrowser-storage-" + token + ".invalid"
-			origins = append(origins, bridge)
-		}
-		origins = append(origins, scope.Origin)
-	}
-	urls := make([]string, len(origins))
-	for i, origin := range origins {
-		urls[i] = fmt.Sprintf("%s/.well-known/dombrowser-storage-transfer/%s/%d", origin, token, i)
-	}
-	m := &storageScopeTargets{documents: make(map[string][]byte), targets: make(map[target.ID]*storageScopeTarget), changed: make(chan struct{}, 1)}
-	for i, url := range urls {
-		body := "<!doctype html><meta charset=utf-8><title>Storage transfer</title>"
-		if i+1 < len(urls) {
-			body += "<iframe src=\"" + html.EscapeString(urls[i+1]) + "\"></iframe>"
-		}
-		m.documents[url] = []byte(body)
 	}
 	defer s.expectPage()()
 	root := &storageScopeTarget{ready: make(chan struct{}), frames: make(map[cdp.FrameID]storageScopeFrame)}
@@ -80,6 +51,48 @@ func (s *Session) withStorageScope(scope StorageOrigin, work func(context.Contex
 	return m.visit(scope, urls[len(urls)-1], work)
 }
 
+func storageScopeDocuments(scope StorageOrigin) (*storageScopeTargets, []string, error) {
+	site, err := storageSchemefulSite(scope.Origin)
+	if err != nil {
+		return nil, nil, err
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, nil, err
+	}
+	token := hex.EncodeToString(nonce[:])
+	origins := []string{scope.Origin}
+	if p := scope.Partition; p != nil {
+		top, err := storageSchemefulSite(p.TopLevelSite)
+		if err != nil || top != p.TopLevelSite || !p.HasCrossSiteAncestor {
+			return nil, nil, errors.New("invalid storage partition")
+		}
+		origins = []string{top}
+		if top == site {
+			scheme, _, _ := strings.Cut(scope.Origin, "://")
+			bridge := scheme + "://dombrowser-storage-" + token + ".invalid"
+			origins = append(origins, bridge)
+		}
+		origins = append(origins, scope.Origin)
+	}
+	urls := make([]string, len(origins))
+	for i, origin := range origins {
+		urls[i] = fmt.Sprintf("%s/.well-known/dombrowser-storage-transfer/%s/%d", origin, token, i)
+	}
+	m := &storageScopeTargets{documents: make(map[string][]byte), targets: make(map[target.ID]*storageScopeTarget), changed: make(chan struct{}, 1)}
+	if strings.HasPrefix(urls[0], "http://") {
+		m.httpUpgrade = "https://" + strings.TrimPrefix(urls[0], "http://")
+	}
+	for i, url := range urls {
+		body := "<!doctype html><meta charset=utf-8><title>Storage transfer</title>"
+		if i+1 < len(urls) {
+			body += "<iframe src=\"" + html.EscapeString(urls[i+1]) + "\"></iframe>"
+		}
+		m.documents[url] = []byte(body)
+	}
+	return m, urls, nil
+}
+
 type storageScopeFrame struct {
 	url       string
 	execution runtime.ExecutionContextID
@@ -95,16 +108,17 @@ type storageScopeTarget struct {
 }
 
 type storageScopeTargets struct {
-	ctx       context.Context
-	stop      context.CancelFunc
-	root      *storageScopeTarget
-	documents map[string][]byte
-	mu        sync.Mutex
-	targets   map[target.ID]*storageScopeTarget
-	changed   chan struct{}
-	err       error
-	closed    bool
-	pending   sync.WaitGroup
+	ctx         context.Context
+	stop        context.CancelFunc
+	root        *storageScopeTarget
+	documents   map[string][]byte
+	httpUpgrade string
+	mu          sync.Mutex
+	targets     map[target.ID]*storageScopeTarget
+	changed     chan struct{}
+	err         error
+	closed      bool
+	pending     sync.WaitGroup
 }
 
 func (m *storageScopeTargets) signal() {
@@ -199,7 +213,16 @@ func (m *storageScopeTargets) event(ref *storageScopeTarget, ev any) {
 			}
 			body, owned := m.documents[p.Request.URL]
 			if !owned {
-				_, err := cdp.Call(m.ctx, ref.client, fetch.FailRequest, fetch.FailRequestParams{RequestID: p.RequestID, ErrorReason: network.ErrorReasonBlockedByClient})
+				reason := network.ErrorReasonBlockedByClient
+				if ref == m.root && p.ResourceType == network.ResourceTypeDocument && p.Request.Method == "GET" && p.Request.URL == m.httpUpgrade {
+					// Chrome may upgrade the trusted HTTP root before Fetch sees it.
+					// Only this exact nonce-bound URL represents an absent HTTPS
+					// helper endpoint: let native HTTPS-upgrade fallback retry HTTP.
+					// No request is continued to the network or fulfilled at another
+					// origin, and every unrelated URL stays blocked.
+					reason = network.ErrorReasonConnectionRefused
+				}
+				_, err := cdp.Call(m.ctx, ref.client, fetch.FailRequest, fetch.FailRequestParams{RequestID: p.RequestID, ErrorReason: reason})
 				m.fail(err)
 				return
 			}

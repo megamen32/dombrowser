@@ -37,7 +37,12 @@
   window.addEventListener('focus',()=>{lastSize='';scheduleResize();});
   // Ordinary DOM scrolls locally. Graphics-only surfaces send coalesced
   // wheel input through the same optimistic state queue as text.
-  function action(params){if(!returningClient)void inputSync.action(params).catch(()=>{});}
+  function action(params){
+    if(returningClient)return;
+    const navigation=globalThis.DOMBrowserNavigation;
+    const ticket=['navigate','reload','back','forward'].includes(params.action)?navigation?.begin('Загрузка страницы…'):null;
+    void inputSync.action(params).then(()=>{if(ticket!=null)navigation.finish(ticket,'Подключено')}).catch(e=>{if(ticket!=null)navigation.finish(ticket,'Не удалось открыть страницу. '+(e.message||'Ошибка соединения'),true)});
+  }
   function wheelFallback(e,point){
     const mult=e.deltaMode===1?16:e.deltaMode===2?root.clientHeight:1;
     inputSync.wheel(point,e.deltaX*mult,e.deltaY*mult);
@@ -145,7 +150,7 @@
     if(result.isError)throw Error(result.content?.[0]?.text||'Ошибка браузера');
     return result;
   }
-  function fail(e){error.textContent=' '+(e.message||String(e));}
+  function fail(e){error.textContent=' '+(e.message||String(e));const navigation=globalThis.DOMBrowserNavigation;if(navigation?.current()!=null)navigation.finish(navigation.current(),error.textContent,true);}
   let pushMode=false,transportEpoch=0;
   function setTransport(mode){
     const value=mode==='push';if(value===pushMode)return;
@@ -604,7 +609,7 @@
     renderDisplayStatus();
   }
   function renderDisplayStatus(){
-    const busy=Boolean(displayRequest)||returningClient;
+    const busy=Boolean(displayRequest)||returningClient||globalThis.DOMBrowserNavigation?.current()!=null;
     displayButton.disabled=busy;
     displayButton.setAttribute('aria-busy',String(Boolean(displayRequest)&&(!threeModes||displayRequest.mode==='pixels')));
     if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
@@ -712,7 +717,7 @@
     if(batch.viewport){const f=root.querySelector('iframe');if(f){f.style.width=batch.viewport.width+'px';f.style.height=batch.viewport.height+'px';}}
     cursor=batch.cursor;
     if(document.activeElement!==address)address.value=batch.url;
-    if(!inputSync.failed()&&!displayError)error.textContent='';
+    if(!inputSync.failed()&&!displayError&&!globalThis.DOMBrowserNavigation?.hasError())error.textContent='';
     bind();retryAssets(batch);refreshPixels();if(domReady)presented(batch,'Подключено','dom');
   }
   async function poll(id){

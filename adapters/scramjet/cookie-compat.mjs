@@ -19,6 +19,16 @@ export function transformCookieAsset(assetPath, rawSource) {
   let source = String(rawSource);
   const replace = (before, after) => { source = once(source, before, after); };
   if (assetPath === '/scramjet/scramjet.js') {
+    // Expose the pinned parser and let the private writer consume its result
+    // without parsing a second time after the authorization check.
+    replace('class o{cookies={};byDomain=new Map;defaultPath(e){',
+      'class o{static parseCookies(e){return(0,n.Ay)(e)}cookies={};byDomain=new Map;defaultPath(e){');
+    replace('setCookies(e,t){for(let r of(0,n.Ay)(e)){',
+      'setCookies(e,t){for(let r of(Array.isArray(e)?e:(0,n.Ay)(e))){');
+    replace('getCookies(e,t,r="strict"){let n=i.mR.now()',
+      'getCookies(e,t,r="strict"){const domBrowserSecureTransport=e.protocol==="https:"||e.protocol==="wss:";let n=i.mR.now()');
+    replace('if(void 0!==i.expires&&i.expires<n||i.hostOnly&&A!==o||i.httpOnly&&t||!this.pathMatches(s,i.path))continue;',
+      'if(void 0!==i.expires&&i.expires<n||i.secure&&!domBrowserSecureTransport||i.hostOnly&&A!==o||i.httpOnly&&t||!this.pathMatches(s,i.path))continue;');
     replace('this.meta={get origin(){return r.url},get base()',
       'this.meta={get domBrowserCookieContext(){return ' + call + 'metaContext(r)},get origin(){return r.url},get base()');
     replace('fakeDataURL:"$fakedataurl"},A=',
@@ -49,10 +59,14 @@ export function transformCookieAsset(assetPath, rawSource) {
       'async function I(scope){try{let e=(await R(scope)).transaction');
     replace('async function y(e,t){try{let r=(await R()).transaction',
       'async function y(e,t,scope){try{let r=(await R(scope)).transaction');
+    replace('catch(e){return console.error("Failed to persist controller cookies:",e),t}}',
+      'catch(e){throw e}}');
     replace('let e=await I();',
       'let e=await I(this.cookieScope);');
     replace('await y(this.cookieJar.dump(),this.cookieUpdatedAt)',
       'await y(this.cookieJar.dump(),this.cookieUpdatedAt,this.cookieScope)');
+    replace('async persistCookies(){let e=await y(this.cookieJar.dump(),this.cookieUpdatedAt,this.cookieScope);e<=this.cookieUpdatedAt||(this.cookieUpdatedAt=e,this.cookieSyncDirty=!1,this.cookieSyncChannel.postMessage({updatedAt:e}))}',
+      'async persistCookies(){return ' + call + 'persist(this,async()=>{let e=await y(this.cookieJar.dump(),this.cookieUpdatedAt,this.cookieScope);e<=this.cookieUpdatedAt||(this.cookieUpdatedAt=e,this.cookieSyncDirty=!1,this.cookieSyncChannel.postMessage({updatedAt:e}))})}');
     replace('cookieJar=new i.cP;frames=[];',
       'cookieScope=' + call + 'scope;cookieJar=' + call + 'createScopedJar(this.cookieScope);frames=[];');
     replace('new BroadcastChannel("__scramjet_controller_channel")',
@@ -80,6 +94,8 @@ export function transformCookieAsset(assetPath, rawSource) {
       'function l(e){' + call + 'configure({scope:e.cookieScope});if(i.pX in globalThis)');
     replace('this.global=e,this.init=t;const o=new MessageChannel;',
       'this.global=e,this.init=t;' + call + 'configure({scope:t.cookieScope});const o=new MessageChannel;');
+    replace('hookSubcontext:e=>new h(e,{...this.init,cookies:this.cookieJar.dump()}).client',
+      'hookSubcontext:e=>{' + call + 'installRealm(e,this.init.cookieScope);return new h(e,{...this.init,cookies:this.cookieJar.dump()}).client}');
     replace('this.cookieJar.setCookies(e.cookie,new URL(e.url))',
       'this.cookieJar.setCookies(e.cookie,new URL(e.url),e.cookieContext,{fromJs:e.fromJs===true})');
     replace('let t=e.data.$controller$setCookie;if(t.options?.clear',

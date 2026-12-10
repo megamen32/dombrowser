@@ -25,6 +25,10 @@ const seed=[
 function website() {
   (async()=>{
     document.querySelector('#late').onclick=()=>fetch('/late').catch(()=>{});
+    document.querySelector('#forged').onclick=async()=>{
+      try{document.querySelector('#forged-result').textContent=JSON.stringify(await(await fetch(document.querySelector('#forged-url').value)).json())}
+      catch{document.querySelector('#forged-result').textContent=JSON.stringify({rejected:true})}
+    };
     const first=document.cookie;
     const network=(await (await fetch('/echo')).json()).cookie;
     document.cookie='script='+location.hostname+'; Path=/; Secure; SameSite=None; Partitioned';
@@ -86,6 +90,39 @@ async function viewer() {
       this.snapshotDone=true;
       return JSON.parse(controller.cookieJar.dump());
     },
+    encoded(url,context){
+      const encoded=new URL(frame.prefix+controller.config.codec.encode(url),location.href);
+      encoded.searchParams.set('$cp',JSON.stringify(context));return encoded.href;
+    },
+    abortPersistence(){
+      const original=IDBObjectStore.prototype.put,dbName=DOMBrowserCookieBridge.scopedName('__scramjet_controller',controller.cookieScope);
+      this.restorePersistence=()=>{IDBObjectStore.prototype.put=original};
+      IDBObjectStore.prototype.put=function(value,key){
+        const result=original.call(this,value,key);
+        if(this.name==='state'&&key==='cookies'&&this.transaction.db.name===dbName)this.transaction.abort();
+        return result;
+      };
+    },
+    async persistProbe(){
+      controller.cookieJar.setCookies('persistence=only-in-memory; Path=/; Secure; HttpOnly',new URL('https://top.alpha.test/'));
+      try{await controller.persistCookies();return {rejected:false}}catch(error){return {rejected:true,name:error.name}}
+    },
+    async flushProbe(){
+      try{await DOMBrowserCookieBridge.flush(controller);return {rejected:false}}catch(error){return {rejected:true,name:error.name}}
+    },
+    async committed(){
+      return DOMBrowserCookieBridge.readPersistedCookies(controller.cookieScope);
+    },
+    async rawCommitted(){
+      return await new Promise((resolve,reject)=>{
+        const request=indexedDB.open(DOMBrowserCookieBridge.scopedName('__scramjet_controller',controller.cookieScope));
+        request.onerror=()=>reject(request.error);request.onsuccess=()=>{
+          const db=request.result,tx=db.transaction('state','readonly'),read=tx.objectStore('state').get('cookies');
+          let record;read.onsuccess=()=>{record=read.result};tx.oncomplete=()=>{db.close();resolve(record.cookies)};
+          tx.onerror=tx.onabort=()=>{db.close();reject(tx.error??Error('read aborted'))};
+        };
+      });
+    },
     dump(){return JSON.parse(controller.cookieJar.dump())}
   };
   document.body.dataset.ready='yes';
@@ -118,7 +155,7 @@ async function fixture(){
       }else{
         const child=(url.origin===A||url.origin===C)&&url.pathname==='/root'?'<iframe id="child" src="'+B+'/child"></iframe>':
           url.origin===B&&url.pathname==='/child'?'<iframe id="grand" src="'+A+'/grand"></iframe>':'';
-        body='<!doctype html><html><head><meta charset="utf-8"></head><body><output id="done"></output><a id="replace" href="https://top.alpha.test/replaced">Replace</a><a id="redirect" href="https://embed.beta.test/redirect">Redirect</a><button id="late">Late</button>'+child+'<script>('+website.toString()+')()</script></body></html>';
+        body='<!doctype html><html><head><meta charset="utf-8"></head><body><output id="done"></output><a id="replace" href="https://top.alpha.test/replaced">Replace</a><a id="redirect" href="https://embed.beta.test/redirect">Redirect</a><button id="late">Late</button><input id="forged-url"><button id="forged">Forged</button><output id="forged-result"></output>'+child+'<script>('+website.toString()+')()</script></body></html>';
         if(url.origin===B)rawHeaders.push(['set-cookie','server=header; Path=/; Secure; HttpOnly; SameSite=None; Partitioned']);
       }
       return response.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({status,statusText:status===302?'Found':'OK',headers:rawHeaders,body:Buffer.from(body).toString('base64')}));
@@ -207,4 +244,77 @@ test('real Scramjet preserves CHIPS network/document isolation, ancestor changes
     if(page)for(const f of page.frames())console.log('COOKIE_FRAME',f.url(),await f.locator('body').textContent({timeout:1000}).catch(()=>'unavailable'));
     throw error;
   }finally{await browser?.close();await server?.close()}
+});
+
+
+async function freshCookieFixture(){
+  const server=await fixture();let browser;
+  try{
+    browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
+    const page=await browser.newPage();await page.goto(server.url);
+    await page.waitForFunction(()=>document.body?.dataset.ready==='yes'||document.body?.dataset.failed==='yes');
+    assert.equal(await page.locator('body').getAttribute('data-failed'),null,await page.locator('body').textContent());
+    const scope=await page.evaluate(()=>crypto.randomUUID());
+    return {server,browser,page,scope};
+  }catch(error){await browser?.close();await server.close();throw error}
+}
+test('real aborted cookie persistence rejects export and committed readback recovers without memory-only success',{timeout:45000},async()=>{
+  const {server,browser,page,scope}=await freshCookieFixture();
+  try{
+    await page.evaluate(({scope,url,jar})=>cookieFixture.launch(scope,url,jar),{scope,url:A+'/single',jar:cookiesFromStorageState(seed)});
+    await result(page.frameLocator('#page'));
+    const before=await page.evaluate(()=>cookieFixture.rawCommitted());
+    await page.evaluate(()=>cookieFixture.abortPersistence());
+    const write=await page.evaluate(()=>cookieFixture.persistProbe());
+    const barrier=await page.evaluate(()=>cookieFixture.flushProbe());
+    const failed=await page.evaluate(async()=>({memory:cookieFixture.dump(),disk:JSON.parse(await cookieFixture.rawCommitted())}));
+    assert.equal(Object.values(failed.memory).some(c=>c.name==='persistence'),true);
+    assert.equal(Object.values(failed.disk).some(c=>c.name==='persistence'),false,'native aborted transaction did not commit');
+    assert.equal(write.rejected,true,'the actual controller must not swallow a native transaction abort');
+    assert.equal(barrier.rejected,true,'a completed failed persistence must remain visible to export');
+    await page.evaluate(()=>cookieFixture.restorePersistence());
+    assert.equal((await page.evaluate(()=>cookieFixture.flushProbe())).rejected,false,'a fresh full-jar write can recover a transient abort');
+    const committed=await page.evaluate(()=>cookieFixture.committed());
+    assert.notEqual(committed,before);
+    assert.deepEqual(JSON.parse(committed),await page.evaluate(()=>cookieFixture.dump()));
+    const reads=await page.evaluate(async()=>{
+      const original=IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get=function(key){const request=original.call(this,key);if(this.name==='state'&&key==='cookies')this.transaction.abort();return request};
+      let aborted=false;try{await cookieFixture.committed()}catch{aborted=true}finally{IDBObjectStore.prototype.get=original}
+      const absent=crypto.randomUUID();let missing=false;try{await DOMBrowserCookieBridge.readPersistedCookies(absent)}catch{missing=true}
+      const databases=await indexedDB.databases();
+      return {aborted,missing,created:databases.some(d=>d.name===DOMBrowserCookieBridge.scopedName('__scramjet_controller',absent))};
+    });
+    assert.deepEqual(reads,{aborted:true,missing:true,created:false});
+  }finally{await browser.close();await server.close()}
+});
+
+test('a website cannot choose another CHIPS bucket with a pre-encoded proxy request',{timeout:45000},async()=>{
+  const {server,browser,page,scope}=await freshCookieFixture();
+  try{
+    await page.evaluate(({scope,url,jar})=>cookieFixture.launch(scope,url,jar),{scope,url:A+'/root',jar:cookiesFromStorageState(seed)});
+    const child=page.frameLocator('#page').frameLocator('#child');await result(child);
+    const forged=await page.evaluate(({url,context})=>cookieFixture.encoded(url,context),{
+      url:B+'/echo',context:{topLevelSite:'https://gamma.test',hasCrossSiteAncestor:true,nested:true,parentContext:{topLevelSite:'https://gamma.test',hasCrossSiteAncestor:false}}
+    });
+    await child.locator('#forged-url').fill(forged);await child.locator('#forged').click();
+    await child.locator('#forged-result').filter({hasText:'{'}).waitFor({timeout:15000});
+    const value=JSON.parse(await child.locator('#forged-result').textContent());
+    console.log('FORGED_CONTEXT_PROBE',JSON.stringify({rejected:!!value.rejected,underA:has(value.cookie??'','same=under-A'),underC:has(value.cookie??'','same=under-C')}));
+    assert.equal(has(value.cookie??'','same=under-C'),false,'caller-controlled encoded metadata must not select another partition');
+    assert.ok(value.rejected||has(value.cookie??'','same=under-A'),'request is denied or uses its live initiating ancestry');
+  }finally{await browser.close();await server.close()}
+});
+
+test('native Chromium storage keys preserve IPv4-mapped IPv6 origin identity',{timeout:20000},async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
+  try{
+    const page=await browser.newPage();await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>mapped IPv6 fixture</title>'}));
+    await page.goto('http://[::ffff:8.8.8.8]/');
+    const session=await page.context().newCDPSession(page),tree=await session.send('Page.getFrameTree');
+    const {storageKey}=await session.send('Storage.getStorageKeyForFrame',{frameId:tree.frameTree.frame.id});
+    assert.equal(await page.evaluate(()=>location.origin),'http://[::ffff:808:808]');
+    assert.equal(storageKey,'http://[::ffff:808:808]/');
+    console.log('NATIVE_MAPPED_STORAGE_KEY',storageKey);
+  }finally{await browser.close()}
 });

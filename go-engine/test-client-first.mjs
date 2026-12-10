@@ -91,7 +91,10 @@ try{
  const state={url:target,cookies:{saved:{name:'handoff_cookie',value:'kept',domain:cookieDomain,hostOnly:true,path:'/',secure:targetURL.protocol==='https:',httpOnly:true,sameSite:'lax'}},storageVersion:2,storageScope:initial.body.storageScope,origins:[{origin:targetURL.origin,localStorage:[{name:'handoff_key',value:'kept'}],indexedDB:[]}],mode:'pixels'};
  const opened=await post(clientURL+'/handoff','Client '+oldToken,state,instance);
  assert.equal(opened.status,200,JSON.stringify(opened.body));
- const viewer=opened.body.viewer_url,viewToken=tokenOf(viewer);
+ assert.equal(opened.body.phase,'handoff-prepared');
+ const forwardCommit=await post(clientURL+'/complete-handoff','Client '+oldToken,{revision:opened.body.handoffRevision,storageScope:opened.body.storageScope},instance);
+ assert.equal(forwardCommit.status,200);assert.equal(forwardCommit.body.handoffStatus,'completed');
+ const viewer=forwardCommit.body.viewer_url,viewToken=tokenOf(viewer);
  assert.equal(chromeChildren(node.pid),0,'Node adapter must not own Chromium');
  assert.ok(chromeChildren(go.pid)>0,'Go must own the server browser');
  let binaryFrame=false;
@@ -118,6 +121,9 @@ try{
  console.log('PASS cookies/localStorage returned; client capability rotated; empty Go Chromium released');
  const reopened=await post(clientURL+'/handoff','Client '+nextToken,{...bootstrap,storageScope:resumed.storageScope,mode:'dom'},nextInstance);
  assert.equal(reopened.status,200,JSON.stringify(reopened.body));
+ assert.equal(reopened.body.phase,'handoff-prepared');
+ const reopenedCommit=await post(clientURL+'/complete-handoff','Client '+nextToken,{revision:reopened.body.handoffRevision,storageScope:reopened.body.storageScope},nextInstance);
+ assert.equal(reopenedCommit.status,200);assert.equal(reopenedCommit.body.handoffStatus,'completed');
  assert.ok(chromeChildren(go.pid)>0,'second handoff must lazily restart Chromium');
  const reopenedToken=tokenOf(reopened.body.viewer_url);
  let autoURL;

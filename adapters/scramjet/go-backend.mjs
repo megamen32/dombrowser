@@ -7,6 +7,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
 import {buildLiveViewer} from '../../engine/viewer-bundle.mjs';
 import {signViewToken,verifyViewToken,viewerMayCall,viewerURL} from '../../engine/view-token.mjs';
+import {sessionStorageTransferOf} from './handoff.mjs';
 
 const MAX_STATE=8*1024*1024;
 const hopHeaders=new Set(['connection','proxy-connection','proxy-authenticate','proxy-authorization','transfer-encoding','upgrade','te','trailer','keep-alive']);
@@ -225,10 +226,13 @@ export async function createGoBackend({
   // retains the original idle checks and the exact validated state.
   if(item.pending&&item.pending.idleMs!==idleMs&&idleMs!==0)throw Error('Return idle mode changed');
   if(!item.pending){
-   const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2});
+   const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2,...(item.sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
    if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
    try{
-    const result=await convert(prepared.url,prepared.storageState);
+    const transfer=sessionStorageTransferOf(prepared);
+    if((item.sessionStorageTransferVersion===1)!==Boolean(transfer))throw engineError();
+    const result=await convert(prepared.url,prepared.storageState,transfer);
+    if(transfer&&JSON.stringify(sessionStorageTransferOf(result))!==JSON.stringify(transfer))throw Error('Return converter did not preserve sessionStorage');
     item.pending={return_token:prepared.return_token,result,idleMs,revision:randomUUID()};
    }catch(error){await request('cancel-return',{session_id:id,return_token:prepared.return_token}).catch(()=>{});throw error;}
   }
@@ -273,10 +277,17 @@ export async function createGoBackend({
    if(!['GET','HEAD'].includes(req.method)){res.writeHead(405,{Allow:'GET, HEAD'}).end();return true;}
    return proxy(req,res,pathname+new URL(req.url,'http://localhost').search,undefined,true);
   },
-  async openHandoff(_owner,args,storageState,mode='dom',environment){
-   const result=await request('open',{url:args.url,storageState,mode,environment,storageTransferVersion:2});
+  async openHandoff(_owner,args,storageState,mode='dom',environment,tabState){
+   const transfer=sessionStorageTransferOf(tabState||{});
+   const result=await request('open',{url:args.url,storageState,mode,environment,storageTransferVersion:2,...transfer});
    if(typeof result.session_id!=='string'||!result.session_id||typeof result.url!=='string')throw engineError();
-   known.set(result.session_id,{expires:now()+ttlSeconds,pending:null});
+   known.set(result.session_id,{expires:now()+ttlSeconds,pending:null,sessionStorageTransferVersion:transfer?.sessionStorageTransferVersion});
+   if(transfer&&result.sessionStorageTransferVersion!==1||!transfer&&result.sessionStorageTransferVersion!==undefined&&result.sessionStorageTransferVersion!==0){
+    const error=engineError();
+    try{await expireHandoff(_owner,result.session_id);}
+    catch{error.opened=result;} // Let the owner retain and retry uncertain disposal.
+    throw error;
+   }
    return result;
   },
   prepareHandoff,commitHandoff,cancelHandoff,

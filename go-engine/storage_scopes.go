@@ -32,6 +32,7 @@ type storageScopeProbe struct {
 	loader      cdp.LoaderID
 	refs        []*frameTarget
 	queued      bool
+	retry       bool
 }
 
 func storageScopeIdentity(scope StorageOrigin) string {
@@ -76,6 +77,12 @@ func (t *Tab) observeStorageFrame(ref *frameTarget, frame *cdp.Frame) {
 	if frame == nil || ref == nil || t.ctx == nil || t.ctx.Err() != nil || frame.UnreachableURL != "" {
 		return
 	}
+	// A late tree/event from a retired owner cannot create a new obligation.
+	t.frames.mu.Lock()
+	defer t.frames.mu.Unlock()
+	if !t.frames.frameTargetCurrentLocked(ref) {
+		return
+	}
 	origin := originOf(frame.SecurityOrigin)
 	if origin == "" {
 		origin = originOf(frame.URL)
@@ -106,6 +113,7 @@ func (t *Tab) observeStorageFrame(ref *frameTarget, frame *cdp.Frame) {
 	}
 	for _, known := range p.refs {
 		if known == ref {
+			s.queueStorageProbeLocked(p)
 			return
 		}
 	}
@@ -117,9 +125,44 @@ func (t *Tab) observeStorageFrame(ref *frameTarget, frame *cdp.Frame) {
 	s.queueStorageProbeLocked(p)
 }
 
+// A frame's provisional tree can precede its committed storage identity.
+// Retry when its default execution context becomes available, without
+// treating a later same-origin document as confirmation of an older loader.
+func (t *Tab) storageFrameReady(ref *frameTarget, frame cdp.FrameID) {
+	if ref == nil || t.frames == nil {
+		return
+	}
+	t.frames.mu.Lock()
+	defer t.frames.mu.Unlock()
+	if !t.frames.frameTargetCurrentLocked(ref) {
+		return
+	}
+	s := t.session
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for _, p := range s.storageScopes.pending {
+		if p.frame != frame {
+			continue
+		}
+		known := false
+		for _, previous := range p.refs {
+			known = known || previous == ref
+		}
+		if !known {
+			if len(p.refs) >= maxSemanticFrames+1 {
+				s.storageOverflow = true
+				continue
+			}
+			p.refs = append(p.refs, ref)
+		}
+		s.queueStorageProbeLocked(p)
+	}
+}
+
 func (s *Session) queueStorageProbeLocked(p *storageScopeProbe) {
 	r := &s.storageScopes
 	if p.queued {
+		p.retry = true
 		return
 	}
 	p.queued = true
@@ -142,6 +185,7 @@ func (s *Session) captureStorageScopes() {
 			return
 		}
 		p := r.queue[0]
+		p.retry = false
 		r.queue[0] = nil
 		r.queue = r.queue[1:]
 		s.stateMu.Unlock()
@@ -149,6 +193,10 @@ func (s *Session) captureStorageScopes() {
 			s.stateMu.Lock()
 			if i >= len(p.refs) {
 				p.queued = false
+				if p.retry && r.pending[p.key] == p {
+					p.retry = false
+					s.queueStorageProbeLocked(p)
+				}
 				s.stateMu.Unlock()
 				break
 			}
@@ -168,6 +216,7 @@ func (s *Session) captureStorageScopes() {
 				r.recent = r.recent[1:]
 			}
 			p.queued = false
+			p.retry = false
 			s.stateMu.Unlock()
 			break
 		}

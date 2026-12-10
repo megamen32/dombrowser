@@ -153,6 +153,15 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 	if t.ctx == nil || t.ctx.Err() != nil || ref == nil {
 		return
 	}
+	// Native completion remains authoritative even if this frame owner was
+	// retired between request start and completion. Do not retain a finished
+	// request forever merely because its document is no longer current.
+	terminalActivity := false
+	switch event.(type) {
+	case *network.EventLoadingFinished, *network.EventLoadingFailed:
+		t.trackActivity(event)
+		terminalActivity = true
+	}
 	h := t.frames
 	h.mu.Lock()
 	live := h.frameTargetCurrentLocked(ref)
@@ -168,7 +177,9 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		}
 		return
 	}
-	t.trackActivity(event)
+	if !terminalActivity {
+		t.trackActivity(event)
+	}
 	if ref == t.frames.main {
 		t.captureResourceEvent(event)
 	} else {
@@ -205,6 +216,7 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		}
 		epoch := h.mirror.epoch
 		h.mu.Unlock()
+		t.storageFrameReady(ref, aux.FrameID)
 		if refresh {
 			go t.refreshFrameSnapshots(epoch)
 		}
@@ -300,6 +312,9 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		if t.bootstrap != nil && ref == h.main {
 			return
 		}
+		if t.session.pages.observeFrameStartup(t.session, ref, p) {
+			return
+		}
 		if p.TargetInfo != nil && p.TargetInfo.Type == "iframe" {
 			copy := *p
 			info := *p.TargetInfo
@@ -340,6 +355,12 @@ func (t *Tab) forgetFrameTarget(id target.ID) {
 }
 
 func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
+	if err := t.enableSessionStorageObserver(ctx, c); err != nil {
+		return err
+	}
+	if err := t.enableLifecycleObserver(ctx, c); err != nil {
+		return err
+	}
 	controlOwned := false
 	if t.bootstrap != nil && t.frames != nil {
 		select {
@@ -359,17 +380,22 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 			return err
 		}
 	}
+	recorder := ""
 	if t.session.engine.recorder != "" && (!t.session.public || t.rewriter != nil) {
 		if _, err := cdp.Call(ctx, c, runtime.AddBinding, runtime.AddBindingParams{Name: mirrorBinding}); err != nil {
 			return err
 		}
-		script := t.session.engine.recorder
+		recorder = t.session.engine.recorder
 		if len(t.session.engine.frameSource) > 0 {
-			script = "globalThis.__dombrowserFrameDOM=true;\n" + script
+			recorder = "globalThis.__dombrowserFrameDOM=true;\n" + recorder
 		}
-		if _, err := cdp.Call(ctx, c, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: script}); err != nil {
-			return err
-		}
+	}
+	script := lifecycleSource(recorder)
+	if _, err := cdp.Call(ctx, c, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: script}); err != nil {
+		return err
+	}
+	if err := t.armLifecycleRecorder(c, script); err != nil {
+		return err
 	}
 	if controlOwned {
 		// The original popup session is the only owner of paused children.
@@ -378,10 +404,11 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 		_, err := cdp.Call(ctx, c, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: false, WaitForDebuggerOnStart: false, Flatten: &flat})
 		return err
 	}
-	// Pause new out-of-process frames before any application code. A second,
-	// managed Chromedp session instruments them before the bootstrap resumes.
+	// Pause child frames and independent workers at their initiating frame.
+	// Only iframe instrumentation creates a second managed session; workers
+	// retain this original waiter to fence their initial script fetch.
 	flat := false
-	_, err := cdp.Call(ctx, c, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: target.Filter{{Type: "iframe"}, {Exclude: true}}})
+	_, err := cdp.Call(ctx, c, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: target.Filter{{Type: "iframe"}, {Type: "service_worker"}, {Type: "shared_worker"}, {Exclude: true}}})
 	return err
 }
 func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarget) {
@@ -415,6 +442,9 @@ func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarg
 		t.resumeBootstrap(parent, event)
 		return
 	}
+	if t.sessionStorage != nil && !event.WaitingForDebugger {
+		t.sessionStorage.fail(errors.New("sessionStorage iframe was not observed before execution"))
+	}
 	pending := make(chan struct{})
 	h.attaching[id] = pending
 	h.mu.Unlock()
@@ -442,7 +472,7 @@ func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarg
 	// Attach may occur after the frame was created. Seed the current document
 	// too; the init script itself has an idempotence guard.
 	if err == nil && t.session.engine.recorder != "" && len(t.session.engine.frameSource) > 0 {
-		_, err = cdp.Call(call, ref.client, runtime.Evaluate, runtime.EvaluateParams{Expression: "globalThis.__dombrowserFrameDOM=true;\n" + t.session.engine.recorder})
+		err = t.evaluateRecorder(call, ref.client, "globalThis.__dombrowserFrameDOM=true;\n"+t.session.engine.recorder)
 		if missingDefaultContext(err) {
 			err = nil
 		}
@@ -467,6 +497,7 @@ func (t *Tab) attachFrame(parent *frameTarget, event *target.EventAttachedToTarg
 	cancelCall()
 	t.resumeBootstrap(parent, event)
 	if err != nil {
+		t.sessionStorage.fail(errors.New("sessionStorage frame instrumentation did not complete"))
 		cancel()
 	}
 }

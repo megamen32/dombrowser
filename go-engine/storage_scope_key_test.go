@@ -55,3 +55,28 @@ func TestStorageScopeRejectsNoncanonicalOrOpaqueNativeKey(t *testing.T) {
 		})
 	}
 }
+
+// The real Chromium cookie fixture obtains this exact key via
+// Storage.getStorageKeyForFrame after navigating to [::ffff:8.8.8.8].
+func TestStorageScopeMappedIPv6CanonicalNativeKey(t *testing.T) {
+	for _, raw := range []string{"http://[::ffff:808:808]/", "http://[::ffff:808:808]:8123/^31"} {
+		got, err := storageScopeFromKey(raw)
+		want := StorageOrigin{Origin: "http://[::ffff:808:808]"}
+		if raw != "http://[::ffff:808:808]/" {
+			want.Origin += ":8123"
+			want.Partition = &StoragePartition{TopLevelSite: "http://[::ffff:808:808]", HasCrossSiteAncestor: true}
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("native key %q: got=%+v err=%v want=%+v", raw, got, err, want)
+		}
+	}
+	got, err := storageSchemefulSite("http://[::ffff:808:808]:8123")
+	if err != nil || got != "http://[::ffff:808:808]" {
+		t.Errorf("mapped site=%q err=%v", got, err)
+	}
+	for _, raw := range []string{"http://[::ffff:8.8.8.8]/", "http://[0:0:0:0:0:ffff:808:808]/", "http://[::FFFF:808:808]/"} {
+		if _, err := storageScopeFromKey(raw); err == nil {
+			t.Errorf("noncanonical mapped spelling admitted: %q", raw)
+		}
+	}
+}

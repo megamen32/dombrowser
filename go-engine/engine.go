@@ -60,48 +60,52 @@ type Engine struct {
 }
 
 type Session struct {
-	closeMu         sync.Mutex // Serialize remote disposal without holding the engine lock.
-	mu              sync.Mutex
-	engine          *Engine
-	id              cdp.BrowserContextID
-	root            context.Context
-	pages           *pageGuard
-	rewriter        *resourceRewriter
-	frameRunner     *resourceRewriter
-	helperCleanup   *helperCleanup
-	environment     ClientEnvironment
-	stateMu         sync.Mutex
-	origins         map[string]struct{}
-	storageScopes   storageScopeRegistry
-	storageOverflow bool
-	firstOrigin     string
-	multipleOrigins bool
-	tabs            map[*Tab]struct{}
-	tabsChanged     chan struct{}
-	closed          bool
-	public          bool
-	allowedOrigins  map[string]struct{}
+	closeMu               sync.Mutex // Serialize remote disposal without holding the engine lock.
+	mu                    sync.Mutex
+	engine                *Engine
+	id                    cdp.BrowserContextID
+	root                  context.Context
+	pages                 *pageGuard
+	rewriter              *resourceRewriter
+	frameRunner           *resourceRewriter
+	helperCleanup         *helperCleanup
+	environment           ClientEnvironment
+	stateMu               sync.Mutex
+	origins               map[string]struct{}
+	storageScopes         storageScopeRegistry
+	storageOverflow       bool
+	firstOrigin           string
+	multipleOrigins       bool
+	tabs                  map[*Tab]struct{}
+	tabsChanged           chan struct{}
+	closed                bool
+	public                bool
+	allowedOrigins        map[string]struct{}
+	sessionStorageVersion int
 }
 
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
-	session       *Session
-	rewriter      *resourceRewriter
-	helperOwner   *helperOwner
-	bootstrap     *popupBootstrap
-	activity      tabActivity
-	frames        *frameRegistry
-	assetCapture  *resourceCapture
-	ctx           context.Context
-	cancel        func()
-	mirror        history
-	lastRefresh   time.Time
-	recorderQueue *recorderQueue
-	nativeMedia   map[int64]nativeMediaReady
-	resourceToken string
-	assetSlots    chan struct{}
-	width, height int64
+	session        *Session
+	rewriter       *resourceRewriter
+	helperOwner    *helperOwner
+	bootstrap      *popupBootstrap
+	activity       tabActivity
+	sessionStorage *tabSessionStorage
+	lifecycleOnce  sync.Once
+	lifecycle      *tabLifecycle
+	frames         *frameRegistry
+	assetCapture   *resourceCapture
+	ctx            context.Context
+	cancel         func()
+	mirror         history
+	lastRefresh    time.Time
+	recorderQueue  *recorderQueue
+	nativeMedia    map[int64]nativeMediaReady
+	resourceToken  string
+	assetSlots     chan struct{}
+	width, height  int64
 }
 
 type Snapshot struct {
@@ -246,7 +250,7 @@ func (s *Session) newTabLocked(existing target.ID) (*Tab, error) {
 
 // instrumentPage installs all target hooks before the caller resumes or
 // publishes a popup. It uses only immutable session policy/configuration.
-func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) (*Tab, error) {
+func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap, sessionStorageBaseline ...*SessionStorageState) (*Tab, error) {
 	owner, err := s.helperCleanup.reserve()
 	if err != nil {
 		return nil, err
@@ -258,6 +262,13 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 		}
 	}()
 	t := &Tab{helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	if s.sessionStorageVersion == SessionStorageTransferVersion {
+		var initial *SessionStorageState
+		if len(sessionStorageBaseline) > 0 {
+			initial = sessionStorageBaseline[0]
+		}
+		t.sessionStorage = newTabSessionStorage(s.pages.bootstrap, existing == "", initial)
+	}
 	ref := &frameTarget{ready: make(chan struct{})}
 	t.frames.main = ref
 	contextOptions := []chromedp.ContextOption{chromedp.WithListener(func(event any) { t.onFrameTargetEvent(ref, event) })}
@@ -528,6 +539,7 @@ func (s *Session) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err == nil || s.root.Err() != nil {
+		s.pages.storageDisposed(s)
 		if _, present := e.sessions[s]; present {
 			delete(e.sessions, s)
 			if e.root == s.root {

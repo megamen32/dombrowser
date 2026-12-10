@@ -7,13 +7,39 @@ const startPage=globalThis.DOMBrowserHome,iconAttempts=new Set();
 localButton.setAttribute('aria-pressed','true');
 localButton.title='Scramjet: локальный браузер';
 domButton.disabled=display.disabled=true;
-const token=decodeURIComponent(location.hash.slice(1));history.replaceState(null,'',location.pathname);
-let storageBridge,storageScope,cookieState;
+const navigation=globalThis.DOMBrowserNavigation,sessionKey='dombrowser:client-session:v1';
+let token='',rememberedURL='';
+try{token=decodeURIComponent(location.hash.slice(1))}catch{}
+const suppliedToken=token;
+try{
+ const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');
+ if(!token&&typeof saved?.token==='string'){token=saved.token;rememberedURL=typeof saved.url==='string'?saved.url:'';}
+ if(token)sessionStorage.setItem(sessionKey,JSON.stringify({token,url:rememberedURL}));
+}catch{}
+history.replaceState(null,'',location.pathname);
+window.addEventListener('hashchange',()=>{if(location.hash.length>1)location.reload()});
+function rememberClientURL(url){
+ try{sessionStorage.setItem(sessionKey,JSON.stringify({token,url}))}catch{}
+}
+function beginNavigation(tab,url){
+ tab.navigationURL=url;tab.navigationError=false;
+ tab.navigationTicket=navigation?.begin('Открываю '+new URL(url).hostname+'…');
+}
+function failNavigation(tab,message){
+ if(!tab?.navigationTicket)return;
+ tab.navigationError=true;navigation?.finish(tab.navigationTicket,message,true);
+}
+let storageBridge,storageScope,cookieState,canonicalTabStorage,sessionStorageTransferVersion=0;
+const validScope=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+const retirementPrefix='dombrowser:retired-storage:v2:';
+const retiringCurrent=new Set();
+const pendingRetirementMemory=new Set(),confirmedRetirementMemory=new Set();
 let controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false,instance=crypto.randomUUID(),nextTab=0;
 const tabs=[];
 const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':message;error.textContent=failed?message:'';foot.hidden=hide&&!failed;document.body.dataset.phase=phase};
 const setPhase=(next,message)=>{
  phase=next;localButton.disabled=next!=='client';select.disabled=next!=='client';
+ address.disabled=next!=='client';document.querySelector('#nav button[type=submit]').disabled=next!=='client';
  for(const b of [domButton,display]){b.disabled=next!=='client'||!canHandoff;b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
  say(message)
 };
@@ -90,14 +116,31 @@ function bindNavigation(tab){
   const n=win.navigation;
   n?.addEventListener('currententrychange',()=>{if(tabs.includes(tab))refreshTab(tab)});
   n?.addEventListener('navigatesuccess',()=>{if(tabs.includes(tab))refreshNavigation(tab)});
+  n?.addEventListener('navigate',event=>{
+   if(phase!=='client'||event.hashChange||event.destination?.sameDocument||!tabs.includes(tab))return;
+   try{
+    let url=new URL(event.destination.url),prefix=new URL(tab.frame.prefix,location.href).pathname;
+    if(url.origin===location.origin&&url.pathname.startsWith(prefix))url=new URL(decodeURIComponent(url.pathname.slice(prefix.length)));
+    if(['http:','https:'].includes(url.protocol)&&!tab.navigationTicket)beginNavigation(tab,url.href);
+   }catch{}
+  });
  }catch{}
 }
-function refreshTab(tab,traverse=false){
+function refreshTab(tab,traverse=false,loaded=false){
  bindNavigation(tab);
  try{
-  tab.url=currentURL(tab).href;tab.lastRequested=undefined;recordNavigation(tab,tab.url,traverse);
+  tab.url=currentURL(tab).href;
+  if(loaded){
+   const responseStatus=tab.element.contentWindow.performance.getEntriesByType('navigation')[0]?.responseStatus;
+   if(responseStatus>=400)failNavigation(tab,'Не удалось открыть '+new URL(tab.url).hostname+': HTTP '+responseStatus+'. Повтори переход.');
+  }
+  if(loaded&&!tab.navigationError&&tab.element.contentDocument?.readyState==='complete'){
+   navigation?.finish(tab.navigationTicket);tab.navigationTicket=null;tab.lastRequested=undefined;
+   if(tab===active)rememberClientURL(tab.url);
+  }
+  recordNavigation(tab,tab.url,traverse);
   tab.title=tab.element.contentDocument?.title||tab.url;void rememberTab(tab,tab.url);
-  if(tab===active){if(document.activeElement!==address)address.value=tab.url;say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}
+  if(tab===active){if(document.activeElement!==address)address.value=tab.url;if(!tab.navigationTicket&&!tab.navigationError)say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}
  }catch{}
  updateTabs();refreshNavigation(tab);
 }
@@ -121,7 +164,7 @@ function newTab(url=''){
  if(tabs.length>=8)return;
  const element=document.createElement('iframe');element.title='Client-first browser';element.setAttribute('allow',"tools 'none'");root.append(element);
  const tab={id:String(++nextTab),element,frame:controller.createFrame(element),url:'',title:''};
- tabs.push(tab);element.addEventListener('load',()=>{if(phase==='client'&&tabs.includes(tab))refreshTab(tab)});
+ tabs.push(tab);element.addEventListener('load',()=>{if(phase==='client'&&tabs.includes(tab))refreshTab(tab,false,true)});
  selectTab(tab);if(url)go(url);
 }
 function closeTab(){
@@ -142,7 +185,7 @@ const decode=s=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s),c=>c
 const headers={'Content-Type':'application/json','Authorization':'Client '+token,'X-Client-Instance':instance};
 async function api(path,data={},signal){
  const r=await fetch(path,{method:'POST',headers,body:JSON.stringify(data),signal,cache:'no-store'});
- if(!r.ok){const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code})}
+ if(!r.ok){if(r.status===401)try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
  return r;
 }
 const transport={ready:true,async init(){},
@@ -156,6 +199,7 @@ const transport={ready:true,async init(){},
    const data=body==null?null:encode(new Uint8Array(await new Response(body).arrayBuffer()));
    const r=await api('/transport',{url:url.href,method,headers:requestHeaders,body:data},signal);
    const meta=decode(r.headers.get('X-DB-Response'));
+   if(meta.status>=400){const tab=tabs.find(t=>t.navigationURL===url.href);failNavigation(tab,'Не удалось открыть '+url.hostname+': сайт вернул HTTP '+meta.status+'.');}
    // Scramjet 2.1's controller is reliable with ArrayBuffer transfers.
    // Keep the experiment's client-side body bounded.
    const reader=r.body?.getReader(),chunks=[];let total=0;
@@ -163,12 +207,13 @@ const transport={ready:true,async init(){},
    const bytes=new Uint8Array(total);let offset=0;
    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length}
    return {...meta,body:bytes.buffer};
-  }finally{inFlight--;if(write)writes--}
+  }catch(e){const tab=tabs.find(t=>t.navigationURL===url.href);failNavigation(tab,'Не удалось открыть '+url.hostname+'. '+(e.message||'Ошибка соединения'));throw e}
+  finally{inFlight--;if(write)writes--}
  }
 };
 function go(raw){
- if(phase!=='client'||!active)return;
- try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
+ if(phase!=='client'||!active){say(phase==='starting'?'Браузер ещё подключается…':'Нет действующей сессии. Открой ссылку запуска браузера.',true);return;}
+ try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();beginNavigation(active,u.href);active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
  catch(e){say(e.message,true)}
 }
 document.querySelector('#nav').onsubmit=e=>{e.preventDefault();go(address.value)};
@@ -184,50 +229,147 @@ for(const name of ['back','forward','reload'])document.querySelector('#'+name).o
   if(index<0||index>=h.urls.length||h.pending)return;
   h.pending={index,until:Date.now()+10000};tab.lastRequested=undefined;
  }
- tab.frame[name]();refreshNavigation(tab);
+ beginNavigation(tab,tab.url);tab.frame[name]();refreshNavigation(tab);
 };
 async function releaseLocalScope(){
  // A positive Go ownership response is required before retiring this copy.
- await bounded(storageBridge.clear(storageScope),5000,'Storage cleanup is still pending').catch(()=>{});
- controller.cookieJar.clear();
- await bounded(controller.persistCookies(),5000,'Cookie cleanup is still pending').catch(()=>{});
+ await confirmRetirements(true);
 }
 async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
- startPage?.hide();transferMode=mode;setPhase('draining','Завершаю запросы перед передачей…');
- root.style.pointerEvents='none';
- const until=Date.now()+15000;
- while(writes>0&&Date.now()<until)await new Promise(r=>setTimeout(r,100));
- if(writes>0){root.style.pointerEvents='';setPhase('client','Scramjet');say('Сайт ещё завершает отправку данных. Повтори переключение.',true);return}
- let state;
- async function recover(){
-  const data=await (await api('/hello')).json();
-  if(data.viewer_url){await releaseLocalScope();location.replace(data.viewer_url);return}
-  if(data.phase!=='client')throw Error('Не удалось определить владельца сессии');
-  controller.frames.splice(0);tabs.splice(0);active=null;transferMode=null;root.style.pointerEvents='';
-  setPhase('client','Scramjet восстановлен');newTab(state.url);
+ let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false;
+ const activityKey=Symbol('storage activity');
+ const sourceTabs=tabs.slice(),sourceActive=active;
+ const changed=()=>Object.assign(Error('Данные сайта изменились во время передачи. Исходная страница сохранена.'),{code:'source_changed'});
+ const stamp=()=>{
+  const value=storageBridge.activity(storageScope);
+  if(!value||!Number.isSafeInteger(value.epoch)||value.pending||value.untracked)throw changed();
+  return value;
+ };
+ const sameActivity=(a,b)=>a&&b&&a.epoch===b.epoch&&!a.pending&&!b.pending&&!a.untracked&&!b.untracked;
+ const assertStamp=expected=>{if(!sameActivity(expected,stamp()))throw changed();};
+ const resume=message=>{
+  transferMode=null;root.inert=false;root.style.pointerEvents='';
+  setPhase('client','Scramjet');
+  if(sourceTabs.every(tab=>tabs.includes(tab))&&tabs.includes(sourceActive))selectTab(sourceActive);
+  if(message)say(message,true);
+ };
+ const unsupportedMessage=e=>{
+  if(e?.code!=='unsupported_runtime_state')return e?.message||'Переключение не завершено. Исходная страница сохранена.';
+  return e.reason==='unsaved form'||e.reason==='editable document'
+   ?'На странице есть несохранённый ввод. Текущая страница сохранена.'
+   :'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.';
+ };
+ const receipt=data=>data&&data.handoffOwner===instance&&data.storageScope===storageScope&&typeof data.handoffRevision==='string'&&
+  (!prepared||data.handoffRevision===prepared.handoffRevision);
+ async function finish(data){
+  if(data.phase!=='transferred'||data.handoffStatus!=='completed'||!receipt(data)||!data.viewer_url)throw Error('Сервер не подтвердил точную передачу');
+  if(!mayFinish||currentURL().href!==sourceState.url)throw changed();
+  storageBridge.assertTransferableNow(storageScope,controller.frames);
+  assertStamp(sealedStamp);
+  // No await is allowed between the final check and discarding the source
+  // realms. Pending native writes and independent executors were refused.
+  for(const tab of sourceTabs)tab.element.remove();
+  // Cleanup is best effort only after ownership; it must not prevent activation.
+  try{await releaseLocalScope()}catch{}
+  location.replace(data.viewer_url);
+ }
+ async function capture(){
+  const before=stamp();
+  await storageBridge.assertTransferable(storageScope,controller.frames);
+  await bounded(globalThis.DOMBrowserCookieBridge.flush(controller),30000,'Не удалось завершить сохранение cookies');
+  const storage=await storageBridge.collect(storageScope);
+  if(sessionStorageTransferVersion===1&&storage.sessionStorageTransferVersion!==1)throw Error('Tab storage capture was not confirmed');
+  await controller.persistCookies();
+  const cookies=JSON.parse(controller.cookieJar.dump());
+  const committed=JSON.parse(await globalThis.DOMBrowserCookieBridge.readPersistedCookies(storageScope));
+  if(canonicalJSON(cookieSnapshot(cookies))!==canonicalJSON(cookieSnapshot(committed)))throw Error('Cookies ещё сохраняются. Исходная страница сохранена.');
+  await storageBridge.assertTransferable(storageScope,controller.frames);
+  assertStamp(before);
+  const state={...storage,storageScope,cookies,url:currentURL().href};
+  Object.defineProperty(state,activityKey,{value:before});
+  return state;
+ }
+ function sealedAPI(path,data={}){
+  // The final same-origin receipt is a short synchronous critical section.
+  // Guest frames share this event loop; yielding here would allow a new write
+  // after the verified snapshot but before source disposal.
+  const request=new XMLHttpRequest();
+  request.open('POST',path,false);
+  for(const [name,value] of Object.entries(headers))request.setRequestHeader(name,value);
+  request.send(JSON.stringify(data));
+  let value;
+  try{value=JSON.parse(request.responseText)}catch{throw Error('Не удалось прочитать подтверждение переключения');}
+  if(request.status<200||request.status>=300)throw Object.assign(Error(value?.error||'HTTP '+request.status),{status:request.status,code:value?.code});
+  return value;
+ }
+ async function reconcile(){
+  const until=Date.now()+55000;
+  for(;;){
+   try{
+    const data=await (await api('/hello')).json();
+    if(data.phase==='transferred'&&data.handoffStatus==='completed'&&receipt(data)){
+     // After yielding we cannot prove arbitrary DOM remained unchanged even
+     // when the persistent-storage epoch did not move. Preserve this source.
+     throw changed();
+    }
+    if(data.phase==='handoff-prepared'&&receipt(data)){
+     prepared=data;
+     const cancelled=await (await api('/abort-handoff',{revision:data.handoffRevision,storageScope})).json();
+     if(cancelled.phase==='client'&&cancelled.handoffStatus==='aborted'&&receipt(cancelled))return false;
+     throw Error('Отмена передачи ещё не подтверждена');
+    }
+    if(data.phase==='client')return false;
+    throw Error('Владелец сессии ещё не определён');
+   }catch(e){
+    if(Date.now()>=until||['client_owner','handoff_revision','handoff_scope','source_changed'].includes(e.code))throw e;
+    await new Promise(resolve=>setTimeout(resolve,750));
+   }
+  }
  }
  try{
-  const url=currentURL(),environment={userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
-  state={url:url.href,mode,environment,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
-  // Capture the complete cookie queue before detaching its document realms.
-  const flushed=globalThis.DOMBrowserCookieBridge.flush(controller);
-  for(const tab of tabs)tab.element.remove();
+  // Reject unsupported state before pausing input or touching any source realm.
+  await storageBridge.assertTransferable(storageScope,controller.frames);
+  startPage?.hide();transferMode=mode;root.inert=true;root.style.pointerEvents='none';
+  setPhase('draining','Завершаю запросы перед передачей…');
+  const until=Date.now()+30000;
+  while(inFlight>0&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));
+  if(inFlight>0)throw Error('Сайт ещё завершает запросы. Исходная страница сохранена.');
   setPhase('transferring','Сохраняю данные сайта…');
-  await bounded(flushed,30000,'Не удалось завершить сохранение cookies');
-  const storage=await storageBridge.collect(storageScope);
-  await controller.persistCookies();
-  state={...state,...storage,storageScope,cookies:JSON.parse(controller.cookieJar.dump())};
-  state.storage=(storage.origins.find(o=>o.origin===url.origin&&!o.partition)?.localStorage||[]).map(({name,value})=>[name,value]);
-  const r=await api('/handoff',state);
-  const data=await r.json();
-  if(typeof data.viewer_url!=='string'||!data.viewer_url)throw Error('Сервер не подтвердил передачу');
-  await releaseLocalScope();location.replace(data.viewer_url);
+  sourceState=await capture();
+  const environment={userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+  const state={...sourceState,mode,environment,recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
+  state.storage=(state.origins.find(o=>o.origin===new URL(state.url).origin&&!o.partition)?.localStorage||[]).map(({name,value})=>[name,value]);
+  sent=true;
+  const data=await (await api('/handoff',state)).json();
+  if(data.phase!=='handoff-prepared'||data.handoffStatus!=='prepared'||!receipt(data))throw Error('Сервер не подтвердил подготовку данных');
+  prepared=data;
+  const current=await capture();
+  if(!sameActivity(current[activityKey],sourceState[activityKey])||current.url!==sourceState.url||
+    canonicalJSON(storageSnapshot(current))!==canonicalJSON(storageSnapshot(sourceState))||
+    canonicalJSON(cookieSnapshot(current.cookies))!==canonicalJSON(cookieSnapshot(sourceState.cookies)))throw changed();
+  storageBridge.assertTransferableNow(storageScope,controller.frames);
+  sealedStamp=current[activityKey];assertStamp(sealedStamp);mayFinish=true;
+  let completed;
+  try{completed=sealedAPI('/complete-handoff',{revision:prepared.handoffRevision,storageScope})}
+  catch(error){
+   // A successful but lost ACK can still be resolved without running another
+   // source task. If both reads fail, asynchronous recovery keeps the source.
+   try{
+    const known=sealedAPI('/hello');
+    if(known.phase!=='transferred'||known.handoffStatus!=='completed'||!receipt(known))throw error;
+    completed=known;
+   }catch{mayFinish=false;throw error;}
+  }
+  await finish(completed);
  }catch(e){
-  if(!state){root.style.pointerEvents='';setPhase('client','Scramjet');say(e.message,true);return}
-  try{await recover();if(phase==='client')say('Передача не удалась. Данные сохранены, страница снова открыта в Scramjet.',true)}
-  catch{setPhase('failed','Передача не завершена');say(e.message+'. Открой исходную ссылку заново.',true)}
+  mayFinish=false;
+  if(sent){
+   try{await reconcile();}
+   catch{resume('Не удалось подтвердить переключение. Исходная страница и её данные сохранены.');return;}
+  }
+  resume(unsupportedMessage(e));
  }
 }
 localButton.onclick=()=>{};
@@ -288,24 +430,58 @@ function storageSnapshot(state){
  const origins=state.origins.map(o=>({...o}));
  const key=o=>[o.origin,o.partition?.topLevelSite||'',o.partition?.hasCrossSiteAncestor?1:0];
  origins.sort((a,b)=>{const x=key(a),y=key(b);for(let n=0;n<x.length;n++)if(x[n]!==y[n])return x[n]<y[n]?-1:1;return 0});
+ const hasTabVersion=Object.hasOwn(state,'sessionStorageTransferVersion'),hasTabState=Object.hasOwn(state,'sessionStorage');
+ if(hasTabVersion||hasTabState){
+  if(!hasTabVersion||!hasTabState||state.sessionStorageTransferVersion!==1||typeof canonicalTabStorage!=='function')throw Error('Invalid sessionStorage transfer');
+  return {storageVersion:2,origins,sessionStorageTransferVersion:1,sessionStorage:canonicalTabStorage(state.sessionStorage)};
+ }
  return {storageVersion:2,origins};
+}
+let capabilityHashPromise;
+function capabilityHash(){
+ // Capabilities stay secret: native lock names and recovery keys use a digest.
+ return capabilityHashPromise??=(async()=>{
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
+  return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+ })();
+}
+const runtimeLocks=[];
+function retainRuntimeLock(kind,identity){
+ if(typeof navigator.locks?.request!=='function')throw Error('Для безопасного запуска требуется браузер с блокировкой вкладок.');
+ return new Promise((resolve,reject)=>{
+  const lifetime=navigator.locks.request('dombrowser:runtime:'+kind+':'+identity,{mode:'exclusive',ifAvailable:true},lock=>{
+   if(!lock){reject(Error('Эта сессия уже открыта в другой вкладке. Продолжи работу там или закрой её перед переходом.'));return;}
+   resolve();
+   // This promise deliberately lives with the document. Releasing on pagehide
+   // would let a cached source realm keep writing after another tab takes over.
+   return new Promise(()=>{});
+  });
+  runtimeLocks.push(lifetime);
+  lifetime.catch(reject);
+ });
 }
 let recoveryKeyPromise;
 function recoveryKey(){
- // The ledger is scoped to this capability without persisting its secret.
- return recoveryKeyPromise??=(async()=>{
-  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
-  return 'dombrowser:restore-retries:'+Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
- })();
+ return recoveryKeyPromise??=capabilityHash().then(hash=>'dombrowser:restore-retries:'+hash);
 }
 function recoveryRecord(key){
  const empty=()=>({attempts:0,started:Date.now(),scopes:[]});
  try{
   const saved=JSON.parse(sessionStorage.getItem(key));
-  if(!saved||!Number.isInteger(saved.attempts)||saved.attempts<0||saved.attempts>3||!Number.isFinite(saved.started)||!Array.isArray(saved.scopes)||saved.scopes.length>8||saved.scopes.some(s=>typeof s!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s)))return empty();
+  if(!saved||!Number.isInteger(saved.attempts)||saved.attempts<0||saved.attempts>3||!Number.isFinite(saved.started)||!Array.isArray(saved.scopes)||saved.scopes.length>128||saved.scopes.some(s=>!validScope(s)))return empty();
   if(Date.now()-saved.started>=120000)return {...empty(),scopes:saved.scopes};
   return saved;
  }catch{return empty()}
+}
+async function rememberRetirements(scopes,bestEffort=false){
+ if(!Array.isArray(scopes)||scopes.some(scope=>!validScope(scope)))throw Error('Invalid retired storage scopes');
+ for(const scope of scopes)pendingRetirementMemory.add(scope);
+ try{
+  const key=await recoveryKey(),saved=recoveryRecord(key);
+  saved.scopes=[...new Set([...saved.scopes,...pendingRetirementMemory])];
+  if(saved.scopes.length>128)throw Error('Too many pending storage retirements');
+  sessionStorage.setItem(key,JSON.stringify(saved));
+ }catch(error){if(!bestEffort)throw error}
 }
 function deleteRetiredCookieScope(scope){
  const request=indexedDB.deleteDatabase(globalThis.DOMBrowserCookieBridge.scopedName('__scramjet_controller',scope));
@@ -314,35 +490,103 @@ function deleteRetiredCookieScope(scope){
   request.onerror=request.onblocked=()=>reject(Error('Retired cookie storage could not be cleared'));
  });
 }
-async function clearRetiredScopes(includeCurrent=false){
- const key=await recoveryKey(),saved=recoveryRecord(key);
- const scopes=new Set(saved.scopes);
- if(includeCurrent)scopes.add(storageScope);else scopes.delete(storageScope);
- for(const scope of scopes){
-  await bounded(storageBridge.clear(scope),5000,'Storage cleanup is still pending').catch(()=>{});
-  // The current controller still has its DB open; its caller clears/persists
-  // that jar. A predecessor's old document is gone, so delete its exact DB.
-  if(scope!==storageScope)await bounded(deleteRetiredCookieScope(scope),5000,'Cookie cleanup is still pending').catch(()=>{});
+function confirmedRetirements(only){
+ const result=new Set(confirmedRetirementMemory);
+ try{for(let n=0;n<localStorage.length;n++){
+  const key=localStorage.key(n);if(!key?.startsWith(retirementPrefix))continue;
+  const scope=key.slice(retirementPrefix.length);
+  if(validScope(scope)&&localStorage.getItem(key)==='1')result.add(scope);
+ }}catch{}
+ return [...result].filter(scope=>(!only||only.includes(scope))&&(scope!==storageScope||retiringCurrent.has(scope)));
+}
+async function clearCurrentCookies(){
+ controller.cookieJar.clear();await controller.persistCookies();
+ const committed=JSON.parse(await globalThis.DOMBrowserCookieBridge.readPersistedCookies(storageScope));
+ if(cookieSnapshot(committed).length)throw Error('Cookie cleanup is still pending');
+}
+let retirementEpoch=0,retirementTimer,retirementWork=Promise.resolve();
+async function retirementBurst(only){
+ const epoch=++retirementEpoch,attempts=new Map();let passes=0;
+ clearTimeout(retirementTimer);
+ async function pass(){
+  if(epoch!==retirementEpoch)return;
+  passes++;
+  const work=retirementWork.then(async()=>{
+   if(epoch!==retirementEpoch)return false;
+   const scopes=confirmedRetirements(only).sort((a,b)=>(attempts.get(a)||0)-(attempts.get(b)||0)).slice(0,8);
+   await Promise.allSettled(scopes.map(async scope=>{
+    attempts.set(scope,(attempts.get(scope)||0)+1);
+    // A previous quota failure may disappear after independent data retires.
+    try{localStorage.setItem(retirementPrefix+scope,'1')}catch{}
+    const results=await Promise.allSettled([
+     bounded(storageBridge.clear(scope,{retired:true}),5000,'Storage cleanup is still pending'),
+     bounded(scope===storageScope?clearCurrentCookies():deleteRetiredCookieScope(scope),5000,'Cookie cleanup is still pending')
+    ]);
+    if(results.some(result=>result.status==='rejected'))return;
+    localStorage.removeItem(retirementPrefix+scope);
+    const key=await recoveryKey(),saved=recoveryRecord(key);
+    saved.scopes=saved.scopes.filter(value=>value!==scope);
+    if(saved.scopes.length)sessionStorage.setItem(key,JSON.stringify(saved));else sessionStorage.removeItem(key);
+    confirmedRetirementMemory.delete(scope);pendingRetirementMemory.delete(scope);
+   }));
+   return confirmedRetirements(only).length>0;
+  });
+  retirementWork=work.catch(()=>{});
+  const pending=await work;
+  if(pending&&passes<3&&epoch===retirementEpoch)retirementTimer=setTimeout(()=>void pass().catch(()=>{}),passes===1?1500:5000);
  }
- sessionStorage.removeItem(key);
+ await pass();
+}
+async function confirmRetirements(includeCurrent=false){
+ let key,saved={attempts:0,started:Date.now(),scopes:[]};
+ try{key=await recoveryKey();saved=recoveryRecord(key)}catch{}
+ const scopes=new Set([...saved.scopes,...pendingRetirementMemory]);
+ if(includeCurrent){scopes.add(storageScope);retiringCurrent.add(storageScope)}else scopes.delete(storageScope);
+ saved.scopes=[...scopes];
+ // Only confirmed ownership may create these cross-reload cleanup flags.
+ // An uncertain ACK leaves the entire staged copy unmarked and intact.
+ for(const scope of scopes)confirmedRetirementMemory.add(scope);
+ if(!includeCurrent)pendingRetirementMemory.delete(storageScope);
+ // Ownership already moved. Bookkeeping failure must not undo activation or
+ // redirect; keep the ledger first and attempt each independent cleanup.
+ try{if(key){if(saved.scopes.length)sessionStorage.setItem(key,JSON.stringify(saved));else sessionStorage.removeItem(key)}}catch{}
+ for(const scope of scopes)try{localStorage.setItem(retirementPrefix+scope,'1')}catch{}
+ await retirementBurst().catch(()=>{});
+}
+async function retireProvenRestore(data,error){
+ if(data.phase!=='returning'||!['client_owner','return_scope'].includes(error.code)||error.retiredStorageScope!==data.storageScope)return;
+ // Generic ownership loss is insufficient: a lost successful ACK can have
+ // activated this exact scope for the newer client. Require explicit proof.
+ await rememberRetirements([data.storageScope],true);
+ confirmedRetirementMemory.add(data.storageScope);
+ try{localStorage.setItem(retirementPrefix+data.storageScope,'1')}catch{}
+ retiringCurrent.add(data.storageScope);
+ await retirementBurst([data.storageScope]).catch(()=>{});
 }
 async function abandonRestore(data){
- const cancelled=await (await api('/cancel-return',{revision:data.returnRevision})).json();
+ let cancelled;
+ try{cancelled=await (await api('/cancel-return',{revision:data.returnRevision,storageScope:data.storageScope})).json()}
+ catch(error){await retireProvenRestore(data,error);throw error}
  if(!cancelled.viewer_url)throw Error('Не удалось восстановить исходную серверную сессию');
- await clearRetiredScopes(true);
- controller.cookieJar.clear();await controller.persistCookies();
+ await confirmRetirements(true);
  location.replace(cancelled.viewer_url);return false;
 }
 async function restoreClientState(data){
  setPhase('restoring','Восстанавливаю данные сайта…');
  try{
-  const expected=storageSnapshot(data.bootstrap);
+  // Legacy native returns have already refused nonempty tab state. Their
+  // explicit empty destination can use the current bridge without changing
+  // the old consumer's safety contract.
+  const legacyEmpty=sessionStorageTransferVersion===1&&!Object.hasOwn(data.bootstrap,'sessionStorageTransferVersion')&&!Object.hasOwn(data.bootstrap,'sessionStorage')
+   ?{sessionStorageTransferVersion:1,sessionStorage:{version:1,origins:[]}}:{};
+  const expected=storageSnapshot({...data.bootstrap,...legacyEmpty});
   await storageBridge.restore(storageScope,expected);
   controller.cookieJar.clear();controller.cookieJar.load(JSON.stringify(data.bootstrap.cookies));
   await controller.persistCookies();
   const actual=storageSnapshot(await storageBridge.collect(storageScope));
   if(canonicalJSON(actual)!==canonicalJSON(expected))throw Error('Browser storage readback did not match the prepared state');
-  if(canonicalJSON(cookieSnapshot(JSON.parse(controller.cookieJar.dump())))!==canonicalJSON(cookieSnapshot(data.bootstrap.cookies)))throw Error('Cookie readback did not match the prepared state');
+  const committed=JSON.parse(await globalThis.DOMBrowserCookieBridge.readPersistedCookies(storageScope));
+  if(canonicalJSON(cookieSnapshot(committed))!==canonicalJSON(cookieSnapshot(data.bootstrap.cookies)))throw Error('Cookie readback did not match the prepared state');
  }catch(error){
   if(data.phase==='returning')return abandonRestore(data);
   throw error;
@@ -351,14 +595,14 @@ async function restoreClientState(data){
  setPhase('restoring','Завершаю переключение…');
  const started=Date.now();
  for(;;){
+  let done;
   try{
-   const done=await (await api('/complete-return',{revision:data.returnRevision})).json();
-   if(done.phase!=='client'||done.storageScope!==storageScope)throw Error('Invalid browser ownership acknowledgement');
-   await clearRetiredScopes();return true;
+   done=await (await api('/complete-return',{revision:data.returnRevision,storageScope:data.storageScope})).json();
   }catch(error){
+   await retireProvenRestore(data,error);
    if(error.code==='return_restage'){
     const key=await recoveryKey(),retry=recoveryRecord(key);
-    if(retry.attempts>=3||retry.scopes.length>=8)return abandonRestore(data);
+    if(retry.attempts>=3||retry.scopes.length>=128)return abandonRestore(data);
     retry.attempts++;retry.scopes=[...new Set([...retry.scopes,storageScope])];
     sessionStorage.setItem(key,JSON.stringify(retry));
     // Keep the entire old copy while a fresh scope is being prepared.
@@ -370,18 +614,28 @@ async function restoreClientState(data){
    }
    throw error;
   }
+  if(done.phase!=='client'||done.storageScope!==storageScope)throw Error('Invalid browser ownership acknowledgement');
+  await confirmRetirements();return true;
  }
 }
 async function start(){
  if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
+ await retainRuntimeLock('capability',await capabilityHash());
  const data=await (await api('/hello')).json();
  if(data.viewer_url){location.replace(data.viewer_url);return}
  if(data.storageTransferVersion!==2)throw Error('Требуется актуальная версия передачи данных');
+ if(data.sessionStorageTransferVersion!==undefined&&data.sessionStorageTransferVersion!==1)throw Error('Неподдерживаемая версия передачи данных вкладки');
+ sessionStorageTransferVersion=data.sessionStorageTransferVersion||0;
  const {url,handoff:available,bootstrap,recent,chrome}=data;
  if(!['client','returning'].includes(data.phase)||(data.phase==='returning'&&(!bootstrap||typeof data.returnRevision!=='string')))throw Error('Некорректное состояние передачи браузера');
  canHandoff=available===true;home=url;startPage?.merge(recent);globalThis.DOMBrowserChrome?.restorePreferences(chrome);
  storageScope=data.storageScope;
- if(typeof storageScope!=='string'||!/^[a-f0-9-]{36}$/.test(storageScope))throw Error('Некорректная область хранения браузера');
+ if(!validScope(storageScope))throw Error('Некорректная область хранения браузера');
+ await retainRuntimeLock('storage',storageScope);
+ const retired=data.retiredStorageScopes??[];
+ if(!Array.isArray(retired)||retired.length>64)throw Error('Invalid retired storage scopes');
+ await rememberRetirements(retired,data.phase==='client');
+ if(data.phase==='returning')await rememberRetirements([storageScope]);
  for(const b of [domButton,display])if(!canHandoff)b.title='Передача на сервер пока недоступна';
  if(!navigator.serviceWorker)throw Error('Service Worker недоступен в этом браузере');
  if(typeof data.clientAssetVersion!=='string'||!/^[a-f0-9]{64}$/.test(data.clientAssetVersion))throw Error('Некорректная версия браузера');
@@ -394,13 +648,26 @@ async function start(){
   navigator.serviceWorker.addEventListener('controllerchange',finish);finish();
  });
  const [codec,{createStorageBridge},{cookiesToStorageState}]=await Promise.all([import('/storage-transfer.js'),import('/storage-bridge.js'),import('/cookie-bridge.mjs')]);
- storageBridge=createStorageBridge(codec);cookieState=cookiesToStorageState;
+ storageBridge=createStorageBridge(codec);cookieState=cookiesToStorageState;canonicalTabStorage=codec.canonicalSessionStorageTransfer;
  globalThis.DOMBrowserCookieBridge.configure({scope:storageScope});
  controller=new $scramjetController.Controller({serviceworker:navigator.serviceWorker.controller,transport});
- await controller.wait();storageBridge.configure(controller,storageScope);
+ navigator.serviceWorker.addEventListener('message',event=>{
+  const prefix=event.data?.dombrowserControllerRevive?.prefix;
+  if(event.source!==navigator.serviceWorker.controller||prefix!==new URL(controller.prefix,location.href).pathname)return;
+  // The upstream startup guard deliberately ignores generic revive messages
+  // for five seconds. An exact route miss is a stronger signal; reconnect
+  // this controller and suppress the later generic startup broadcast.
+  controller.guardServiceWorkerRevive=true;
+  controller.serviceWorkerController=event.source;
+  controller.setupMessagePort();
+ });
+ await controller.wait();storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
  if(bootstrap&&!(await restoreClientState(data)))return;
- setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);newTab(url||'');if(!url)startPage?.show();installWebMCP();
+ if(data.phase==='client')await confirmRetirements();
+ setPhase('client','Клиент управляет браузером');startPage?.configure(go,true);
+ const initialURL=!suppliedToken&&!bootstrap&&rememberedURL?rememberedURL:url;
+ newTab(initialURL||'');if(!initialURL)startPage?.show();installWebMCP();
 }
-startPage?.show('Подключение…');
+setPhase('starting','Подключение…');startPage?.show('Подключение…');
 start().catch(e=>{setPhase('failed',e.message);say(e.message,true);startPage?.configure(null,false);startPage?.show('Сессия недоступна. Открой новую ссылку запуска.');});
 })();

@@ -1,5 +1,6 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>DOMBrowser</title><style>/* VIEWER_STYLE */</style></head><body><iframe id="no-dom-surface" data-airlock-view hidden aria-hidden="true" sandbox></iframe>
 <div id="surface" role="region" aria-label="Удалённая страница"></div>
+<div id="navigation-progress" role="progressbar" aria-label="Загрузка страницы" hidden><span></span></div>
 <div class="foot"><span id="state" role="status">Подключение…</span><span id="error" role="alert"></span></div>
 <div id="tabbar" role="group" aria-label="Вкладки браузера" hidden><select id="tabs" aria-label="Активная вкладка"></select><button type="button" id="tab-new" title="Новая вкладка" aria-label="Новая вкладка"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button><button type="button" id="tab-close" title="Закрыть текущую вкладку" aria-label="Закрыть текущую вкладку"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
 <form id="nav" aria-label="Навигация браузера">

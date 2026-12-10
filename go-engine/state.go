@@ -151,6 +151,27 @@ func originOf(raw string) string {
 	}
 	return u.Scheme + "://" + u.Host
 }
+
+// Legacy Playwright snapshots can spell a default port explicitly. Normalize a
+// copy so validation and import agree without changing the caller's snapshot.
+func normalizeLegacyStorageState(state StorageState) StorageState {
+	if state.StorageVersion != 0 || len(state.Origins) == 0 {
+		return state
+	}
+	state.Origins = append([]StorageOrigin(nil), state.Origins...)
+	for i := range state.Origins {
+		raw := state.Origins[i].Origin
+		u, err := url.Parse(raw)
+		if err != nil || originOf(raw) != raw {
+			continue
+		}
+		if (u.Scheme == "http" && u.Port() == "80") || (u.Scheme == "https" && u.Port() == "443") {
+			state.Origins[i].Origin = strings.TrimSuffix(raw, ":"+u.Port())
+		}
+	}
+	return state
+}
+
 func validStateOrigin(raw string, public bool) bool {
 	if originOf(raw) != raw {
 		return false
@@ -179,12 +200,16 @@ func ValidateStorageState(state StorageState, public bool) error {
 	if err != nil || len(body) > maxStorageBytes || len(state.Cookies) > 2048 || len(state.Origins) > maxStorageOrigins {
 		return errors.New("storage exceeds the handoff budget")
 	}
+	state = normalizeLegacyStorageState(state)
 	seen := map[string]bool{}
 	for _, o := range state.Origins {
 		scopeKey := o.Origin
 		if o.Partition != nil {
 			if state.StorageVersion != StorageTransferVersion || !validStateOrigin(o.Partition.TopLevelSite, public) {
 				return errors.New("invalid storage partition")
+			}
+			if strings.HasPrefix(o.Partition.TopLevelSite, "https://") && strings.HasPrefix(o.Origin, "http://") {
+				return errors.New("mixed-content storage partition cannot be restored")
 			}
 			raw, _ := json.Marshal(o.Partition)
 			scopeKey += string(raw)
@@ -297,6 +322,7 @@ func (s *Session) storagePage(work func(context.Context, *chromedp.Target) error
 	return work(c, client)
 }
 func (s *Session) importStorageLocked(state StorageState) error {
+	state = normalizeLegacyStorageState(state)
 	cookies := make([]*network.CookieParam, 0, len(state.Cookies))
 	for _, c := range state.Cookies {
 		if c.Expires > 0 && c.Expires <= float64(time.Now().Unix()) {
@@ -317,17 +343,21 @@ func (s *Session) importStorageLocked(state StorageState) error {
 		}
 		cookies = append(cookies, v)
 	}
-	ctx, cancel := s.contextTimeout()
-	defer cancel()
 	if len(cookies) > 0 {
-		if _, err := cdp.Call(ctx, chromedp.FromContext(s.root).Browser, storage.SetCookies, storage.SetCookiesParams{BrowserContextID: s.id, Cookies: cookies}); err != nil {
+		ctx, cancel := s.contextTimeout()
+		_, err := cdp.Call(ctx, chromedp.FromContext(s.root).Browser, storage.SetCookies, storage.SetCookiesParams{BrowserContextID: s.id, Cookies: cookies})
+		cancel()
+		if err != nil {
 			return err
 		}
 	}
 	for _, o := range state.Origins {
 		if s.public {
 			u, _ := url.Parse(o.Origin)
-			if _, err := s.engine.webProxy.resolve(ctx, u.Hostname()); err != nil {
+			ctx, cancel := s.contextTimeout()
+			_, err := s.engine.webProxy.resolve(ctx, u.Hostname())
+			cancel()
+			if err != nil {
 				return errors.New("storage origin is not public")
 			}
 		}
@@ -422,6 +452,7 @@ func (s *Session) StorageState() (StorageState, error) {
 
 type tabActivity struct {
 	mu       sync.Mutex
+	requests map[network.RequestID]struct{}
 	writes   map[network.RequestID]struct{}
 	sockets  map[network.RequestID]struct{}
 	revision uint64
@@ -436,23 +467,31 @@ func (t *Tab) trackActivity(event any) {
 	defer a.mu.Unlock()
 	switch p := event.(type) {
 	case *network.EventRequestWillBeSent:
+		if p.Request != nil {
+			if a.requests == nil {
+				a.requests = map[network.RequestID]struct{}{}
+			}
+			a.requests[p.RequestID] = struct{}{}
+			a.revision++
+		}
 		if p.Request != nil && p.Request.Method != "GET" && p.Request.Method != "HEAD" && p.Request.Method != "OPTIONS" {
 			if a.writes == nil {
 				a.writes = map[network.RequestID]struct{}{}
 			}
 			a.writes[p.RequestID] = struct{}{}
-			a.revision++
 		}
 	case *network.EventLoadingFinished:
-		if _, ok := a.writes[p.RequestID]; ok {
-			delete(a.writes, p.RequestID)
+		if _, ok := a.requests[p.RequestID]; ok {
+			delete(a.requests, p.RequestID)
 			a.revision++
 		}
+		delete(a.writes, p.RequestID)
 	case *network.EventLoadingFailed:
-		if _, ok := a.writes[p.RequestID]; ok {
-			delete(a.writes, p.RequestID)
+		if _, ok := a.requests[p.RequestID]; ok {
+			delete(a.requests, p.RequestID)
 			a.revision++
 		}
+		delete(a.writes, p.RequestID)
 	case *network.EventWebSocketCreated:
 		if a.sockets == nil {
 			a.sockets = map[network.RequestID]struct{}{}
@@ -540,7 +579,7 @@ func (t *Tab) CanReturnToClient(versions ...int) (bool, error) {
 		}
 		a := &t.activity
 		a.mu.Lock()
-		busy := len(a.writes) > 0 || len(a.sockets) > 0
+		busy := len(a.requests) > 0 || len(a.sockets) > 0
 		revision := a.revision
 		a.mu.Unlock()
 		if busy {
@@ -575,6 +614,9 @@ func (t *Tab) CanReturnToClient(versions ...int) (bool, error) {
 		if v2 {
 			code = strings.Replace(code, "if(typeof indexedDB.databases!=='function'||(await indexedDB.databases()).length)return false;", "if(typeof indexedDB.databases!=='function')return false;", 1)
 		}
+		if s.sessionStorageVersion == SessionStorageTransferVersion {
+			code = strings.Replace(code, "||sessionStorage.length", "", 1)
+		}
 		result, err := cdp.Call(ctx, chromedp.FromContext(t.ctx).Target, runtime.Evaluate, runtime.EvaluateParams{Expression: code, AwaitPromise: &yes, ReturnByValue: &yes, Timeout: 5000})
 		if err != nil {
 			return err
@@ -586,7 +628,7 @@ func (t *Tab) CanReturnToClient(versions ...int) (bool, error) {
 			ok = false
 		}
 		a.mu.Lock()
-		if a.revision != revision || len(a.writes) > 0 || len(a.sockets) > 0 {
+		if a.revision != revision || len(a.requests) > 0 || len(a.sockets) > 0 {
 			ok = false
 		}
 		a.mu.Unlock()

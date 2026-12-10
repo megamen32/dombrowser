@@ -85,3 +85,18 @@ body[data-tabs-hidden] #tabbar,body[data-chrome-collapsed] #tabbar,body[data-chr
 
 #chrome-restore svg{pointer-events:none}
 body[data-chrome-dragging] #surface,body[data-chrome-dragging] #surface *{pointer-events:none!important}
+
+
+/* Navigation feedback is visible in every rendering mode. */
+#navigation-progress{position:fixed;inset:0 0 auto;height:3px;z-index:10005;overflow:hidden;background:#44d07b24;pointer-events:none}
+#navigation-progress[hidden]{display:none}
+#navigation-progress span{display:block;width:35%;height:100%;background:#74ed9d;box-shadow:0 0 12px #44d07b;animation:browser-load 1.15s ease-in-out infinite}
+body[data-navigation-busy] #reload svg{animation:browser-spin 1s linear infinite}
+body[data-navigation-busy] #nav,body[data-navigation-busy] .foot,body[data-navigation-error] .foot{opacity:1}
+body[data-home-open][data-navigation-error] .foot{display:block}
+#nav input:disabled,.home-search input:disabled{opacity:.55;cursor:not-allowed}
+@keyframes browser-load{from{transform:translateX(-110%)}to{transform:translateX(390%)}}
+@keyframes browser-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#navigation-progress span{animation:none;width:100%;opacity:.8}body[data-navigation-busy] #reload svg{animation:none}}
+
+.home-site:disabled,.home-search button:disabled{opacity:.5;cursor:not-allowed}

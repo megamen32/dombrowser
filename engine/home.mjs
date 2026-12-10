@@ -37,10 +37,11 @@ export function homeRuntime(clean){
   navigate(url);
  }
  function render(){
+  search.disabled=!available;section.querySelector('.home-search button').disabled=!available;
   grid.replaceChildren();
   for(const e of entries){
    const u=new URL(e.url),label=u.hostname.replace(/^www\./i,'');
-   const b=document.createElement('button');b.type='button';b.className='home-site';b.title=label;b.setAttribute('aria-label','Открыть '+label);
+   const b=document.createElement('button');b.type='button';b.className='home-site';b.disabled=!available;b.title=label;b.setAttribute('aria-label','Открыть '+label);
    const icon=document.createElement('span');icon.className='home-icon';icon.textContent=label[0]?.toUpperCase()||'?';
    if(e.icon){const image=document.createElement('img');image.alt='';image.src=e.icon;image.addEventListener('error',()=>image.remove(),{once:true});icon.append(image)}
    const name=document.createElement('span');name.className='home-site-name';name.textContent=label;

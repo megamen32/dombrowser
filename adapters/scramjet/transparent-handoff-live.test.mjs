@@ -21,6 +21,8 @@ const runFile = promisify(execFile);
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 function fixtureApplication() {
+  const tabEntries = () => Array.from({length: sessionStorage.length}, (_, i) => sessionStorage.key(i)).sort().map(name => ({name, value: sessionStorage.getItem(name)}));
+  document.querySelector('#first-session').textContent = JSON.stringify(tabEntries());
   const request = pending => new Promise((resolve, reject) => {
     pending.onsuccess = () => resolve(pending.result); pending.onerror = () => reject(pending.error);
   });
@@ -30,6 +32,7 @@ function fixtureApplication() {
   async function snapshot() {
     const state = await collectStorage();
     document.querySelector('#snapshot').textContent = JSON.stringify(state);
+    document.querySelector('#session-snapshot').textContent = JSON.stringify(tabEntries());
     document.body.dataset.ready = state.indexedDB.length ? 'seeded' : 'empty';
   }
   document.querySelector('#seed').onclick = async () => {
@@ -64,9 +67,17 @@ function fixtureApplication() {
       const unnamed = await request(indexedDB.open('', 2)); unnamed.close();
       localStorage.setItem('handoff', 'native complete state');
       localStorage.setItem('', 'empty key'); localStorage.setItem('__proto__', 'literal proto key');
+      sessionStorage.setItem('tab-handoff', 'native tab state'); sessionStorage.setItem('', 'empty tab key');
+      sessionStorage.setItem(String.fromCharCode(0xd800, 0xdc00), String.fromCharCode(0xdfff));
       document.cookie = 'fixture_script=client; Path=/; Secure; SameSite=Lax';
       await snapshot();
     } catch (error) { document.querySelector('#failure').textContent = error.name + ': ' + error.message; }
+  };
+  document.querySelector('#mutate').onclick = async () => {
+    document.body.dataset.ready = 'mutating';
+    localStorage.setItem('handoff', localStorage.getItem('handoff') + '|local mutation');
+    sessionStorage.setItem('tab-handoff', sessionStorage.getItem('tab-handoff') + '|local mutation');
+    await snapshot();
   };
   snapshot().catch(error => { document.querySelector('#failure').textContent = error.name + ': ' + error.message; });
 }
@@ -93,18 +104,25 @@ function cleanEnv() {
   for (const key of Object.keys(env)) if (/^(DOM_MIRROR_|DOM_POOL_|DOM_GO_|CLIENT_FIRST_|NODE_EXTRA_CA_CERTS$)/.test(key)) delete env[key];
   return env;
 }
-function startProcess(command, args, env, cwd, kind, diagnostics, privateLogs) {
+async function startProcess(command, args, env, cwd, kind, diagnostics, privateLogs) {
   const child = spawn(command, args, {cwd, env, stdio: ['ignore', 'pipe', 'pipe']});
-  const entry = {kind, stdoutBytes: 0, stderrBytes: 0}; diagnostics.push(entry);
+  const entry = {kind, started: false, stdoutBytes: 0, stderrBytes: 0}; diagnostics.push(entry);
   const retained = []; let retainedBytes = 0; privateLogs.set(kind, retained);
   const keep = bytes => { if (retainedBytes < 131072) { const part = bytes.subarray(0, 131072 - retainedBytes); retained.push(part); retainedBytes += part.length; } };
   child.stdout.on('data', bytes => { entry.stdoutBytes += bytes.length; keep(bytes); });
   child.stderr.on('data', bytes => { entry.stderrBytes += bytes.length; keep(bytes); });
   child.on('exit', (code, signal) => { entry.exitCode = code; entry.exitSignal = signal; });
+  await new Promise((resolve, reject) => {
+    child.once('spawn', () => { entry.started = true; resolve(); });
+    child.on('error', error => {
+      entry.errorCode = typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code) ? error.code : 'CHILD_ERROR';
+      reject(new Error(kind + ' child could not start'));
+    });
+  });
   return child;
 }
 async function stopProcess(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM');
   await Promise.race([once(child, 'exit'), delay(12000)]);
   if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
@@ -124,9 +142,9 @@ async function chromeDescendants(parent) {
   while (changed) { changed = false; for (const [pid, row] of rows) if (!descendants.has(pid) && descendants.has(row.ppid)) { descendants.add(pid); changed = true; } }
   return [...descendants].filter(pid => rows.get(pid)?.chrome).length;
 }
-async function mutateOwnedGoFixture(parent, url, key, value) {
-  // The pending return intentionally rejects viewer input. Model a site's
-  // background write through CDP, scoped to this test's exact child browser.
+async function evaluateOwnedGoFixture(parent, url, expression) {
+  // Read or mutate only this fixture's exact native target. Pending returns
+  // reject viewer input, so owned CDP also models a real background write.
   const rows = new Map();
   for (const name of await readdir('/proc')) {
     if (!/^\d+$/.test(name)) continue;
@@ -157,14 +175,24 @@ async function mutateOwnedGoFixture(parent, url, key, value) {
       timer = setTimeout(() => reject(Error('Owned fixture mutation timed out')), 5000);
       socket.addEventListener('error', () => reject(Error('Owned fixture CDP connection failed')), {once: true});
       socket.addEventListener('open', () => socket.send(JSON.stringify({id: 1, method: 'Runtime.evaluate', params: {
-        expression: `(()=>{if(location.href!==${JSON.stringify(url)})throw Error('Fixture target changed');localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(value)});return localStorage.getItem(${JSON.stringify(key)})===${JSON.stringify(value)}})()`,
+        expression: `(()=>{if(location.href!==${JSON.stringify(url)})throw Error('Fixture target changed');return (${expression})})()`,
         returnByValue: true
       }})), {once: true});
       socket.addEventListener('message', event => { const response = JSON.parse(String(event.data)); if (response.id === 1) resolve(response); });
     });
     assert.equal(result.error, undefined); assert.equal(result.result?.exceptionDetails, undefined);
-    assert.equal(result.result?.result?.value, true, 'the original Go context must contain the changed value');
+    return result.result?.result?.value;
   } finally { clearTimeout(timer); socket.close(); }
+}
+async function mutateOwnedGoFixture(parent, url, key, value) {
+  const expression = `(()=>{localStorage.setItem(${JSON.stringify(key)},${JSON.stringify(value)});return localStorage.getItem(${JSON.stringify(key)})===${JSON.stringify(value)}})()`;
+  assert.equal(await evaluateOwnedGoFixture(parent, url, expression), true, 'the original Go context must contain the changed value');
+}
+async function scopedNativeSessionState(page, scope) {
+  return page.evaluate(async scope => {
+    const [codec, {createStorageBridge}] = await Promise.all([import('/storage-transfer.js'), import('/storage-bridge.js')]);
+    return createStorageBridge(codec).collectSessionStorage(scope);
+  }, scope);
 }
 async function scopedNativeState(observer, scope) {
   return observer.evaluate(async scope => {
@@ -199,6 +227,26 @@ async function scopedCookieState(observer, scope) {
     } finally { database.close(); }
   }, scope);
 }
+async function holdScopedDatabase(observer, scope) {
+  await observer.evaluate(async scope => {
+    const names = (await indexedDB.databases()).filter(db => db.name.startsWith('__dombrowser_storage_v2__|' + scope + '|'));
+    const opening = indexedDB.open(names[0].name);
+    globalThis.fixtureHeldDatabase = await new Promise((resolve, reject) => {
+      opening.onsuccess = () => resolve(opening.result); opening.onerror = () => reject(opening.error);
+    });
+  }, scope);
+}
+async function releaseScopedDatabase(observer) {
+  await observer.evaluate(() => { globalThis.fixtureHeldDatabase?.close(); delete globalThis.fixtureHeldDatabase; });
+}
+async function retirementFlag(observer, scope) {
+  return observer.evaluate(scope => localStorage.getItem('dombrowser:retired-storage:v2:' + scope), scope);
+}
+async function ledgerContains(page, scope) {
+  return page.evaluate(scope => Array.from({length: sessionStorage.length}, (_, i) => sessionStorage.key(i))
+    .filter(key => key.startsWith('dombrowser:restore-retries:'))
+    .some(key => JSON.parse(sessionStorage.getItem(key))?.scopes?.includes(scope)), scope);
+}
 function mint(socketPath, url) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify({url}));
@@ -222,13 +270,49 @@ async function localSnapshot(page) {
   return JSON.parse(await frame.locator('#snapshot').textContent());
 }
 
-test('transparent first-party Go and original Scramjet UI preserve full storage through DOM and Screen handoffs', {timeout: 300000}, async () => {
+test('transparent first-party Go and original Scramjet UI preserve persistent and tab storage through DOM and Screen handoffs', {timeout: 300000}, async () => {
   const binary = resolve(process.env.DOM_GO_TEST_BINARY || '/missing/DOM_GO_TEST_BINARY');
   const assets = resolve(process.env.DOM_GO_TEST_ASSETS || '/missing/DOM_GO_TEST_ASSETS');
   const report = {scope: 'actual first-party consumer; native cross-origin Go partitions are a separate gate', diagnosticOverlay: process.env.DOM_STORAGE_UI_DIAGNOSTIC === '1', success: false, dialogs: 0, cycles: [], children: [], restoreDiagnostics: [], browserErrors: [], overlayResponses: 0};
   let directory, tlsFixture, egress, frontReservation, engineReservation, go, adapter, browser, context, page, observer;
-  const observed = {hellos: [], handoffs: [], returns: [], completes: [], cancels: [], scopes: []};
+  const observed = {hellos: [], handoffs: [], forwardCompletes: [], forwardAborts: [], returns: [], completes: [], cancels: [], scopes: []};
   const jobs = [], privateLogs = new Map();
+  const allCases = ['drift', 'quota', 'stale', 'lost-ack'];
+  const forwardOnly = process.env.DOM_STORAGE_UI_FORWARD_ONLY === '1';
+  const cases = forwardOnly ? [] : process.env.DOM_STORAGE_UI_CASE ? allCases.filter(value => value === process.env.DOM_STORAGE_UI_CASE) : allCases;
+  assert.ok(forwardOnly || cases.length, 'unknown storage consumer scenario');
+  report.forwardOnly = forwardOnly;
+  let latestClientLaunch, sessionReadbackError, expectedSession = [];
+  const expectedTabEnvelope = () => ({version: 1, origins: expectedSession.length ? [{origin: new URL(fixtureURL).origin, entries: expectedSession}] : []});
+  async function checkSessionBeforeAck(route) {
+    const request = route.request(), scope = request.postDataJSON().storageScope;
+    assert.deepEqual(await scopedNativeSessionState(request.frame().page(), scope), expectedTabEnvelope(), 'same-tab native sessionStorage differs before disposal ACK');
+    report.nativeSessionReadbacks = (report.nativeSessionReadbacks || 0) + 1;
+  }
+  function observePage(target) {
+    target.on('request', request => {
+      const url = new URL(request.url()), authorization = request.headers().authorization;
+      if (url.pathname === '/hello' && authorization?.startsWith('Client '))
+        latestClientLaunch = url.origin + '/#' + encodeURIComponent(authorization.slice(7));
+    });
+    target.on('pageerror', error => { if (report.browserErrors.length < 10) report.browserErrors.push({name: error.name, message: error.message.slice(0, 250)}); });
+    target.on('dialog', dialog => { report.dialogs++; void dialog.dismiss(); });
+    target.on('response', response => {
+      const path = new URL(response.url()).pathname;
+      if (!['/hello', '/handoff', '/complete-handoff', '/abort-handoff', '/view-api/return-client', '/complete-return', '/cancel-return'].includes(path)) return;
+      const key = {'/hello': 'hellos', '/handoff': 'handoffs', '/complete-handoff': 'forwardCompletes', '/abort-handoff': 'forwardAborts', '/view-api/return-client': 'returns', '/complete-return': 'completes', '/cancel-return': 'cancels'}[path];
+      const entry = {status: response.status()}; observed[key].push(entry);
+      jobs.push(response.json().then(body => {
+        if (path === '/hello' && body.storageScope) observed.scopes.push(body.storageScope);
+        if (path === '/view-api/return-client' && typeof body.viewer_url === 'string') latestClientLaunch = body.viewer_url;
+        if (typeof body.code === 'string') entry.code = body.code;
+        if (typeof body.phase === 'string') entry.phase = body.phase;
+        if (typeof body.retiredStorageScope === 'string') entry.retiredDestinationConfirmed = true;
+        if (path === '/hello') { entry.hasBootstrap = !!body.bootstrap; entry.instanceDigest = hash(response.request().headers()['x-client-instance'] || ''); }
+        if (path === '/hello' && body.bootstrap) entry.bootstrap = {version: body.bootstrap.storageVersion, origins: body.bootstrap.origins?.length, cookies: Object.keys(body.bootstrap.cookies || {}).length};
+      }).catch(() => undefined));
+    });
+  }
   try {
     report.binarySha256 = hash(await readFile(binary));
     report.storageAssetSha256 = hash(await readFile(join(assets, 'storage.js')));
@@ -239,7 +323,7 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
       '-subj', '/CN=demo.invalid', '-addext', 'subjectAltName=DNS:demo.invalid', '-days', '1'], {timeout: 15000});
     const codec = await readFile(join(root, 'engine/storage-transfer.js'), 'utf8');
     const html = network => '<!doctype html><meta charset="utf-8"><title>Transparent storage fixture</title><h1>Transparent storage fixture</h1>' +
-      '<button id="seed">Seed native storage</button><pre id="network">' + JSON.stringify(network) + '</pre><pre id="snapshot"></pre><output id="failure"></output>' +
+      '<button id="seed">Seed native storage</button><button id="mutate">Mutate current local state</button><pre id="network">' + JSON.stringify(network) + '</pre><pre id="snapshot"></pre><pre id="session-snapshot"></pre><pre id="first-session"></pre><output id="failure"></output>' +
       '<script type="module">' + codec + '\n(' + fixtureApplication.toString() + ')();</script>';
     let responseCount = 0;
     const fixturePath = join(directory, 'fixture.html'); await writeFile(fixturePath, html({nativeFixture: true}));
@@ -269,7 +353,7 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
     const secret = randomBytes(32).toString('hex'), tokenFile = join(directory, 'client.token'), mcpTokenFile = join(directory, 'mcp.token');
     await writeFile(tokenFile, secret, {mode: 0o600}); await writeFile(mcpTokenFile, randomBytes(32).toString('hex'), {mode: 0o600});
     await engineReservation.close(); engineReservation = undefined;
-    go = startProcess(binary, ['--listen', '127.0.0.1:' + enginePort, '--fixture', fixturePath, '--next', fixturePath,
+    go = await startProcess(binary, ['--listen', '127.0.0.1:' + enginePort, '--fixture', fixturePath, '--next', fixturePath,
       '--sites', join(root, 'engine/sites.json'),
       '--rrweb', join(root, 'engine/node_modules/rrweb/dist/rrweb.umd.min.cjs'), '--canonical-assets', assets, '--public-web',
       '--client-token-file', tokenFile, '--mcp-token-file', mcpTokenFile, '--resource-origin', mirrorURL, '--public-base', mirrorURL],
@@ -280,7 +364,7 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
       assert.equal(response.status, 200); return response.json();
     };
     await frontReservation.close(); frontReservation = undefined;
-    adapter = startProcess(process.execPath, ['viewer-server.mjs'], {...cleanEnv(), PORT: String(frontPort), CLIENT_FIRST_ORIGIN: clientURL,
+    adapter = await startProcess(process.execPath, ['viewer-server.mjs'], {...cleanEnv(), PORT: String(frontPort), CLIENT_FIRST_ORIGIN: clientURL,
       CLIENT_FIRST_MIRROR_ORIGIN: mirrorURL, CLIENT_FIRST_SOCKET: join(directory, 'control.sock'), CLIENT_FIRST_HANDOFF: '1',
       CLIENT_FIRST_IDLE_RETURN_MS: '300000', CLIENT_FIRST_SWEEP_MS: '500', DOM_GO_ENGINE_URL: engineURL, DOM_GO_ENGINE_TOKEN_FILE: tokenFile,
       DOM_MIRROR_RESOURCE_ORIGIN: mirrorURL, DOM_MIRROR_UPSTREAM_PROXY: 'http://127.0.0.1:' + egress.port, NODE_EXTRA_CA_CERTS: certificate}, adapterRoot, 'adapter', report.children, privateLogs);
@@ -288,8 +372,12 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
     const launch = await mint(join(directory, 'control.sock'), fixtureURL);
     browser = await chromium.launch({executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', headless: true, chromiumSandbox: true});
     context = await browser.newContext({viewport: {width: 1100, height: 800}});
+    await context.route('**/complete-return', async route => {
+      try { await checkSessionBeforeAck(route); await route.continue(); }
+      catch (error) { sessionReadbackError = error; await route.abort().catch(() => undefined); }
+    });
     page = await context.newPage();
-    page.on('pageerror', error => { if (report.browserErrors.length < 10) report.browserErrors.push({name: error.name, message: error.message.slice(0, 250)}); });
+    observePage(page);
     if (report.diagnosticOverlay) {
       await page.exposeFunction('__fixtureRestoreDiagnostic', value => { report.restoreDiagnostics.push(value); });
       await page.route('**/viewer.js*', async route => {
@@ -320,23 +408,12 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
         await route.fulfill({response, body: source});
       });
     }
-    page.on('dialog', dialog => { report.dialogs++; void dialog.dismiss(); });
-    page.on('response', response => {
-      const path = new URL(response.url()).pathname;
-      if (!['/hello', '/handoff', '/view-api/return-client', '/complete-return', '/cancel-return'].includes(path)) return;
-      const key = {'/hello': 'hellos', '/handoff': 'handoffs', '/view-api/return-client': 'returns', '/complete-return': 'completes', '/cancel-return': 'cancels'}[path];
-      const entry = {status: response.status()}; if (key) observed[key].push(entry);
-      jobs.push(response.json().then(body => {
-        if (path === '/hello' && body.storageScope) observed.scopes.push(body.storageScope);
-        if (typeof body.code === 'string') entry.code = body.code;
-        if (typeof body.phase === 'string') entry.phase = body.phase;
-        if (path === '/hello' && body.bootstrap) entry.bootstrap = {version: body.bootstrap.storageVersion, origins: body.bootstrap.origins?.length, cookies: Object.keys(body.bootstrap.cookies || {}).length};
-      }).catch(() => undefined));
-    });
     await page.goto(launch);
     await page.locator('body[data-phase=client]').waitFor({timeout: 30000});
     await page.frameLocator('#page').locator('#seed').click();
     let expected = await localSnapshot(page);
+    expectedSession = JSON.parse(await page.frameLocator('#page').locator('#session-snapshot').textContent());
+    assert.equal(expectedSession.length, 3);
     observer = await context.newPage();
     await observer.goto(clientURL + '/fixture-storage-observer');
     assert.equal(await observer.locator('body[data-phase]').count(), 0, 'native observer must not start another browser session');
@@ -348,25 +425,242 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
     assert.equal(stores.find(store => store.name === 'empty-after-high').nextKey, 9001);
     assert.equal(stores.find(store => store.name === 'exhausted').keyGeneratorExhausted, true);
     const initial = await capacity(); assert.equal(initial.sessions, 0); assert.equal(await chromeDescendants(go.pid), 0);
-    for (const [index, mode] of ['dom', 'pixels'].entries()) {
+    // Exercise refusals through the original viewer before any successful
+    // transfer. The same attached iframe and JS object must survive.
+    await page.evaluate(() => {
+      window.__handoffSourceElement = document.querySelector('#page');
+      window.__handoffSourceWindow = window.__handoffSourceElement.contentWindow;
+      window.__handoffSourceWindow.__handoffHeapSentinel = {preserved: true};
+    });
+    const sourceStillAlive = () => page.evaluate(() =>
+      window.__handoffSourceElement === document.querySelector('#page') &&
+      window.__handoffSourceElement.isConnected &&
+      window.__handoffSourceWindow === window.__handoffSourceElement.contentWindow &&
+      window.__handoffSourceWindow.__handoffHeapSentinel?.preserved === true);
+    const sourceDocument = () => page.frameLocator('#page').locator('html');
+    report.localSourceGuards = [];
+    // A competing ordinary Local tab must refuse before /hello can take the
+    // server owner away from the still-running original website.
+    {
+      const duplicate = await context.newPage(); observePage(duplicate);
+      let duplicateHellos = 0;
+      duplicate.on('request', request => { if (new URL(request.url()).pathname === '/hello') duplicateHellos++; });
+      try {
+        await duplicate.goto(latestClientLaunch);
+        await duplicate.locator('body[data-phase=failed]').waitFor({timeout: 15000});
+        assert.equal(duplicateHellos, 0, 'a duplicate capability must be refused before hello');
+        assert.equal(await sourceStillAlive(), true, 'competing Local tab replaced the original website realm');
+        assert.deepEqual(await localSnapshot(page), expected, 'competing Local tab changed original native data');
+        assert.equal((await capacity()).sessions, 0);
+        report.localSourceGuards.push({reason: 'competing Local tab', sourcePreserved: true, serverContexts: 0, helloRequests: 0});
+      } finally { await duplicate.close(); await page.bringToFront(); }
+    }
+    const guards = [
+      {name: 'teardown handler', seed: () => sourceDocument().evaluate(() => {
+        globalThis.fixtureTeardown = () => sessionStorage.setItem('handoff-runtime-guard', 'synthetic draft');
+        addEventListener('pagehide', globalThis.fixtureTeardown);
+      }), clear: () => sourceDocument().evaluate(() => { removeEventListener('pagehide', globalThis.fixtureTeardown); delete globalThis.fixtureTeardown; })},
+      // A historical cache is seeded by an independent native observer. Guest
+      // cache activity intentionally latches this scope as unsafe even after
+      // deletion, so the shared fixture must not manufacture a reset of it.
+      {name: 'CacheStorage', seed: () => observer.evaluate(() => caches.open('handoff-runtime-guard')),
+        clear: () => observer.evaluate(() => caches.delete('handoff-runtime-guard'))},
+      {name: 'unsaved form', seed: () => sourceDocument().evaluate(() => {
+        const input = document.createElement('input'); input.id = 'handoff-runtime-guard'; input.value = 'unsaved synthetic draft'; document.body.append(input);
+      }), clear: () => sourceDocument().evaluate(() => document.querySelector('#handoff-runtime-guard').remove())}
+    ];
+    for (const guard of guards) {
+      await guard.seed();
+      await changeMode(page, '#mode-dom');
+      await page.locator('body[data-phase=client]').waitFor({timeout: 30000});
+      assert.equal(await sourceStillAlive(), true, guard.name + ' refusal destroyed the original source');
+      assert.equal((await capacity()).sessions, 0);
+      assert.equal(observed.handoffs.length, 0, 'unsupported state reached the server handoff endpoint');
+      await guard.clear();
+      report.localSourceGuards.push({reason: guard.name, sourcePreserved: true, serverContexts: 0});
+    }
+    // A native destination cannot retain unpaired-surrogate tab-storage keys.
+    // This explicit refusal must preserve the original Local realm and data.
+    const unsupportedNativeImportIndex = observed.handoffs.length;
+    await sourceDocument().evaluate(() => {
+      sessionStorage.setItem(String.fromCharCode(0xd800), 'first unsupported key');
+      sessionStorage.setItem(String.fromCharCode(0xd801), 'second unsupported key');
+    });
+    await changeMode(page, '#mode-dom');
+    await page.locator('body[data-phase=client]').waitFor({timeout: 30000});
+    assert.equal(await sourceStillAlive(), true, 'unsupported native import replaced the original Local realm');
+    assert.equal((await capacity()).sessions, 0, 'unsupported native keys allocated a Go context');
+    assert.equal(await chromeDescendants(go.pid), 0, 'unsupported native keys launched Chrome');
+    assert.equal(observed.handoffs.length, unsupportedNativeImportIndex + 1);
+    assert.ok(observed.handoffs[unsupportedNativeImportIndex].status >= 400, 'unsupported native import was reported as success');
+    assert.deepEqual(await sourceDocument().evaluate(() => [
+      sessionStorage.getItem(String.fromCharCode(0xd800)), sessionStorage.getItem(String.fromCharCode(0xd801))
+    ]), ['first unsupported key', 'second unsupported key'], 'refusal changed either original raw key');
+    await sourceDocument().evaluate(() => {
+      sessionStorage.removeItem(String.fromCharCode(0xd800));
+      sessionStorage.removeItem(String.fromCharCode(0xd801));
+    });
+    assert.deepEqual(await localSnapshot(page), expected, 'refused native import changed supported persistent storage');
+    report.localSourceGuards.push({reason: 'unsupported native sessionStorage key', sourcePreserved: true, serverContexts: 0, transferred: false});
+    let lateWriteInjected = false;
+    const mutateAfterPrepare = async route => {
+      const response = await route.fetch();
+      const prepared = await response.json();
+      if (response.status() === 200 && prepared.phase === 'handoff-prepared') {
+        await sourceDocument().evaluate(() => localStorage.setItem('handoff-late-write', 'retained'));
+        lateWriteInjected = true;
+      }
+      await route.fulfill({response});
+    };
+    await page.route('**/handoff', mutateAfterPrepare);
+    try {
+      await changeMode(page, '#mode-dom');
+      await page.locator('body[data-phase=client]').waitFor({timeout: 45000});
+      assert.equal(lateWriteInjected, true, 'fixture did not mutate the source after server preparation');
+      assert.equal(await sourceStillAlive(), true, 'late source mutation destroyed its original iframe or heap');
+      assert.equal(await sourceDocument().evaluate(() => localStorage.getItem('handoff-late-write')), 'retained');
+      await waitFor(async () => (await capacity()).sessions === 0 && await chromeDescendants(go.pid) === 0,
+        'cancelled forward handoff retained a server browser', 15000);
+      report.localSourceGuards.push({reason: 'late storage write', sourcePreserved: true, serverContexts: 0});
+    } finally { await page.unroute('**/handoff', mutateAfterPrepare); }
+    await sourceDocument().evaluate(() => localStorage.removeItem('handoff-late-write'));
+    assert.deepEqual(await localSnapshot(page), expected);
+    const denyRetirementFlags = ({origin}) => {
+      if (location.origin !== origin || window !== window.top) return;
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (String(key).startsWith('dombrowser:retired-storage:v2:') && sessionStorage.getItem('fixture:deny-retirement-flags') === '1')
+          throw new DOMException('Test-owned retirement metadata quota failure', 'QuotaExceededError');
+        return original.call(this, key, value);
+      };
+    };
+    await page.addInitScript(denyRetirementFlags, {origin: clientURL});
+    await page.evaluate(denyRetirementFlags, {origin: clientURL});
+    for (const scenario of cases) {
+      const mode = ['quota', 'lost-ack'].includes(scenario) ? 'pixels' : 'dom';
+      if (scenario === 'drift') await page.evaluate(() => sessionStorage.setItem('fixture:deny-retirement-flags', '1'));
       await Promise.all([...jobs]);
       const previousLocalScope = observed.scopes.at(-1);
       assert.match(previousLocalScope, /^[a-f0-9-]{36}$/);
       assert.equal((await scopedNativeCounts(observer, previousLocalScope)).databases, 2, 'old scope must contain the real native databases before transfer');
-      await changeMode(page, mode === 'dom' ? '#mode-dom' : '#display');
-      await page.waitForURL(url => url.origin === mirrorURL && url.pathname === '/view', {timeout: 45000});
+      if (scenario === 'stale') await holdScopedDatabase(observer, previousLocalScope);
+      // Delay a real, successful final forward ACK. The original source realm
+      // already has a timer queued to start localStorage, cookie and native IDB
+      // writes while that ACK is withheld. A synchronous seal must prevent this
+      // task from running until its source realm is retired.
+      const checkForwardSeal = !report.forwardSeal;
+      let forwardSealError, armedAt = 0, sealCalls = 0;
+      const timerEvents = [], timerDelayMs = 3000, ackHoldMs = 3500;
+      const timerPrefix = '__dombrowser_forward_seal_fixture__:';
+      const consoleObserver = message => {
+        const text = message.text();
+        if (text.startsWith(timerPrefix)) timerEvents.push(text.slice(timerPrefix.length));
+      };
+      const armAtPrepared = async route => {
+        try {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          assert.equal((await response.json()).phase, 'handoff-prepared');
+          armedAt = Date.now();
+          await sourceDocument().evaluate((_element, {timerDelayMs, timerPrefix}) => {
+            if (document.visibilityState !== 'visible') throw Error('Late-ACK fixture must run in a visible source');
+            setTimeout(() => {
+              console.info(timerPrefix + 'timer-started');
+              localStorage.setItem('handoff-final-ack-timer', 'must never be lost');
+              console.info(timerPrefix + 'localStorage-written');
+              sessionStorage.setItem('handoff-final-ack-timer', 'must never be lost');
+              console.info(timerPrefix + 'sessionStorage-written');
+              document.cookie = 'fixture_final_ack=must-not-be-lost; Path=/; Secure; SameSite=Lax';
+              console.info(timerPrefix + 'cookie-issued');
+              const opening = indexedDB.open('handoff@rich', 4);
+              console.info(timerPrefix + 'indexedDB-open-issued');
+              opening.onsuccess = () => {
+                const database = opening.result;
+                const transaction = database.transaction('records', 'readwrite');
+                transaction.objectStore('records').put({id: 8, lateAck: 'must never be lost'});
+                transaction.oncomplete = transaction.onabort = () => database.close();
+              };
+            }, timerDelayMs);
+          }, {timerDelayMs, timerPrefix});
+          await route.fulfill({response});
+        } catch (error) {
+          forwardSealError = error;
+          await route.fulfill({status: 500, contentType: 'application/json', body: JSON.stringify({error: 'Owned final-seal fixture failed'})}).catch(() => undefined);
+        }
+      };
+      const delayFinalAck = async route => {
+        try {
+          sealCalls++;
+          assert.equal(sealCalls, 1, 'one forward switch must issue exactly one completion');
+          assert.ok(armedAt > 0 && Date.now() - armedAt < timerDelayMs, 'queued writer ran before the final ACK boundary was reached');
+          const response = await route.fetch();
+          assert.equal(response.status(), 200, 'the delayed completion must reach the real adapter');
+          assert.equal((await response.json()).phase, 'transferred', 'the real adapter must acknowledge ownership');
+          const heldAt = Date.now();
+          await delay(ackHoldMs);
+          assert.ok(Date.now() - armedAt >= timerDelayMs);
+          assert.deepEqual(timerEvents, [], 'source writer executed while final ACK was delayed');
+          report.forwardSeal = {success: true, timerControlPassed: true, realAdapterAcknowledged: true, synchronousAckHeldMs: Date.now() - heldAt,
+            scheduledDelayMs: timerDelayMs, queuedWriters: ['localStorage', 'sessionStorage', 'cookie', 'IndexedDB'], timerEvents: []};
+          await route.fulfill({response});
+        } catch (error) {
+          forwardSealError = error;
+          await route.fulfill({status: 500, contentType: 'application/json', body: JSON.stringify({error: 'Owned delayed-ACK fixture failed'})}).catch(() => undefined);
+        }
+      };
+      if (checkForwardSeal) {
+        page.on('console', consoleObserver);
+        await page.route('**/handoff', armAtPrepared);
+        await page.route('**/complete-handoff', delayFinalAck);
+      }
+      try {
+        await page.bringToFront();
+        if (checkForwardSeal) {
+          assert.equal(await sourceDocument().evaluate((_element, prefix) => new Promise(resolve => setTimeout(() => {
+            console.info(prefix + 'control-fired'); resolve(document.visibilityState);
+          }, 20)), timerPrefix), 'visible', 'control timer must run in the actual active source');
+          await waitFor(() => timerEvents.includes('control-fired'), 'native source timer events were not observed', 5000);
+          assert.deepEqual(timerEvents, ['control-fired']); timerEvents.length = 0;
+        }
+        await changeMode(page, mode === 'dom' ? '#mode-dom' : '#display');
+        await page.waitForURL(url => url.origin === mirrorURL && url.pathname === '/view', {timeout: 45000});
+        assert.ifError(forwardSealError);
+        if (checkForwardSeal) {
+          assert.equal(sealCalls, 1);
+          await delay(200);
+          assert.deepEqual(timerEvents, [], 'detached original source must not resume its queued writer');
+          assert.equal(report.forwardSeal?.success, true);
+          report.forwardSeal.sourceRealmRetired = true;
+        }
+      } finally {
+        if (checkForwardSeal) {
+          await page.unroute('**/handoff', armAtPrepared);
+          await page.unroute('**/complete-handoff', delayFinalAck);
+          page.off('console', consoleObserver);
+        }
+      }
       await page.waitForFunction(() => window.DOMBrowserTransport && document.querySelector('#mode-scramjet') && !document.querySelector('#mode-scramjet').disabled, {timeout: 30000});
       assert.equal((await capacity()).sessions, 1); assert.ok(await chromeDescendants(go.pid) > 0);
-      const cycle = {mode, originalGoAlive: true}; report.cycles.push(cycle);
-      await waitFor(async () => {
-        const counts = await scopedNativeCounts(observer, previousLocalScope);
-        return counts.databases === 0 && counts.localKeys === 0;
-      }, 'confirmed Local-to-Go handoff must retire its previous native storage scope', 15000);
+      const cycle = {mode, scenario, originalGoAlive: true}; report.cycles.push(cycle);
+      const nativeTab = JSON.parse(await evaluateOwnedGoFixture(go.pid, fixtureURL, `JSON.stringify({entries:Array.from({length:sessionStorage.length},(_,i)=>sessionStorage.key(i)).sort().map(name=>({name,value:sessionStorage.getItem(name)})),first:JSON.parse(document.querySelector('#first-session').textContent)})`));
+      assert.deepEqual(nativeTab.entries, expectedSession, 'native Go tab must retain the transferred session state');
+      assert.deepEqual(nativeTab.first, expectedSession, 'first Go site script must see restored tab state');
+      cycle.goSessionStorageEqual = true; cycle.goFirstScriptSessionStorageEqual = true;
+      if (scenario === 'stale') {
+        assert.deepEqual(await scopedNativeCounts(observer, previousLocalScope), {databases: 1, localKeys: 0}, 'only the actually held native database may remain');
+        assert.equal(await retirementFlag(observer, previousLocalScope), '1', 'failed retirement needs a durable retry record before capability rotation');
+        cycle.blockedLocalRetirementRecorded = true;
+      } else {
+        await waitFor(async () => {
+          const counts = await scopedNativeCounts(observer, previousLocalScope);
+          return counts.databases === 0 && counts.localKeys === 0;
+        }, 'confirmed Local-to-Go handoff must retire its previous native storage scope', 15000);
+      }
       assert.equal((await scopedCookieState(observer, previousLocalScope)).count, 0, 'confirmed Local-to-Go handoff must clear its previous persisted cookie jar');
-      cycle.previousLocalScopeRetired = true;
+      cycle.previousLocalScopeRetired = scenario !== 'stale';
       cycle.previousLocalCookiesCleared = true;
-      if (index === 1) {
-        await context.addInitScript(({origin}) => {
+      if (scenario === 'quota') {
+        await page.addInitScript(({origin}) => {
           if (location.origin !== origin || window !== window.top) return;
           const original = Storage.prototype.setItem;
           if (sessionStorage.getItem('fixture:quota-fired')) return;
@@ -391,6 +685,7 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
       let staleReturnScope, staleReturnState, staleReturnCookies, driftError, driftCalls = 0;
       const driftInterceptor = async route => {
         try {
+          await checkSessionBeforeAck(route);
           await Promise.all([...jobs]);
           const currentScope = observed.scopes.at(-1);
           if (driftCalls++ === 0) {
@@ -423,16 +718,160 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
           await route.fulfill({status: 500, contentType: 'application/json', body: JSON.stringify({error: 'Owned drift fixture failed'})}).catch(() => undefined);
         }
       };
-      if (index === 0) await page.route('**/complete-return', driftInterceptor);
+      if (scenario === 'drift') await page.route('**/complete-return', driftInterceptor);
+      let heldModule, resumeModule, committed, resumeRetry, retryHeld, lostAckError, staleRetryRequest, closingOldOwner = false;
+      if (scenario === 'stale') {
+        let resolveHeld;
+        heldModule = new Promise(resolve => { resolveHeld = resolve; });
+        await page.route('**/storage-transfer.js', async route => {
+          await new Promise(release => { resumeModule = release; resolveHeld(); });
+          await route.continue();
+        });
+      }
+      if (scenario === 'lost-ack') {
+        let resolveCommitted, resolveRetry, calls = 0;
+        committed = new Promise(resolve => { resolveCommitted = resolve; });
+        retryHeld = new Promise(resolve => { resolveRetry = resolve; });
+        await page.route('**/complete-return', async route => {
+          try {
+            await checkSessionBeforeAck(route);
+            if (calls++ === 0) {
+              const response = await route.fetch();
+              assert.equal(response.status(), 200, 'the first ACK must really commit before its response is lost');
+              await route.abort('failed'); resolveCommitted();
+            } else {
+              assert.equal(calls, 2, 'the uncertain successful ACK needs one controlled retry');
+              const request = route.request();
+              staleRetryRequest = {url: request.url(), headers: request.headers(), body: request.postDataJSON()};
+              await new Promise(resolve => { resumeRetry = resolve; resolveRetry(); });
+              if (!closingOldOwner) await route.continue();
+            }
+          } catch (error) {
+            if (!closingOldOwner) lostAckError = error;
+            resolveCommitted(); resolveRetry(); await route.abort('failed').catch(() => undefined);
+          }
+        });
+      }
       await changeMode(page, '#mode-scramjet');
+      if (scenario === 'stale' || scenario === 'lost-ack') {
+        await (scenario === 'stale' ? heldModule : committed);
+        assert.ifError(lostAckError);
+        await Promise.all([...jobs]);
+        const oldScope = observed.scopes.at(-1), oldPage = page;
+        assert.ok(latestClientLaunch?.startsWith(clientURL + '/#'));
+        if (scenario === 'stale') {
+          // A delayed restore still owns its capability. The competing window
+          // refuses before hello and cannot rotate the pending destination.
+          const rejected = await context.newPage(); observePage(rejected);
+          let rejectedHellos = 0;
+          rejected.on('request', request => { if (new URL(request.url()).pathname === '/hello') rejectedHellos++; });
+          const hellosBefore = observed.hellos.length, cancelsBefore = observed.cancels.length;
+          try {
+            await rejected.goto(latestClientLaunch);
+            await rejected.locator('body[data-phase=failed]').waitFor({timeout: 15000});
+            assert.equal(rejectedHellos, 0);
+            assert.equal(observed.hellos.length, hellosBefore, 'a competitor must not steal restore ownership');
+            assert.equal(observed.scopes.at(-1), oldScope);
+            assert.equal((await capacity()).sessions, 1, 'the original Go source remains until its own restore ACK');
+          } finally { await rejected.close(); }
+          resumeModule();
+          await oldPage.locator('body[data-phase=client]').waitFor({timeout: 45000});
+          await Promise.all([...jobs]);
+          assert.equal(observed.scopes.at(-1), oldScope, 'the delayed original must keep its issued destination');
+          assert.equal(observed.cancels.length, cancelsBefore);
+          assert.deepEqual(await localSnapshot(oldPage), expected);
+          await oldPage.frameLocator('#page').locator('#mutate').click();
+          expected = structuredClone(expected);
+          expected.localStorage.find(item => item.name === 'handoff').value += '|local mutation';
+          expectedSession = structuredClone(expectedSession);
+          expectedSession.find(item => item.name === 'tab-handoff').value += '|local mutation';
+          assert.deepEqual(await localSnapshot(oldPage), expected);
+          assert.equal(await retirementFlag(observer, oldScope), null);
+          assert.equal(await retirementFlag(observer, previousLocalScope), '1');
+          assert.equal(await ledgerContains(oldPage, previousLocalScope), true, 'failed cleanup must remain in the capability ledger');
+          // Replace the owner document in the SAME native tab. Closing the
+          // tab itself would intentionally destroy its sessionStorage namespace.
+          const oldInstance = observed.hellos.at(-1).instanceDigest;
+          await oldPage.unroute('**/storage-transfer.js');
+          await releaseScopedDatabase(observer);
+          page = oldPage;
+          await page.reload();
+          await page.locator('body[data-phase=client]').waitFor({timeout: 30000});
+          await Promise.all([...jobs]);
+          assert.equal(observed.hellos.at(-1).hasBootstrap, false);
+          assert.notEqual(observed.hellos.at(-1).instanceDigest, oldInstance, 'reload must create a new Local owner document');
+          assert.equal(observed.scopes.at(-1), oldScope);
+          assert.deepEqual(await localSnapshot(page), expected, 'client-phase restart must retain later active local writes');
+          assert.equal(await retirementFlag(observer, previousLocalScope), null);
+          assert.equal(await ledgerContains(page, previousLocalScope), false);
+          assert.deepEqual(await scopedNativeCounts(observer, previousLocalScope), {databases: 0, localKeys: 0});
+          assert.equal((await scopedCookieState(observer, previousLocalScope)).exists, false);
+          cycle.previousLocalScopeRetired = true;
+          cycle.blockedRetirementRecoveredOnNewClient = true;
+          cycle.competingViewerRefusedBeforeHello = true;
+          cycle.originalRestoreRetainedOwnership = true;
+          cycle.successorOpenedAfterOwnerClosed = true;
+          cycle.recoveryUsesSameNativeTab = true;
+          cycle.delayedRestoreCouldNotOverwriteSuccessor = true;
+        } else {
+          await retryHeld; assert.ifError(lostAckError);
+          assert.ok(staleRetryRequest, 'the real old viewer must have attempted its uncertain ACK retry');
+          // Reload destroys the old owner document and releases its locks while
+          // retaining this native tab's sessionStorage namespace.
+          const oldInstance = observed.hellos.at(-1).instanceDigest;
+          closingOldOwner = true; resumeRetry();
+          await oldPage.unroute('**/complete-return');
+          const successor = oldPage;
+          await successor.reload();
+          await successor.locator('body[data-phase=client]').waitFor({timeout: 45000});
+          await Promise.all([...jobs]);
+          const currentScope = observed.scopes.at(-1);
+          assert.equal(currentScope, oldScope, 'lost successful ACK recovery must reuse the acknowledged destination');
+          assert.equal(observed.hellos.at(-1).hasBootstrap, false, 'recovery must not replay old prepared state');
+          assert.notEqual(observed.hellos.at(-1).instanceDigest, oldInstance, 'recovery needs a new document owner');
+          assert.deepEqual(await localSnapshot(successor), expected);
+          await successor.frameLocator('#page').locator('#mutate').click();
+          expected = structuredClone(expected);
+          expected.localStorage.find(item => item.name === 'handoff').value += '|local mutation';
+          expectedSession = structuredClone(expectedSession);
+          expectedSession.find(item => item.name === 'tab-handoff').value += '|local mutation';
+          assert.deepEqual(await localSnapshot(successor), expected, 'the new Local owner must make a real post-restore write');
+          const cancelledBefore = observed.cancels.length;
+          const retryResponse = await context.request.post(staleRetryRequest.url, {headers: staleRetryRequest.headers, data: staleRetryRequest.body});
+          const retryBody = await retryResponse.json();
+          assert.equal(retryResponse.status(), 409);
+          assert.equal(retryBody.code, 'client_owner');
+          assert.equal(retryBody.retiredStorageScope, undefined, 'an active acknowledged scope must never get retirement proof');
+          assert.equal(observed.cancels.length, cancelledBefore);
+          assert.deepEqual(await scopedNativeState(observer, currentScope), {storageVersion: 2, origins: [{origin: new URL(fixtureURL).origin, localStorage: expected.localStorage, indexedDB: expected.indexedDB}]});
+          assert.equal(await retirementFlag(observer, currentScope), null);
+          page = successor;
+          await page.reload();
+          await page.locator('body[data-phase=client]').waitFor({timeout: 30000});
+          await Promise.all([...jobs]);
+          assert.equal(observed.scopes.at(-1), oldScope);
+          assert.equal(observed.hellos.at(-1).hasBootstrap, false);
+          assert.deepEqual(await localSnapshot(page), expected, 'later reload must keep the actual post-restore write');
+          cycle.lostSuccessfulAckRecoveredSameScope = true;
+          cycle.staleRetryKeptActiveLocalData = true;
+          cycle.oldOwnerClosedBeforeRecovery = true;
+          cycle.recoveryUsesSameNativeTab = true;
+          cycle.laterReloadPreservedLocalWrite = true;
+        }
+      }
       await page.waitForURL(url => url.origin === clientURL && url.pathname === '/', {timeout: 60000});
       await page.locator('body[data-phase=client]').waitFor({timeout: 45000});
       assert.deepEqual(await localSnapshot(page), expected, 'all native database graphs, schemas and counters must survive the roundtrip');
+      assert.deepEqual(JSON.parse(await page.frameLocator('#page').locator('#session-snapshot').textContent()), expectedSession, 'tab state must survive the full roundtrip and document recovery');
+      assert.deepEqual(JSON.parse(await page.frameLocator('#page').locator('#first-session').textContent()), expectedSession, 'first Local site script must see restored tab state');
+      assert.deepEqual(await scopedNativeSessionState(page, previousLocalScope), {version:1,origins:[]}, 'retired source tab namespace must be cleared in this same native tab');
+      cycle.localSessionStorageEqual = true; cycle.localFirstScriptSessionStorageEqual = true; cycle.previousLocalSessionStorageCleared = true;
+      assert.ifError(sessionReadbackError);
       assert.deepEqual(JSON.parse(await page.frameLocator('#page').locator('#network').textContent()), {ordinary: true, partitioned: true, script: true}, 'HttpOnly and partitioned cookie headers must survive without being reseeded');
       await waitFor(async () => (await chromeDescendants(go.pid)) === 0, 'Go Chromium was not released after acknowledged return', 15000);
       const after = await capacity(); assert.equal(after.sessions, 0); assert.equal(after.pending, 0);
       cycle.completeStateEqual = true; cycle.sessionsAfter = 0; cycle.pendingAfter = 0; cycle.goChromeAfter = 0;
-      if (index === 0) {
+      if (scenario === 'drift') {
         assert.ifError(driftError); assert.equal(driftCalls, 2);
         await page.unroute('**/complete-return', driftInterceptor);
         await waitFor(async () => {
@@ -442,15 +881,21 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
         await waitFor(async () => !(await scopedCookieState(observer, staleReturnScope)).exists,
           'successful refreshed ACK must retire the predecessor cookie database', 15000);
         cycle.stagedBackupRetiredAfterNewAck = true;
+        cycle.retirementMetadataQuotaDidNotBlockOwnership = true;
+        await page.evaluate(() => sessionStorage.removeItem('fixture:deny-retirement-flags'));
       }
     }
     await Promise.all(jobs);
+    assert.ifError(sessionReadbackError);
     assert.equal(report.dialogs, 0, 'transparent switching must not show a discard confirmation');
-    assert.deepEqual(observed.handoffs.map(item => item.status), [200, 200]);
-    assert.deepEqual(observed.returns.map(item => item.status), [200, 200, 200]);
-    assert.deepEqual(observed.completes.map(item => item.status), [409, 200, 200]);
-    assert.deepEqual(observed.cancels.map(item => item.status), [200]);
-    assert.ok(new Set(observed.scopes).size >= 4, 'each prepared or refreshed local return uses its own destination scope');
+    if (!forwardOnly) assert.equal(report.forwardSeal?.success && report.forwardSeal?.sourceRealmRetired, true,
+      'successful full consumer acceptance requires the real delayed final-ACK seal proof');
+    assert.deepEqual(observed.handoffs.filter((_, index) => index !== unsupportedNativeImportIndex).map(item => item.status), Array(cases.length + 1).fill(200));
+    assert.deepEqual(observed.forwardCompletes.map(item => item.status), cases.map(() => 200));
+    assert.deepEqual(observed.forwardAborts.map(item => item.status), [200]);
+    assert.deepEqual(observed.returns.map(item => item.status), Array(cases.length + Number(cases.includes('quota'))).fill(200));
+    assert.deepEqual(observed.cancels.map(item => item.status), cases.includes('quota') ? [200] : []);
+    assert.ok(new Set(observed.scopes).size >= cases.length + 1, 'each new return uses its own destination scope');
     assert.equal(await chromeDescendants(adapter.pid), 0, 'adapter must not launch Chromium');
     report.protocol = {...observed, scopes: undefined, distinctScopes: new Set(observed.scopes).size};
     report.success = true;
@@ -462,6 +907,7 @@ test('transparent first-party Go and original Scramjet UI preserve full storage 
     if (page && !page.isClosed()) report.failure.browser = await page.evaluate(() => ({url: location.origin + location.pathname, phase: document.body?.dataset.phase, status: document.querySelector('#state')?.textContent?.slice(0,500), error: document.querySelector('#error')?.textContent?.slice(0,1000)})).catch(() => ({unavailable: true}));
     throw error;
   } finally {
+    if (observer && !observer.isClosed()) await releaseScopedDatabase(observer).catch(() => undefined);
     await context?.close(); await browser?.close();
     await stopProcess(adapter); await stopProcess(go);
     await frontReservation?.close(); await engineReservation?.close();

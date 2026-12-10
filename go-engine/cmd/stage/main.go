@@ -31,29 +31,30 @@ const maxTabs = 8
 const cookie = "dombrowser_go_stage"
 
 type session struct {
-	mu             sync.Mutex
-	browser        *engine.Session
-	tabs           map[string]*engine.Tab
-	order          []string
-	last           time.Time
-	closed         bool
-	mcpOwned       bool
-	handoff        bool
-	expires        time.Time
-	viewers        int
-	activity       uint64
-	returning      *returnState
-	profile        string
-	profileScope   string
-	profileDirty   bool
-	profileCheckAt time.Time
-	profileSavedAt time.Time
-	siteName       string
-	startURL       string
-	metrics        sessionMetrics
-	active         string
-	observed       map[string][]axLine
-	view           viewState
+	mu                            sync.Mutex
+	browser                       *engine.Session
+	tabs                          map[string]*engine.Tab
+	order                         []string
+	last                          time.Time
+	closed                        bool
+	mcpOwned                      bool
+	handoff                       bool
+	sessionStorageTransferVersion int
+	expires                       time.Time
+	viewers                       int
+	activity                      uint64
+	returning                     *returnState
+	profile                       string
+	profileScope                  string
+	profileDirty                  bool
+	profileCheckAt                time.Time
+	profileSavedAt                time.Time
+	siteName                      string
+	startURL                      string
+	metrics                       sessionMetrics
+	active                        string
+	observed                      map[string][]axLine
+	view                          viewState
 }
 type stage struct {
 	mu            sync.Mutex
@@ -133,11 +134,20 @@ func (s *session) add() (string, error) {
 	return s.addURL(engine.FixtureURL)
 }
 func (s *session) addURL(url string) (string, error) {
+	return s.addURLWithSessionStorage(url, nil)
+}
+func (s *session) addURLWithSessionStorage(url string, state *engine.SessionStorageState) (string, error) {
 	s.syncTabs()
 	if len(s.tabs) >= maxTabs {
 		return "", errors.New("tab limit reached")
 	}
-	t, err := s.browser.NewTab()
+	var t *engine.Tab
+	var err error
+	if state != nil {
+		t, err = s.browser.NewTabWithSessionStorage(*state)
+	} else {
+		t, err = s.browser.NewTab()
+	}
 	if err != nil {
 		return "", err
 	}
@@ -319,6 +329,9 @@ func (s *stage) createWithState(mcpOwned bool, url string, state *engine.Storage
 }
 
 func (s *stage) createWithPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, publicMode ...bool) (string, *session, error) {
+	return s.createWithTransferPolicy(mcpOwned, url, state, environment, origins, nil, 0, publicMode...)
+}
+func (s *stage) createWithTransferPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, publicMode ...bool) (string, *session, error) {
 	s.mu.Lock()
 	if s.stopping || s.capacityForLocked(mcpOwned).AvailableSlots < 1 {
 		s.mu.Unlock()
@@ -344,12 +357,26 @@ func (s *stage) createWithPolicy(mcpOwned bool, url string, state *engine.Storag
 	if len(publicMode) > 0 {
 		public = publicMode[0]
 	}
+	if sessionVersion != 0 && sessionVersion != engine.SessionStorageTransferVersion || (sessionState != nil) != (sessionVersion == engine.SessionStorageTransferVersion) {
+		return "", nil, errors.New("sessionStorage transfer negotiation mismatch")
+	}
+	if sessionState != nil {
+		if err := engine.ValidateNativeSessionStorageRestore(*sessionState, public); err != nil {
+			return "", nil, err
+		}
+	}
 	b, err := s.engine.OpenWithPolicy(public, state, environment, origins)
 	if err != nil {
 		return "", nil, err
 	}
-	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), expires: time.Now().Add(3 * time.Hour), mcpOwned: mcpOwned, startURL: url}
-	active, err := st.addURL(url)
+	if sessionVersion == engine.SessionStorageTransferVersion {
+		if err := b.EnableSessionStorageTransfer(sessionVersion); err != nil {
+			_ = b.Close()
+			return "", nil, err
+		}
+	}
+	st := &session{browser: b, tabs: map[string]*engine.Tab{}, last: time.Now(), expires: time.Now().Add(3 * time.Hour), mcpOwned: mcpOwned, startURL: url, sessionStorageTransferVersion: sessionVersion}
+	active, err := st.addURLWithSessionStorage(url, sessionState)
 	if err != nil {
 		_ = b.Close()
 		return "", nil, err

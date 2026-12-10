@@ -19,16 +19,18 @@ import (
 // Negative command IDs are disjoint from Chromedp's positive sequence.
 type bootstrapTransport struct {
 	chromedp.Transport
-	write         chan struct{}
-	mu            sync.Mutex
-	next          atomic.Int64
-	pending       map[int64]bootstrapReply
-	controls      map[target.SessionID]*bootstrapControl
-	owners        map[target.ID]*managedTargetOwner
-	attachReplies map[int64]*managedTargetOwner
-	managed       map[target.SessionID]*managedTargetOwner
-	done          chan struct{}
-	stopOnce      sync.Once
+	write          chan struct{}
+	mu             sync.Mutex
+	next           atomic.Int64
+	pending        map[int64]bootstrapReply
+	controls       map[target.SessionID]*bootstrapControl
+	owners         map[target.ID]*managedTargetOwner
+	attachReplies  map[int64]*managedTargetOwner
+	managed        map[target.SessionID]*managedTargetOwner
+	sessionStorage map[target.SessionID]*tabSessionStorage
+	lifecycle      map[target.SessionID]*lifecycleObserver
+	done           chan struct{}
+	stopOnce       sync.Once
 }
 type bootstrapReply struct {
 	session target.SessionID
@@ -78,6 +80,8 @@ func (w *bootstrapTransport) Read(ctx context.Context, message *cdproto.Message)
 			w.clearManagedOwnership()
 			return err
 		}
+		w.observeSessionStorage(message)
+		w.observeLifecycle(message)
 		w.mapManagedAttachReply(message)
 		w.mu.Lock()
 		waiting, pending := w.pending[message.ID]

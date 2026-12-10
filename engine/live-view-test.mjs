@@ -94,7 +94,7 @@ async function localReturnHost(replies,choice){
  runInNewContext(await readFile(new URL('./live-host.js',import.meta.url),'utf8'),sandbox);
  return {transport:sandbox.DOMBrowserTransport,requests,prompts};
 }
-const unsupportedReturn={status:409,body:{code:'unsupported_client_storage',error:'Storage needs an explicit choice'}};
+const unsupportedReturn={status:409,body:{code:'unsupported_client_storage',error:'Native storage cannot be transferred'}};
 const localReturnReady={status:200,body:{viewer_url:'https://local.example/view'}};
 
 test('local return does not request data-loss consent for transferable state',async()=>{
@@ -103,37 +103,37 @@ test('local return does not request data-loss consent for transferable state',as
  assert.equal(h.requests.length,1);assert.equal(h.prompts.length,0);
  assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
 });
-test('local return cancellation keeps the live session without a second request',async()=>{
- const h=await localReturnHost([unsupportedReturn],false);
- await assert.rejects(h.transport.returnClient(),/отмен/);
- assert.equal(h.prompts.length,1);assert.equal(h.requests.length,1);
- assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
-});
-test('local return retries once with data discard only after explicit consent',async()=>{
+test('local return refuses unsupported state without a prompt or a destructive retry',async()=>{
  const h=await localReturnHost([unsupportedReturn,localReturnReady],true);
- assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
- assert.equal(h.prompts.length,1);assert.match(h.prompts[0],/IndexedDB/);
- assert.equal(h.requests.length,2);
+ await assert.rejects(h.transport.returnClient(),/Native storage cannot be transferred/);
+ assert.equal(h.prompts.length,0);assert.equal(h.requests.length,1);
  assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
- assert.equal(h.requests[1].body.discardUnsupportedStorage,true);
 });
-test('local return does not repeat the consent or retry after a confirmed failure',async()=>{
+test('a later manual local-return attempt still never authorizes discard',async()=>{
+ const h=await localReturnHost([unsupportedReturn,localReturnReady],true);
+ await assert.rejects(h.transport.returnClient(),/Native storage cannot be transferred/);
+ assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
+ assert.equal(h.prompts.length,0);assert.equal(h.requests.length,2);
+ assert.ok(h.requests.every(r=>!Object.hasOwn(r.body,'discardUnsupportedStorage')));
+});
+test('repeated unsupported responses each leave the source under its current owner',async()=>{
  const h=await localReturnHost([unsupportedReturn,unsupportedReturn],true);
- await assert.rejects(h.transport.returnClient(),/explicit choice/);
- assert.equal(h.prompts.length,1);assert.equal(h.requests.length,2);
+ await assert.rejects(h.transport.returnClient(),/Native storage cannot be transferred/);
+ await assert.rejects(h.transport.returnClient(),/Native storage cannot be transferred/);
+ assert.equal(h.prompts.length,0);assert.equal(h.requests.length,2);
+ assert.ok(h.requests.every(r=>!Object.hasOwn(r.body,'discardUnsupportedStorage')));
 });
 test('local return does not offer data discard for unrelated failures',async()=>{
  const h=await localReturnHost([{status:409,body:{error:'page changed during transfer; retry'}}],true);
  await assert.rejects(h.transport.returnClient(),/page changed/);
  assert.equal(h.prompts.length,0);assert.equal(h.requests.length,1);
+ assert.equal(h.requests[0].body.discardUnsupportedStorage,undefined);
 });
-
-test('local return requires fresh consent when retrying an uncertain explicit transition',async()=>{
- const h=await localReturnHost([unsupportedReturn,{status:503,body:{error:'transition outcome uncertain'}},unsupportedReturn,localReturnReady],true);
+test('an uncertain local return can be retried without consent or data omission',async()=>{
+ const h=await localReturnHost([{status:503,body:{error:'transition outcome uncertain'}},localReturnReady],true);
  await assert.rejects(h.transport.returnClient(),/outcome uncertain/);
- assert.equal(h.prompts.length,1);assert.equal(h.requests.length,2);
+ assert.equal(h.requests.length,1);
  assert.equal((await h.transport.returnClient()).viewer_url,localReturnReady.body.viewer_url);
- assert.equal(h.prompts.length,2);assert.equal(h.requests.length,4);
- assert.equal(h.requests[2].body.discardUnsupportedStorage,undefined);
- assert.equal(h.requests[3].body.discardUnsupportedStorage,true);
+ assert.equal(h.prompts.length,0);assert.equal(h.requests.length,2);
+ assert.ok(h.requests.every(r=>!Object.hasOwn(r.body,'discardUnsupportedStorage')));
 });

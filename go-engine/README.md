@@ -47,7 +47,7 @@ Profiles retain private permissions and owner/site scope. Go can read legacy ver
 
 The original `adapters/scramjet/viewer-server.mjs` selects Go only when both `DOM_GO_ENGINE_URL` and `DOM_GO_ENGINE_TOKEN_FILE` are configured. The Engine credential must be separate from the MCP and pool credentials. The adapter does not import or launch the Node browser backend in this mode.
 
-A local Scramjet link starts no server browser. Handoff stops new upstream work, drains outstanding network/cookie persistence, detaches the local frames and transfers the full version-two storage snapshot and client environment into Go. The existing DOM/pixel viewer is reused. Return first prepares a snapshot while the Go session stays alive. The local browser restores it into a fresh scope and reads back both IndexedDB/localStorage and the complete cookie jar before acknowledging that exact prepared revision. Only that acknowledgement permits Go to recheck activity/storage and close its context. Restoration failure cancels preparation and returns the user to the existing Go session; no page script runs in the partially restored destination.
+A local Scramjet link starts no server browser. Handoff checks observable unsupported state, stops new upstream work, drains all outstanding responses and cookie persistence, and imports the version-two storage snapshot and client environment into a staged Go context while the original local iframe stays attached. The source is rechecked and detached only after exact revision/scope/owner acknowledgement; an aborted handoff resumes the same original page. The existing DOM/pixel viewer is reused. Return first prepares a snapshot while the Go session stays alive. The local browser restores it into a fresh scope and reads back both IndexedDB/localStorage and the complete cookie jar before acknowledging that exact prepared revision. Only that acknowledgement permits Go to recheck activity/storage and close its context. Restoration failure cancels preparation and returns the user to the existing Go session; no page script runs in the partially restored destination.
 
 A lost commit response retries the same ticket and converted snapshot. Failed context disposal retains its admission charge until cleanup is confirmed. Once drift validation and profile checkpoint pass, the return enters a closing phase. A transient disposal failure returns HTTP 503 and retains the ticket; retry, expiry, or the reaper can confirm closure and atomically publish the same receipt. Preparation timeout and cancellation cannot erase a closing return. The bounded receipt cache uses a one-minute expiry. This supports recovery within running processes, not durable recovery across arbitrary process restarts.
 
@@ -63,9 +63,10 @@ Optional pool identity uses `DOM_MIRROR_ROUTE_ID` and `DOM_POOL_SECRET_FILE`. Go
 
 ## Regression commands
 
-From the repository root, with locked dependencies and generated assets available:
+From the repository root, with locked dependencies and generated assets available. Live adapter tests require the locked development dependencies, including `playwright-core`; the production install may still omit them:
 
 ```sh
+npm ci --prefix adapters/scramjet --include=dev
 REPO_ROOT="$(pwd)"
 (cd go-engine && \
   CHROME_BIN=/usr/bin/google-chrome \

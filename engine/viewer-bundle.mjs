@@ -11,6 +11,7 @@ function modeShell(html,bodyAttrs){
   .replace(/(<button[^>]+id="mode-(?:scramjet|dom)"[^>]+) hidden>/g,'$1>')
   .replace('title="DOM / экран" aria-label="Переключить DOM и изображение"','title="Экран" aria-label="Экран"');
 }
+const navigationScript=()=>'<script>'+escapeScript(read('navigation-feedback.js'))+'</script>';
 const homeScript=()=>'<script>'+escapeScript(buildHomeScript())+'</script>';
 const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script>';
 const webmcpScript=()=>'<script>'+escapeScript(read('vendor/bezbrowser-webmcp.js'))+'</script>';
@@ -19,7 +20,7 @@ function assemble(host,threeModes=false){
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
- .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> (threeModes?homeScript()+modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
+ .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> navigationScript()+(threeModes?homeScript()+modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
  .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
 }
 export function buildViewer(){return assemble('');}
@@ -31,7 +32,7 @@ export function buildClientViewer(){
   .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/scramjet/scramjet.js"></script><script src="/controller/controller.api.js"></script>')
   .replace('<script>/* DOM_INPUT_SYNC */</script>','')
   .replace('<script>/* DOM_LIVE_HOST */</script>','')
-  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>homeScript()+modePickerScript()+webmcpScript()+'<script src="/viewer.js"></script>');
+  .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=>navigationScript()+homeScript()+modePickerScript()+webmcpScript()+'<script src="/viewer.js"></script>');
 }
 
 // The standalone /view page: same viewer, plus the live HTTP/SSE transport
@@ -41,7 +42,7 @@ export function buildLiveViewer(threeModes=false){
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
-  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','input-sync.js','widget.js'].map(read).join('\n;\n');
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','input-sync.js','navigation-feedback.js','widget.js'].map(read).join('\n;\n');
   const css=read('viewer-style.css');
   const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
   const js=asset('js',script),style=asset('css',css);

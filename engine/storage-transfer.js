@@ -146,6 +146,11 @@ export async function encodeValue(value) {
 function validateGraph(graph) {
   fields(graph, ['version', 'root', 'nodes']);
   requireValue(graph.version === STORAGE_TRANSFER_VERSION && own(graph, 'root') && Array.isArray(graph.nodes) && graph.nodes.length <= MAX_NODES);
+  const bufferLengths = new Map();
+  const bufferLength = id => {
+    if (!bufferLengths.has(id)) bufferLengths.set(id, base64Length(graph.nodes[id].data));
+    return bufferLengths.get(id);
+  };
   const token = value => {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
     if (typeof value === 'number') { requireValue(Number.isFinite(value)); return; }
@@ -166,7 +171,8 @@ function validateGraph(graph) {
   };
   let byteCount = 0;
   token(graph.root);
-  for (const node of graph.nodes) {
+  for (let id = 0; id < graph.nodes.length; id++) {
+    const node = graph.nodes[id];
     requireValue(record(node));
     switch (node.t) {
       case 'Object':
@@ -185,7 +191,7 @@ function validateGraph(graph) {
         fields(node, ['t', 'source', 'flags']); text(node.source); text(node.flags, 32); new RegExp(node.source, node.flags); break;
       case 'ArrayBuffer': {
         fields(node, ['t', 'data', 'maxByteLength']);
-        const size = base64Length(node.data); byteCount += size;
+        const size = bufferLength(id); byteCount += size;
         if (own(node, 'maxByteLength')) { integer(node.maxByteLength); requireValue(node.maxByteLength >= size && typeof ArrayBuffer.prototype.resize === 'function'); }
         break;
       }
@@ -216,9 +222,10 @@ function validateGraph(graph) {
       const buffer = graph.nodes[node.buffer.r]; requireValue(buffer?.t === 'ArrayBuffer');
       const bytes = node.t === 'DataView' ? 1 : typed.get(node.t);
       const length = node.t === 'DataView' ? node.byteLength : node.length * bytes;
-      requireValue(node.byteOffset % bytes === 0 && node.byteOffset + length <= base64Length(buffer.data));
+      const size = bufferLength(node.buffer.r);
+      requireValue(node.byteOffset % bytes === 0 && node.byteOffset + length <= size);
       if (own(node, 'lengthTracking')) requireValue(typeof node.lengthTracking === 'boolean' && own(buffer, 'maxByteLength'));
-      if (node.lengthTracking) requireValue(length === Math.floor((base64Length(buffer.data) - node.byteOffset) / bytes) * bytes);
+      if (node.lengthTracking) requireValue(length === Math.floor((size - node.byteOffset) / bytes) * bytes);
     }
   }
   requireValue(JSON.stringify(graph).length <= MAX_BYTES, 'Storage exceeds size limit');
@@ -299,11 +306,12 @@ function valueAtKeyPath(value, keyPath) {
   let current = value;
   for (const part of keyPath.split('.')) {
     const kind = tag(current);
+    const fileDate = kind === 'File' && part === 'lastModifiedDate';
     const special = (kind === 'String' || kind === 'Array') && part === 'length' ||
       (kind === 'Blob' || kind === 'File') && (part === 'size' || part === 'type') ||
-      kind === 'File' && (part === 'name' || part === 'lastModified');
+      kind === 'File' && (part === 'name' || part === 'lastModified') || fileDate;
     requireValue(current !== null && current !== undefined && (special || own(current, part)), 'Invalid IndexedDB inline key');
-    current = current[part];
+    current = fileDate ? new Date(current.lastModified) : current[part];
   }
   validateKey(current);
   return current;
@@ -316,6 +324,58 @@ function sameKey(a, b) {
   const left = binary(a), right = binary(b);
   return left !== null && right !== null && left.length === right.length && left.every((value, i) => value === right[i]);
 }
+export const SESSION_STORAGE_TRANSFER_VERSION = 1;
+
+// Tab session storage travels separately from persistent browser profiles.
+// Keep names and values as JavaScript UTF-16 strings, including lone surrogates.
+export function validateSessionStorageTransfer(state) {
+  fields(state, ['version', 'origins']);
+  requireValue(state.version === SESSION_STORAGE_TRANSFER_VERSION, 'Unsupported sessionStorage transfer version');
+  requireValue(Array.isArray(state.origins) && state.origins.length <= 64, 'Invalid sessionStorage origins');
+  const scopes = new Set();
+  let units = 0;
+  const origin = value => {
+    text(value, 65536);
+    const url = new URL(value);
+    requireValue(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && url.origin === value, 'Invalid sessionStorage origin');
+  };
+  for (const scope of state.origins) {
+    fields(scope, ['origin', 'partition', 'entries']); origin(scope.origin);
+    if (own(scope, 'partition')) {
+      fields(scope.partition, ['topLevelSite', 'hasCrossSiteAncestor']);
+      origin(scope.partition.topLevelSite);
+      requireValue(typeof scope.partition.hasCrossSiteAncestor === 'boolean', 'Invalid sessionStorage partition');
+    }
+    const identity = JSON.stringify([scope.origin, scope.partition?.topLevelSite ?? '', scope.partition?.hasCrossSiteAncestor ?? null]);
+    requireValue(!scopes.has(identity), 'Duplicate sessionStorage scope'); scopes.add(identity);
+    requireValue(Array.isArray(scope.entries) && scope.entries.length > 0 && scope.entries.length <= 16384, 'Invalid sessionStorage entries');
+    const names = new Set();
+    for (const item of scope.entries) {
+      fields(item, ['name', 'value']); text(item.name, 65536); text(item.value);
+      requireValue(!names.has(item.name), 'Duplicate sessionStorage key'); names.add(item.name);
+      units += item.name.length + item.value.length;
+      requireValue(units <= MAX_BYTES, 'Storage exceeds size limit');
+    }
+  }
+  requireValue(new TextEncoder().encode(JSON.stringify(state)).byteLength <= MAX_BYTES, 'Storage exceeds size limit');
+  return true;
+}
+export function canonicalSessionStorageTransfer(state) {
+  validateSessionStorageTransfer(state);
+  const origins = state.origins.map(scope => ({
+    origin: scope.origin,
+    ...(scope.partition ? {partition: {...scope.partition}} : {}),
+    entries: scope.entries.map(item => ({name: item.name, value: item.value})).sort((a, b) => stringCompare(a.name, b.name))
+  }));
+  const key = scope => [scope.origin, scope.partition?.topLevelSite ?? '', scope.partition ? (scope.partition.hasCrossSiteAncestor ? 1 : 0) : -1];
+  origins.sort((a, b) => {
+    const x = key(a), y = key(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+  });
+  return {version: SESSION_STORAGE_TRANSFER_VERSION, origins};
+}
+
 export function validateStorage(state) {
   fields(state, ['storageVersion', 'localStorage', 'indexedDB', 'origin', 'partition']);
   requireValue(state.storageVersion === STORAGE_TRANSFER_VERSION, 'Unsupported storage transfer version');
@@ -434,9 +494,17 @@ export async function collectStorage(options = {}) {
   const storage = options.localStorage ?? globalThis.localStorage;
   requireValue(typeof factory?.databases === 'function' && storage, 'Storage APIs are unavailable');
   const localStorage = [];
-  for (let i = 0; i < storage.length; i++) {
-    const name = storage.key(i); requireValue(typeof name === 'string');
+  const appendLocal = name => {
+    requireValue(typeof name === 'string');
     const value = storage.getItem(name); requireValue(typeof value === 'string'); localStorage.push({ name, value });
+  };
+  if (options.localStorageKeys !== undefined) {
+    requireValue(typeof options.localStorageKeys === 'function', 'Storage APIs are unavailable');
+    const names = options.localStorageKeys();
+    requireValue(Array.isArray(names) && names.length <= 16384);
+    names.forEach(appendLocal);
+  } else {
+    for (let i = 0; i < storage.length; i++) appendLocal(storage.key(i));
   }
   localStorage.sort((a, b) => stringCompare(a.name, b.name));
   const indexedDB = [];
