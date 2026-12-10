@@ -40,8 +40,9 @@ jobs:
     timeout-minutes: 15
     env:
       CHROME_BIN: /usr/bin/google-chrome
-      DOMBROWSER_TEST_REPORT: ${{ runner.temp }}/dombrowser-browser/report.json
     steps:
+      - name: Set retained browser report path
+        run: printf 'DOMBROWSER_TEST_REPORT=%s/dombrowser-browser/report.json\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
