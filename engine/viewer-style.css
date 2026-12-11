@@ -85,7 +85,7 @@ body[data-server-viewer] #tabbar{opacity:0;transform:translateY(-110%);pointer-e
 body[data-server-viewer][data-tabs-peek] #tabbar:not([hidden]){display:flex;opacity:1;transform:translateY(0);pointer-events:auto}
 #tabs-reveal{position:fixed;top:0;left:0;width:100%;height:max(10px,env(safe-area-inset-top,0px));z-index:10000;border:0;padding:0;background:transparent;cursor:pointer}
 #tabs-reveal::after{content:'';position:absolute;top:2px;left:calc(50% - 24px);width:48px;height:3px;border-radius:4px;background:#69707788}
-#tabs-reveal[hidden]{display:none}#tabs-reveal:focus-visible{outline:2px solid #73d99a;outline-offset:-2px}
+#tabs-reveal[hidden]{display:none}body[data-single-tab-only] #tabbar,#tabbar #tab-new[hidden]{display:none!important}#tabs-reveal:focus-visible{outline:2px solid #73d99a;outline-offset:-2px}
 #chrome-restore{position:fixed;z-index:10003;width:40px;height:40px;border:1px solid #ffffff30;border-radius:50%;display:grid;place-items:center;background:rgba(28,30,34,.94);color:#e8eaed;box-shadow:0 2px 10px #0004;cursor:grab;touch-action:none;user-select:none}
 #chrome-restore:active{cursor:grabbing}
 #chrome-restore[hidden],body[data-readonly] #chrome-restore{display:none}

@@ -64,29 +64,35 @@ type Engine struct {
 }
 
 type Session struct {
-	closeMu               sync.Mutex // Serialize remote disposal without holding the engine lock.
-	mu                    sync.Mutex
-	engine                *Engine
-	id                    cdp.BrowserContextID
-	root                  context.Context
-	pages                 *pageGuard
-	rewriter              *resourceRewriter
-	frameRunner           *resourceRewriter
-	helperCleanup         *helperCleanup
-	environment           ClientEnvironment
-	stateMu               sync.Mutex
-	origins               map[string]struct{}
-	storageScopes         storageScopeRegistry
-	storageOverflow       bool
-	firstOrigin           string
-	multipleOrigins       bool
-	tabs                  map[*Tab]struct{}
-	tabsChanged           chan struct{}
-	closed                bool
-	public                bool
-	allowedOrigins        map[string]struct{}
-	sessionStorageVersion int
-	committedNetwork      *committedNetwork
+	closeMu                           sync.Mutex // Serialize remote disposal without holding the engine lock.
+	mu                                sync.Mutex
+	engine                            *Engine
+	id                                cdp.BrowserContextID
+	root                              context.Context
+	pages                             *pageGuard
+	rewriter                          *resourceRewriter
+	frameRunner                       *resourceRewriter
+	helperCleanup                     *helperCleanup
+	environment                       ClientEnvironment
+	stateMu                           sync.Mutex
+	origins                           map[string]struct{}
+	storageScopes                     storageScopeRegistry
+	storageOverflow                   bool
+	firstOrigin                       string
+	multipleOrigins                   bool
+	tabs                              map[*Tab]struct{}
+	tabsChanged                       chan struct{}
+	closed                            bool
+	public                            bool
+	allowedOrigins                    map[string]struct{}
+	sessionStorageVersion             int
+	committedNetwork                  *committedNetwork
+	viewerTabMu                       sync.Mutex
+	viewerTabEnabled, viewerSingleTab bool
+	viewerTabTargets                  map[*frameTarget]struct{}
+	viewerFocusMu                     sync.Mutex
+	viewerFocusedTab                  *Tab
+	viewerFocusChanged                chan struct{}
 }
 
 func (s *Session) Public() bool { return s.public }
@@ -344,6 +350,9 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap, 
 	}
 	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
 		if err := t.configureFrameTarget(ctx, client); err != nil {
+			return err
+		}
+		if err := t.configureViewerTabPolicy(ctx, ref); err != nil {
 			return err
 		}
 		tree, err := cdp.Call(ctx, client, page.GetFrameTree, cdp.Empty{})

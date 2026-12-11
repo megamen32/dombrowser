@@ -104,6 +104,27 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
  const baseline=await readFrame(sessionId),state=await readStatus(sessionId);
  assert.equal(baseline.tabs.length,1);assert.equal(state.url,tabFixtureURL);assert.equal(state.display_mode,'dom');
  const opener=state.active_tab;assert.equal(baseline.active_tab,opener);
+ phase='single_tab_default';
+ assert.equal(baseline.tab_policy,'single');
+ await mirror.locator('#popup').click();let same=await selected(opener,nextURL,'dom');
+ assert.equal(same.frame.tabs.length,1);await domText('Следующая страница');
+ await page.locator('#back').click();await selected(opener,tabFixtureURL,'dom');await domText('Тестовая форма');
+ record('single_tab_default_preserves_navigation_history',{same_native_tab:true,tab_count:1,policy:'single'});
+ async function changeTabs(value){
+  await page.locator('#mode-toggle').click();await page.locator('#settings-multiple-tabs').click();
+  await until(async()=>{const f=await readFrame(sessionId);return f.tab_policy===value},'Runtime tab policy was not confirmed');
+  await page.keyboard.press('Escape');
+ }
+ phase='multi_tab_opt_out';await changeTabs('multi');
+ await until(barVisible,'Enabling multiple tabs did not reveal the strip');
+ record('runtime_multi_tab_opt_out',{policy:'multi',same_native_session:true});
+ phase='hide_chrome_from_settings';
+ await page.locator('#mode-toggle').click();await page.locator('#chrome-hide').click();
+ assert.equal(await page.locator('body').getAttribute('data-chrome-collapsed'),'');
+ assert.equal(await page.locator('#chrome-restore').isVisible(),true);
+ await page.locator('#tabs-reveal').click();
+ assert.equal(await page.locator('body').getAttribute('data-chrome-collapsed'),null);
+ record('settings_hide_interface_and_restore',{same_native_session:true,top_edge:true});
  // The old viewer lacks #tab-list. Still make the real popup first so RED
  // proves native success followed by the missing visual affordance.
  let hiddenBeforePopup=false,firstIdle;
@@ -111,17 +132,18 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
  let began=at();await mirror.locator('#popup').click();
  const created=await until(async()=>{const f=await readFrame(sessionId);return f.tabs.length===2&&f.tabs.some(t=>t.id!==opener&&t.url===nextURL)&&f;},'The native target=_blank popup was not published');
  const popup=created.tabs.find(t=>t.id!==opener).id;
- assert.equal(created.active_tab,opener,'Background popup must not steal native selection');
+ await until(async()=>{const f=await readFrame(sessionId);return f.active_tab===popup},'Viewer did not follow the real Chrome foreground popup');
  assert.equal(await page.locator('#tab-list[role="tablist"]').count(),1,'Native popup exists but the viewer has no top tab strip');
  await until(async()=>await barVisible()&&await tab(popup).count()===1,'The new background tab did not reveal the strip');
- assert.equal(hiddenBeforePopup,true);assert.equal(await tab(opener).getAttribute('aria-selected'),'true');
+ assert.equal(hiddenBeforePopup,true);await until(async()=>await tab(popup).getAttribute('aria-selected')==='true','Native foreground popup was not highlighted');
  timed('tabs_background_popup_reveal',began);
- record('target_blank_native_popup_reveals_top_strip',{boundary:'owned-offline-fixture',session_id:sessionId,opener,popup,native_tabs:2,active_tab:created.active_tab,hidden_before_popup:true,idle_hide_ms:firstIdle});
+ record('target_blank_native_popup_reveals_top_strip',{boundary:'owned-offline-fixture',session_id:sessionId,opener,popup,native_tabs:2,active_tab:popup,hidden_before_popup:true,idle_hide_ms:firstIdle});
 
- phase='dom_popup_selection';began=at();await tab(popup).click();await selected(popup,nextURL,'dom');await domText('Следующая страница');
+ phase='dom_popup_selection';await tab(opener).click();await selected(opener,tabFixtureURL,'dom');began=at();await tab(popup).click();await selected(popup,nextURL,'dom');await domText('Следующая страница');
  timed('tabs_dom_selection_presented',began);
  record('top_strip_dom_selection_matches_native',{session_id:sessionId,active_tab:popup,url:nextURL,rendered_text:'Следующая страница'});
 
+ phase='single_tab_opt_in_keeps_existing';await changeTabs('single');assert.equal((await readFrame(sessionId)).tabs.length,2);await changeTabs('multi');
  phase='switch_to_pixels';await mode('pixels');phase='pixels_popup_selection';let visible=await selected(popup,nextURL,'pixels');assert.equal(visible.frame.fallback,true);assert.equal(visible.frame.pixels?.full,true);
  phase='pixels_popup_image';const popupImage=await screen();if(!await barVisible())await reveal();
  phase='pixels_opener_selection';began=at();await tab(opener).focus();await tab(opener).press('Enter');

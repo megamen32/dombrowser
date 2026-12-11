@@ -65,6 +65,9 @@ func (t *Tab) Activate() error {
 		defer cancel()
 		_, err := cdp.Call(ctx, chromedp.FromContext(t.ctx).Browser, target.ActivateTarget,
 			target.ActivateTargetParams{TargetID: t.frames.main.id})
+		if err == nil && t.session.ViewerTabPolicy() != "" {
+			t.session.nativeTabFocus(t, true)
+		}
 		return err
 	})
 }

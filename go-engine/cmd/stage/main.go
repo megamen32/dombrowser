@@ -174,8 +174,8 @@ func (s *session) addURLWithSessionStorage(url string, state *engine.SessionStor
 	return id, nil
 }
 
-// Reconcile only fully instrumented, context-owned pages. Browser-created
-// popups retain the current active tab, matching the existing JS interface.
+// Reconcile only fully instrumented, context-owned pages. User-facing
+// sessions follow actual Chromium focus; MCP/handoff keep their selection.
 func (s *session) syncTabs() {
 	if s.browser == nil || s.closed {
 		return
@@ -215,6 +215,17 @@ func (s *session) syncTabs() {
 			s.active = order[0]
 		}
 		s.view.tab = ""
+	}
+	if s.adapterOwned {
+		focused := s.browser.ViewerFocusedTab()
+		for _, id := range order {
+			if s.tabs[id] == focused && s.active != id {
+				s.active = id
+				s.view.tab = ""
+				changed = true
+				break
+			}
+		}
 	}
 	if changed {
 		s.profileDirty = s.profile != ""
@@ -364,6 +375,9 @@ func (s *stage) createWithActivationPolicy(mcpOwned bool, url string, state *eng
 	return s.createWithCommittedActivationPolicy(mcpOwned, url, state, environment, origins, sessionState, sessionVersion, deferred, 0, publicMode...)
 }
 func (s *stage) createWithCommittedActivationPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, deferred bool, committedVersion int, publicMode ...bool) (string, *session, error) {
+	return s.createWithViewerPolicy(mcpOwned, url, state, environment, origins, sessionState, sessionVersion, deferred, committedVersion, false, publicMode...)
+}
+func (s *stage) createWithViewerPolicy(mcpOwned bool, url string, state *engine.StorageState, environment *engine.ClientEnvironment, origins []string, sessionState *engine.SessionStorageState, sessionVersion int, deferred bool, committedVersion int, viewerTabs bool, publicMode ...bool) (string, *session, error) {
 	initialMode, modeErr := s.modes.nativeMode("")
 	if modeErr != nil {
 		return "", nil, modeErr
@@ -426,6 +440,9 @@ func (s *stage) createWithCommittedActivationPolicy(mcpOwned bool, url string, s
 			retainCleanup(pending.Session)
 		}
 		return "", nil, err
+	}
+	if viewerTabs {
+		b.EnableViewerTabPolicy()
 	}
 	if committedVersion != 0 {
 		if err := b.EnableCommittedStorageTransfer(committedVersion); err != nil {

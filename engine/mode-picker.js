@@ -21,11 +21,14 @@
  tabs.setAttribute('role','menuitemcheckbox');
  const auto=button('settings-auto-fade','Автопрозрачность','<span class="mode-label"><span>Автопрозрачность</span><small>Через 10 секунд</small></span><span class="settings-switch" aria-hidden="true"></span>');
  auto.setAttribute('role','menuitemcheckbox');
- settings.append(view,tabs,auto);
+ const multi=button('settings-multiple-tabs','Несколько вкладок','<span class="mode-label"><span>Несколько вкладок</span><small>Разрешить открытие ссылок в новых вкладках</small></span><span class="settings-switch" aria-hidden="true"></span>');
+ multi.hidden=true;multi.setAttribute('role','menuitemcheckbox');
+ settings.append(view,multi,tabs,auto);
  const up=button('settings-back','Назад в настройки','<span aria-hidden="true">‹</span><span class="mode-label">Настройки</span>');up.setAttribute('role','menuitem');modes.append(up);
  menu.append(heading,settings,modes);
- const hideButton=button('chrome-hide','Скрыть интерфейс',svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
- nav.insertBefore(hideButton,items[0]);nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
+ const hideButton=button('chrome-hide','Скрыть интерфейс','<span class="mode-label">Скрыть интерфейс</span>'+svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
+ hideButton.setAttribute('role','menuitem');settings.append(hideButton);
+ nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
  for(const item of items){
   const [name,description]=labels[item.dataset.mode];
   item.setAttribute('role','menuitemradio');item.setAttribute('aria-label',name);item.tabIndex=-1;
@@ -51,6 +54,32 @@
  function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
  let timer,busy=false,submenu=false,navState={back:false,forward:false,hasPage:false};
  let tabsTimer,tabsHovered=false,tabsPointer=null;
+ let tabPolicy='',tabCount=0,tabPolicyAction=null,policyPending=false;
+ const singleOnly=()=>tabPolicy==='single'&&tabCount<=1;
+ function applyTabPolicy(){
+  body.toggleAttribute('data-single-tab-only',singleOnly());
+  multi.hidden=!serverTabs||!tabPolicy;
+  multi.setAttribute('aria-checked',String(tabPolicy==='multi'));
+  multi.disabled=policyPending||body.hasAttribute('data-readonly');
+  document.querySelector('#tab-new')?.toggleAttribute('hidden',tabPolicy==='single');
+  if(singleOnly())hideTabStrip();
+  if(tabEdge){
+   if(prefs.collapsed){tabEdge.hidden=false;tabEdge.setAttribute('aria-label','Показать интерфейс')}
+   else{tabEdge.setAttribute('aria-label','Показать вкладки');if(singleOnly())tabEdge.hidden=true;}
+  }
+ }
+ function setTabPolicy(mode,count,handler){
+  const was=tabPolicy;
+  if(mode==='single'||mode==='multi')tabPolicy=mode;
+  else if(mode===null)tabPolicy='';
+  tabCount=count;tabPolicyAction=handler||null;applyTabPolicy();
+  if(was!==tabPolicy&&!singleOnly()&&tabPolicy)revealTabs();
+ }
+ multi.onclick=async()=>{
+  if(policyPending||!tabPolicyAction)return;
+  policyPending=true;applyTabPolicy();
+  try{await tabPolicyAction(tabPolicy==='single'?'multi':'single')}catch{}finally{policyPending=false;applyTabPolicy()}
+ };
  const tabsHeld=()=>tabsHovered||tabsPointer!==null||tabbar.contains(document.activeElement)||document.activeElement===tabEdge;
  function hideTabStrip(){clearTimeout(tabsTimer);body.removeAttribute('data-tabs-peek');}
  function armTabsHide(){
@@ -59,7 +88,7 @@
   tabsTimer=setTimeout(()=>{if(!tabsHeld())hideTabStrip()},10000);
  }
  function revealTabs(){
-  if(!serverTabs||tabbar.hidden)return;
+  if(!serverTabs||tabbar.hidden||singleOnly())return;
   tabEdge.hidden=false;body.setAttribute('data-tabs-peek','');armTabsHide();
  }
  function place(){
@@ -80,7 +109,7 @@
   body.toggleAttribute('data-tabs-hidden',!prefs.tabs);
   body.toggleAttribute('data-chrome-collapsed',prefs.collapsed);
   tabs.setAttribute('aria-checked',String(prefs.tabs));auto.setAttribute('aria-checked',String(prefs.fade));
-  restore.hidden=!prefs.collapsed;
+  restore.hidden=!prefs.collapsed;applyTabPolicy();
   if(prefs.collapsed){menu.hidden=true;toggle.setAttribute('aria-expanded','false');place()}
   wake();
   armTabsHide();
@@ -164,7 +193,7 @@
   tabbar.addEventListener('pointerleave',()=>{tabsHovered=false;armTabsHide()});
   tabbar.addEventListener('pointermove',revealTabs);
   tabEdge.addEventListener('pointerenter',revealTabs);
-  tabEdge.addEventListener('click',revealTabs);
+  tabEdge.addEventListener('click',()=>{if(prefs.collapsed){change({collapsed:false});toggle.focus()}else revealTabs()});
   for(const el of [tabbar,tabEdge]){
    el.addEventListener('pointerdown',e=>{
     if(e.button!==0)return;
@@ -186,6 +215,6 @@
  for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title','hidden']});
  globalThis.DOMBrowserModes?.subscribe(sync);
  new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
- globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs});
+ globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
  page(false,false);setNavigation(false,false,false);sync();apply();
 })();

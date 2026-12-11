@@ -140,3 +140,30 @@ test('keyboard Hide tabs moves focus to a visible stable control without immedia
   assert.equal(f.context.document.activeElement,f.nodes.get(collapsed?'chrome-restore':'address'));
  }
 });
+
+test('single-tab policy hides the strip but keeps a real popup accessible',async()=>{
+ const f=fixture(),chrome=f.context.DOMBrowserChrome,chosen=[];
+ f.publish({tabs:[tab('a')],active_tab:'a',tab_policy:'single'});
+ assert.equal(f.body.hasAttribute('data-single-tab-only'),true);
+ assert.equal(f.nodes.get('tab-new').hasAttribute('hidden'),true);
+ assert.equal(f.nodes.get('settings-multiple-tabs').getAttribute('aria-checked'),'false');
+ chrome.setTabPolicy('single',1,async value=>{chosen.push(value);chrome.setTabPolicy(value,1,null)});
+ await f.nodes.get('settings-multiple-tabs').onclick();
+ assert.deepEqual(chosen,['multi']);assert.equal(f.body.hasAttribute('data-single-tab-only'),false);
+ f.publish({tabs:[tab('a'),tab('b')],active_tab:'b',tab_policy:'single'});
+ assert.equal(f.body.hasAttribute('data-single-tab-only'),false);
+ assert.equal(f.buttons()[1].getAttribute('aria-selected'),'true');
+ assert.equal(f.nodes.get('tab-new').hasAttribute('hidden'),true);
+ assert.equal(f.buttons().length,2);
+});
+test('hide interface lives inside settings and top edge restores it',()=>{
+ const f=fixture(),hide=f.nodes.get('chrome-hide');
+ assert.equal(f.nodes.get('mode-menu').contains(hide),true);
+ f.publish({tabs:[tab('a')],active_tab:'a',tab_policy:'single'});
+ hide.fire('click');
+ assert.equal(f.body.hasAttribute('data-chrome-collapsed'),true);
+ assert.equal(f.nodes.get('tabs-reveal').hidden,false);
+ f.nodes.get('tabs-reveal').fire('click');
+ assert.equal(f.body.hasAttribute('data-chrome-collapsed'),false);
+ assert.equal(f.nodes.get('tabs-reveal').hidden,true);
+});
