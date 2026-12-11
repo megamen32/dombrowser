@@ -39,14 +39,40 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
  const tab=id=>page.locator('[role="tab"][data-tab-id='+JSON.stringify(id)+']');
  const close=id=>page.locator('[data-tab-close='+JSON.stringify(id)+']');
  async function barVisible(){return bar.evaluate(node=>{const r=node.getBoundingClientRect(),s=getComputedStyle(node);return s.display!=='none'&&s.visibility!=='hidden'&&Number(s.opacity)>0&&r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight;});}
+ let phase='fixture_ready',lastRead={};
+ async function uiObservation(){
+  let timer;
+  try{return await Promise.race([page.evaluate(()=>{
+   const image=document.querySelector('#surface > [data-dom-mirror-pixel]'),bar=document.querySelector('#tabbar'),rect=bar?.getBoundingClientRect();
+   return {address:document.querySelector('#address')?.value,mode:document.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
+    error:(document.querySelector('#error')?.textContent||'').slice(0,160),state:(document.querySelector('#state')?.textContent||'').slice(0,100),
+    selected:[...document.querySelectorAll('#tab-list [role="tab"][aria-selected="true"]')].map(node=>node.dataset.tabId),
+    tabCount:document.querySelectorAll('#tab-list [role="tab"]').length,peek:document.body.hasAttribute('data-tabs-peek'),barTop:rect?Math.round(rect.top):null,
+    image:image?{complete:image.complete,width:image.naturalWidth,height:image.naturalHeight,rendered:!!image.getClientRects().length}:null};
+  }),new Promise(resolve=>{timer=setTimeout(()=>resolve({error:'Viewer observation exceeded 1500ms'}),1500);})]);}
+  catch(error){return {error:String(error.message).slice(0,160)};}finally{clearTimeout(timer);}
+ }
  async function selected(id,url,mode){
-  return until(async()=>{
-   const state=await readStatus(sessionId),frame=await readFrame(sessionId);
-   if(state.active_tab!==id||state.url!==url||state.display_mode!==mode||frame.active_tab!==id||frame.url!==url)return false;
-   if(await page.locator('#address').inputValue()!==url||await tab(id).getAttribute('aria-selected')!=='true')return false;
-   assert.equal(await page.locator('#tab-list [role="tab"][aria-selected="true"]').count(),1);
-   return {state,frame};
-  },'Viewer selection differs from the original native session');
+  const deadline=Date.now()+20000;
+  do{
+   // Observe the viewer before touching native status: Screen capture can hold
+   // the native session lock, so the first read itself may be the failing one.
+   lastRead={expected:{id,url,mode},uiBefore:await uiObservation(),status:null,frame:null};
+   let state,frame,began=at();lastRead.pending='status';
+   try{state=await readStatus(sessionId);lastRead.statusMs=Number((at()-began).toFixed(3));}
+   catch(error){lastRead.failedRead='status';lastRead.readMs=Number((at()-began).toFixed(3));throw error;}
+   lastRead.status={active_tab:state.active_tab,url:state.url,display_mode:state.display_mode,alive:state.alive};
+   began=at();lastRead.pending='frame';
+   try{frame=await readFrame(sessionId);lastRead.frameMs=Number((at()-began).toFixed(3));}
+   catch(error){lastRead.failedRead='frame';lastRead.readMs=Number((at()-began).toFixed(3));throw error;}
+   lastRead.pending=null;lastRead.frame={active_tab:frame.active_tab,url:frame.url,generation:frame.generation,fallback:Boolean(frame.fallback),full_image:Boolean(frame.pixels?.full),tabs:frame.tabs?.length};
+   const ui=await uiObservation();lastRead.uiAfter=ui;
+   if(state.active_tab===id&&state.url===url&&state.display_mode===mode&&frame.active_tab===id&&frame.url===url&&ui.address===url&&ui.selected?.includes(id)){
+    assert.equal(ui.selected.length,1);return {state,frame};
+   }
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }while(Date.now()<deadline);
+  throw Error('Viewer selection differs from the original native session');
  }
  async function domText(text){await until(async()=> (await mirror.locator('body').innerText({timeout:1500})).includes(text),'Selected native fixture DOM was not rendered');}
  async function screen(){
@@ -66,9 +92,14 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
   return Number((at()-began).toFixed(3));
  }
  async function reveal(){
-  await page.locator('#tabs-reveal').click();await until(barVisible,'Top-edge control did not reveal the tab strip');
+  const edge=await page.locator('#tabs-reveal').boundingBox();
+  assert.ok(edge&&edge.width>0&&edge.height>0,'Top-edge reveal control has no visible hit area');
+  // Hover opens the strip above this edge before a click can land on it.
+  await page.mouse.move(edge.x+edge.width/2,edge.y+edge.height/2);
+  await until(barVisible,'Top-edge hover did not reveal the tab strip');
  }
 
+ try{
  await domText('Тестовая форма');
  const baseline=await readFrame(sessionId),state=await readStatus(sessionId);
  assert.equal(baseline.tabs.length,1);assert.equal(state.url,tabFixtureURL);assert.equal(state.display_mode,'dom');
@@ -87,13 +118,13 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
  timed('tabs_background_popup_reveal',began);
  record('target_blank_native_popup_reveals_top_strip',{boundary:'owned-offline-fixture',session_id:sessionId,opener,popup,native_tabs:2,active_tab:created.active_tab,hidden_before_popup:true,idle_hide_ms:firstIdle});
 
- began=at();await tab(popup).click();await selected(popup,nextURL,'dom');await domText('Следующая страница');
+ phase='dom_popup_selection';began=at();await tab(popup).click();await selected(popup,nextURL,'dom');await domText('Следующая страница');
  timed('tabs_dom_selection_presented',began);
  record('top_strip_dom_selection_matches_native',{session_id:sessionId,active_tab:popup,url:nextURL,rendered_text:'Следующая страница'});
 
- await mode('pixels');let visible=await selected(popup,nextURL,'pixels');assert.equal(visible.frame.fallback,true);assert.equal(visible.frame.pixels?.full,true);
- const popupImage=await screen();if(!await barVisible())await reveal();
- began=at();await tab(opener).focus();await tab(opener).press('Enter');
+ phase='switch_to_pixels';await mode('pixels');phase='pixels_popup_selection';let visible=await selected(popup,nextURL,'pixels');assert.equal(visible.frame.fallback,true);assert.equal(visible.frame.pixels?.full,true);
+ phase='pixels_popup_image';const popupImage=await screen();if(!await barVisible())await reveal();
+ phase='pixels_opener_selection';began=at();await tab(opener).focus();await tab(opener).press('Enter');
  visible=await selected(opener,tabFixtureURL,'pixels');assert.equal(visible.frame.fallback,true);assert.equal(visible.frame.pixels?.full,true);
  const openerImage=await until(async()=>{const image=await screen();return image.source!==popupImage.source&&image.sha256!==popupImage.sha256&&image;},'Screen did not replace popup pixels with the selected fixture');
  assert.equal(await tab(opener).evaluate(node=>document.activeElement===node),true,'Native tab updates discarded keyboard focus');
@@ -101,15 +132,20 @@ export async function probeTabStrip({page,sessionId,readFrame,readStatus,until,r
  record('top_strip_screen_selection_preserves_keyboard_focus',{session_id:sessionId,active_tab:opener,url:tabFixtureURL,native_generation:visible.frame.generation,
   full_image:true,decoded_width:openerImage.width,decoded_height:openerImage.height,popup_image_sha256:popupImage.sha256,selected_image_sha256:openerImage.sha256,keyboard_focus_retained:true});
 
- await tab(popup).press('Enter');await selected(popup,nextURL,'pixels');
+ phase='pixels_popup_reselection';await tab(popup).press('Enter');await selected(popup,nextURL,'pixels');
  await until(async()=>{const image=await screen();return image.source!==openerImage.source&&image.sha256!==openerImage.sha256;},'Screen did not return to selected popup');
- await close(popup).click();const closed=await selected(opener,tabFixtureURL,'pixels');
+ phase='close_active_popup';await close(popup).click();const closed=await selected(opener,tabFixtureURL,'pixels');
  assert.equal(closed.frame.tabs.length,1);assert.equal(closed.frame.tabs[0].id,opener);assert.equal(await tab(popup).count(),0);
- await mode('dom');await selected(opener,tabFixtureURL,'dom');await domText('Тестовая форма');
+ phase='return_to_dom';await mode('dom');await selected(opener,tabFixtureURL,'dom');await domText('Тестовая форма');
  record('top_strip_close_returns_to_native_opener',{session_id:sessionId,closed_tab:popup,active_tab:opener,native_tabs:1,url:tabFixtureURL,mode_sequence:['dom','pixels','dom']});
 
- const idle=await idleHide();await reveal();
+ phase='idle_edge_reveal';const idle=await idleHide();await reveal();
  await selected(opener,tabFixtureURL,'dom');
  record('top_strip_idle_hide_and_edge_reveal',{session_id:sessionId,active_tab:opener,idle_hide_ms:idle,edge_reveal:true,same_native_session:true});
  return {session_id:sessionId,opener,popup,remaining_tabs:1,fixture_url:tabFixtureURL,offline:true};
+ }catch(error){
+  const diagnostic={phase,failedRead:lastRead.failedRead||null,readMs:lastRead.readMs,pending:lastRead.pending||null,
+   uiBefore:lastRead.uiBefore,status:lastRead.status,frame:lastRead.frame,uiAfter:await uiObservation()};
+  throw new Error('Tab strip '+phase+': '+String(error.message).slice(0,180)+'; diagnostic='+JSON.stringify(diagnostic).slice(0,1500),{cause:error});
+ }
 }

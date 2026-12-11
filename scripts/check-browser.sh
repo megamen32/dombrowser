@@ -12,7 +12,7 @@ if [[ "$(uname -s)" != Linux || "$(id -u)" -eq 0 ]]; then
   printf 'The browser smoke requires a non-root Linux user and sandboxed Chrome.\n' >&2
   exit 2
 fi
-for tool in node flock; do
+for tool in node flock go; do
   command -v "$tool" >/dev/null || { printf 'Required executable is missing: %s\n' "$tool" >&2; exit 2; }
 done
 node -e 'if(Number(process.versions.node.split(".")[0])<22)throw Error("Node.js 22 or newer is required")'
@@ -28,6 +28,10 @@ if [[ ! -f "$FIXTURE_ENGINE_DIR/node_modules/rrweb/dist/rrweb.umd.min.cjs" || ! 
   printf 'Install the existing dependencies first: npm ci --prefix engine; npm ci --prefix adapters/scramjet\n' >&2
   exit 2
 fi
+# The explicit native tab regression is mandatory in this browser gate, even
+# when its viewer run uses prebuilt binary/assets.
+export RRWEB_BUNDLE="$FIXTURE_ENGINE_DIR/node_modules/rrweb/dist/rrweb.umd.min.cjs"
+go_root="$(CDPATH= cd -- "$FIXTURE_ENGINE_DIR/../go-engine" && pwd)"
 if [[ -n "${DOMBROWSER_TEST_BINARY:-}" && -z "${DOMBROWSER_TEST_ASSETS:-}" || -z "${DOMBROWSER_TEST_BINARY:-}" && -n "${DOMBROWSER_TEST_ASSETS:-}" ]]; then
   printf 'Supply DOMBROWSER_TEST_BINARY and DOMBROWSER_TEST_ASSETS together, or neither.\n' >&2
   exit 2
@@ -57,8 +61,6 @@ native_seconds=0
 assets_seconds=0
 provided=false
 if [[ -z "${DOMBROWSER_TEST_BINARY:-}" ]]; then
-  command -v go >/dev/null || { printf 'Go is required when no prebuilt binary is supplied.\n' >&2; exit 2; }
-  go_root="$(CDPATH= cd -- "$FIXTURE_ENGINE_DIR/../go-engine" && pwd)"
   export DOMBROWSER_TEST_BINARY="$build_dir/dombrowser"
   export DOMBROWSER_TEST_ASSETS="$build_dir/assets"
   start=$SECONDS
@@ -77,9 +79,15 @@ if [[ ! -x "$DOMBROWSER_TEST_BINARY" || ! -f "$DOMBROWSER_TEST_ASSETS/viewer.htm
   printf 'Native binary or canonical viewer assets are missing.\n' >&2
   exit 2
 fi
-node --input-type=module - "$DOMBROWSER_TEST_REPORT.build.json" "$native_seconds" "$assets_seconds" "$provided" <<'NODE'
+start=$SECONDS
+(
+  cd "$go_root"
+  go test -race -mod=readonly -p 2 -count=1 -v -run '^TestExplicitTabActivationLive$' -timeout 120s .
+)
+native_regression_seconds=$((SECONDS-start))
+node --input-type=module - "$DOMBROWSER_TEST_REPORT.build.json" "$native_seconds" "$assets_seconds" "$provided" "$native_regression_seconds" <<'NODE'
 import {writeFileSync} from 'node:fs';
-const [file,native,assets,provided]=process.argv.slice(2);
-writeFileSync(file,JSON.stringify({profile:'canonical-launcher-build-timing-v1',provided_artifacts:provided==='true',native_build_seconds:Number(native),asset_build_seconds:Number(assets)},null,2)+'\n',{flag:'wx',mode:0o600});
+const [file,native,assets,provided,nativeRegression]=process.argv.slice(2);
+writeFileSync(file,JSON.stringify({profile:'canonical-launcher-build-timing-v1',provided_artifacts:provided==='true',native_build_seconds:Number(native),asset_build_seconds:Number(assets),native_regression_seconds:Number(nativeRegression),native_regression:'TestExplicitTabActivationLive'},null,2)+'\n',{flag:'wx',mode:0o600});
 NODE
 node test-fixtures/server-browser/canonical_launcher_probe.mjs

@@ -580,8 +580,12 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 		st.active = tab
 		v.tab = ""
 	case "tab_select":
-		if st.tabs[a.TabID] == nil {
+		selected := st.tabs[a.TabID]
+		if selected == nil {
 			return nil, errors.New("unknown tab")
+		}
+		if err = selected.Activate(); err != nil {
+			return nil, err
 		}
 		st.active = a.TabID
 		v.tab = ""

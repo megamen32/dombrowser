@@ -9,6 +9,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -54,6 +55,18 @@ func (t *Tab) Key(key string) error {
 		return err
 	}
 	return t.withTab(func() error { return t.run(action) })
+}
+
+// Activate selects an already managed tab in Chromium. Only an explicit
+// viewer selection calls this; publishing or capturing a background tab does not.
+func (t *Tab) Activate() error {
+	return t.withTab(func() error {
+		ctx, cancel := context.WithTimeout(t.ctx, timeout)
+		defer cancel()
+		_, err := cdp.Call(ctx, chromedp.FromContext(t.ctx).Browser, target.ActivateTarget,
+			target.ActivateTargetParams{TargetID: t.frames.main.id})
+		return err
+	})
 }
 
 func (t *Tab) JPEG() ([]byte, error) {
