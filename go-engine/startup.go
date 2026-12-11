@@ -9,7 +9,11 @@ import (
 // context and cancel that context only when startup itself exceeds its bound.
 // A temporary first-Do context would also terminate a successfully opened tab.
 func initializeWithDeadline(ctx context.Context, cancel context.CancelFunc, initialize func() error) error {
-	timer := time.AfterFunc(timeout, cancel)
+	return initializeWithStartupBudget(ctx, cancel, timeout, initialize)
+}
+
+func initializeWithStartupBudget(ctx context.Context, cancel context.CancelFunc, budget time.Duration, initialize func() error) error {
+	timer := time.AfterFunc(budget, cancel)
 	err := initialize()
 	if !timer.Stop() {
 		// Expiry can win before the callback runs; do not publish a target that is

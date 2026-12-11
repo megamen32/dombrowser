@@ -11,6 +11,9 @@ WorkingDirectory=/opt/dombrowser
 EnvironmentFile=/etc/dombrowser/pool.env
 RuntimeDirectory=dombrowser-pool
 RuntimeDirectoryMode=0700
+StateDirectory=dombrowser-pool
+StateDirectoryMode=0700
+Environment=DOM_POOL_OPEN_OPERATIONS_DIR=/var/lib/dombrowser-pool/open-operations
 ExecStart=/usr/bin/node pool/gateway.mjs
 Restart=on-failure
 MemoryMax=512M

@@ -14,6 +14,9 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 experiment.test.mjs idle-handoff.test.mjs",
     "start": "node viewer-server.mjs",
-    "test:webmcp": "node --test --test-concurrency=1 webmcp.test.mjs viewer-shell.test.mjs mode-picker.test.mjs"
+    "test:webmcp": "node --test --test-concurrency=1 webmcp.test.mjs viewer-shell.test.mjs mode-picker.test.mjs",
+    "check:cookie-bridge": "node build-cookie-bridge.mjs --check",
+    "test:storage": "node --test --test-concurrency=1 cookie-bridge.test.mjs storage-bridge.test.mjs handoff-legacy.test.mjs session-storage-transfer.test.mjs go-backend.test.mjs go-backend-transfer.test.mjs open-operation.test.mjs staged-return.test.mjs forward-seal.test.mjs return-startup.test.mjs return-renewal.test.mjs sw-revival.test.mjs",
+    "test:storage-live": "node --test --test-concurrency=1 cookie-native-identity.test.mjs cookie-bridge-live.test.mjs storage-bridge-live.test.mjs transparent-handoff-live.test.mjs storage-handoff-safety-live.test.mjs"
   }
 }

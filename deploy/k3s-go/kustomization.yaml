@@ -3,6 +3,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../k3s
+  - open-operations-pvc.yaml
 images:
   - name: dombrowser
     newName: dombrowser

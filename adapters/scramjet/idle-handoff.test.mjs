@@ -53,7 +53,10 @@ test('idle clean handoff frees Chromium; old control link resumes Scramjet; dirt
    const hello=await post(origin+'/hello','Client '+token,{},instance);assert.equal(hello.status,200);
    const transfer=await post(origin+'/handoff','Client '+token,{url,cookies:{},storage:[],mode:'dom'},instance);
    assert.equal(transfer.status,200,JSON.stringify(transfer.body));
-   return {url,link,token,instance,viewer:transfer.body.viewer_url,viewToken:tokenOf(transfer.body.viewer_url)};
+   assert.equal(transfer.body.phase,'handoff-prepared');
+    const committed=await post(origin+'/complete-handoff','Client '+token,{revision:transfer.body.handoffRevision,storageScope:transfer.body.storageScope},instance);
+    assert.equal(committed.status,200);assert.equal(committed.body.handoffStatus,'completed');
+    return {url,link,token,instance,viewer:committed.body.viewer_url,viewToken:tokenOf(committed.body.viewer_url)};
   }
   const safe=await transfer('/safe');
   assert.ok(chromeChildren(child.pid)>0,'Chromium was launched');

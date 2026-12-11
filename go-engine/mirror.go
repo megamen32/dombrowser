@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chromedp/cdproto/cdp"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -20,30 +18,72 @@ const maxHistoryBytes = 16_000_000
 const maxHistoryEvents = 2048
 const recorderInit = `
 ;(()=>{
- if(globalThis.__dombrowserRecorderDocument===document)return;
- globalThis.__dombrowserRecorderDocument=document;
- globalThis.__dombrowserRecorderInstalled=true;
- const recordedDocument=document;
- const token=globalThis.crypto?.randomUUID?.()||Math.random().toString(36)+Date.now().toString(36);
- globalThis.__dombrowserContextToken=token;
- globalThis.__dombrowserRecord(JSON.stringify({contextToken:token}));
+ const recordedDocument=document, key='__dombrowserRecorderController';
+ const descriptor=Object.getOwnPropertyDescriptor, define=Object.defineProperty, apply=Reflect.apply;
+ if(descriptor(recordedDocument,key))return;
+ const add=EventTarget.prototype.addEventListener, remove=EventTarget.prototype.removeEventListener;
+ const ready=descriptor(Document.prototype,'readyState').get;
+ const record=rrweb.record, recordReceiver=rrweb, stringify=JSON.stringify;
+ const randomUUID=globalThis.crypto?.randomUUID, cryptoReceiver=globalThis.crypto;
+ const random=Math.random, now=Date.now;
+ let token='', binding, stopRecorder=null, paused=false, busy=false, failed=false;
+ let ownsRecorder=true;
  if(window.top!==window){
-  if(!globalThis.__dombrowserFrameDOM)return;
-  // Same-origin descendants are recorded by their nearest recorder.
-  try{if(window.parent.document)return}catch{}
+  if(!globalThis.__dombrowserFrameDOM)ownsRecorder=false;
+  else{try{if(window.parent.document)ownsRecorder=false}catch{}}
  }
- globalThis.__mirrorDocumentId=token;
- globalThis.__mirrorEmit=e=>globalThis.__dombrowserRecord(JSON.stringify({event:e,token}));
- const start=()=>{
-  if(document!==recordedDocument){recordedDocument.removeEventListener('readystatechange',start);return;}
-  if(document.readyState==='loading')return;
-  document.removeEventListener('readystatechange',start);
-  globalThis.__dombrowserStopRecorder=rrweb.record({emit:e=>globalThis.__mirrorEmit(e),
-    maskInputOptions:{password:true},recordCanvas:false,recordCrossOriginIframes:false,
-    inlineStylesheet:true,inlineImages:false,recordAfter:'DOMContentLoaded',
-    sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}});
- };
- document.addEventListener('readystatechange',start);start();
+ function epoch(){
+  token=randomUUID?apply(randomUUID,cryptoReceiver,[]):random().toString(36)+now().toString(36);
+  binding=globalThis.__dombrowserRecord;
+  globalThis.__dombrowserContextToken=token;
+  if(ownsRecorder){globalThis.__mirrorDocumentId=token;globalThis.__mirrorEmit=emit;}
+  apply(binding,globalThis,[stringify({contextToken:token})]);
+ }
+ function emit(event){apply(binding,globalThis,[stringify({event,token})]);}
+ const config={emit,maskInputOptions:{password:true},recordCanvas:false,recordCrossOriginIframes:false,
+  inlineStylesheet:true,inlineImages:false,recordAfter:'DOMContentLoaded',
+  sampling:{mousemove:false,mouseInteraction:false,scroll:40,input:'all'}};
+ function start(){
+  if(document!==recordedDocument||paused||busy||stopRecorder||!ownsRecorder)return;
+  if(apply(ready,recordedDocument,[])==='loading')return;
+  apply(remove,recordedDocument,['readystatechange',start]);
+  busy=true;
+  try{
+   const next=apply(record,recordReceiver,[config]);
+   if(typeof next!=='function')throw Error('owned recorder did not start');
+   stopRecorder=next;failed=false;
+  }catch(error){failed=true;throw error}finally{busy=false}
+ }
+ function pause(){
+  paused=true;
+  apply(remove,recordedDocument,['readystatechange',start]);
+  if(stopRecorder){
+   busy=true;
+   try{apply(stopRecorder,undefined,[]);stopRecorder=null;failed=false}
+   catch(error){failed=true;throw error}finally{busy=false}
+  }
+ }
+ function resume(){
+  if(failed&&stopRecorder)pause();
+  paused=false;
+  apply(add,recordedDocument,['readystatechange',start]);
+  start();
+ }
+ function control(action){
+  if(document!==recordedDocument)return {version:1,sameDocument:false};
+  if(!busy){
+   if(action==='pause')pause();
+   else if(action==='resume')resume();
+   else if(action==='rebind'){pause();epoch();resume();}
+  }
+  return {version:1,sameDocument:true,owned:ownsRecorder,running:!!stopRecorder,paused,busy,failed,ready:apply(ready,recordedDocument,[])};
+ }
+ define(recordedDocument,key,{value:control,writable:false,configurable:false,enumerable:false});
+ globalThis.__dombrowserRecorderDocument=recordedDocument;
+ globalThis.__dombrowserRecorderInstalled=true;
+ globalThis.__dombrowserStopRecorder=()=>control('pause');
+ epoch();
+ if(ownsRecorder){apply(add,recordedDocument,['readystatechange',start]);start();}
 })();`
 
 type Option func(*Engine) error
@@ -55,7 +95,7 @@ func WithRecorder(bundle []byte) Option {
 		if len(bundle) == 0 || len(bundle) > 2*1024*1024 {
 			return errors.New("invalid rrweb bundle")
 		}
-		e.recorder = "if(typeof globalThis.__dombrowserRecord==='function'&&globalThis.__dombrowserRecorderDocument!==document){\ntry{globalThis.__dombrowserStopRecorder?.()}catch{}\n" + string(bundle) + "\n" + recorderInit + "\n}"
+		e.recorder = "if(typeof globalThis.__dombrowserRecord==='function'&&!Object.getOwnPropertyDescriptor(document,'" + recorderControllerProperty + "')){\n" + string(bundle) + "\n" + recorderInit + "\n}"
 		return nil
 	}
 }
@@ -399,6 +439,21 @@ func (t *Tab) ensureRecorderDocument(ref *frameTarget) {
 	if ref.client == nil {
 		return
 	}
+	// The compatibility marker may be a guest getter. Serialize the entire
+	// native operation with preparation, then keep it outside any retained
+	// source lease. Waiting for target readiness above must not hold Session.mu.
+	s := t.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.contextClosed() || s.pages == nil {
+		return
+	}
+	s.pages.mu.Lock()
+	paused := s.pages.storageLeases[s.id] != nil
+	s.pages.mu.Unlock()
+	if paused {
+		return
+	}
 	current, err := chromedp.Evaluate[bool]("globalThis.__dombrowserRecorderDocument===document")(ctx, ref.client)
 	if err != nil || current {
 		return
@@ -407,5 +462,5 @@ func (t *Tab) ensureRecorderDocument(ref *frameTarget) {
 	if len(t.session.engine.frameSource) > 0 {
 		script = "globalThis.__dombrowserFrameDOM=true;\n" + script
 	}
-	_, _ = cdp.Call(ctx, ref.client, runtime.Evaluate, runtime.EvaluateParams{Expression: script})
+	_ = t.evaluateRecorder(ctx, ref.client, script)
 }

@@ -18,7 +18,7 @@ export function homeRuntime(clean){
  const key='dombrowser:recent-sites:v1';
  const $=(id)=>document.getElementById(id);
  const section=document.createElement('section');section.id='browser-home';section.hidden=true;section.setAttribute('aria-label','Начальная страница');
- section.innerHTML='<div class="home-center"><h1>DOMBrowser</h1><form class="home-search"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="home-search" aria-label="Поиск или адрес сайта" placeholder="Поиск или адрес сайта" autocomplete="off" spellcheck="false"><button type="submit" aria-label="Открыть">↗</button></form><p class="home-message" role="status"></p><div class="home-grid"></div><p class="home-empty">Недавно открытые сайты появятся здесь</p><button type="button" class="home-clear">Очистить историю</button></div>';
+ section.innerHTML='<div class="home-center"><h1>DOMBrowser</h1><form class="home-search"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="home-search" aria-label="Поиск или адрес сайта" placeholder="Поиск или адрес сайта" autocomplete="off" spellcheck="false"><button type="submit" aria-label="Открыть">↗</button></form><p class="home-message" role="status"></p><button id="start-session" type="button" hidden>Начать новый сеанс</button><div class="home-grid"></div><p class="home-empty">Недавно открытые сайты появятся здесь</p><button type="button" class="home-clear">Очистить историю</button></div>';
  document.body.append(section);
  const grid=section.querySelector('.home-grid'),message=section.querySelector('.home-message'),search=$('home-search'),empty=section.querySelector('.home-empty'),clear=section.querySelector('.home-clear');
  let entries=[],navigate=null,available=false,notice='',opened=false;
@@ -37,16 +37,19 @@ export function homeRuntime(clean){
   navigate(url);
  }
  function render(){
+  search.disabled=!available;section.querySelector('.home-search button').disabled=!available;
   grid.replaceChildren();
-  for(const e of entries){
-   const u=new URL(e.url),label=u.hostname.replace(/^www\./i,'');
-   const b=document.createElement('button');b.type='button';b.className='home-site';b.title=label;b.setAttribute('aria-label','Открыть '+label);
+  const fallback=document.body.hasAttribute('data-server-viewer')&&globalThis.DOMBrowserBootstrap?.startURL;
+  const shown=entries.length?entries:fallback?[{url:fallback,label:'Airlock Run'}]:[];
+  for(const e of shown){
+   const u=new URL(e.url),label=e.label||u.hostname.replace(/^www\./i,'');
+   const b=document.createElement('button');b.type='button';b.className='home-site';b.disabled=!available;b.title=label;b.setAttribute('aria-label','Открыть '+label);
    const icon=document.createElement('span');icon.className='home-icon';icon.textContent=label[0]?.toUpperCase()||'?';
    if(e.icon){const image=document.createElement('img');image.alt='';image.src=e.icon;image.addEventListener('error',()=>image.remove(),{once:true});icon.append(image)}
    const name=document.createElement('span');name.className='home-site-name';name.textContent=label;
    b.append(icon,name);b.onclick=()=>openURL(e.url);grid.append(b);
   }
-  empty.hidden=entries.length>0;clear.hidden=!entries.length;message.textContent=notice;
+  empty.hidden=shown.length>0;clear.hidden=!entries.length;message.textContent=notice;
  }
  function merge(input){entries=clean([...entries,...clean(input)]);save();if(opened)render()}
  function remember(raw,icon){

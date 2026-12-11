@@ -108,7 +108,7 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed || c.client != st.handoff {
+	if st.closed || c.client != (st.handoff || st.adapterOwned) || st.activationPending() {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}
@@ -149,6 +149,7 @@ type canonicalPixels struct {
 	Full     bool              `json:"full"`
 }
 type canonicalFrame struct {
+	AllowedModes     []string          `json:"allowedModes"`
 	SessionID        string            `json:"session_id"`
 	Generation       uint64            `json:"generation"`
 	URL              string            `json:"url"`
@@ -158,6 +159,7 @@ type canonicalFrame struct {
 	Events           []json.RawMessage `json:"events"`
 	EventsGzip       string            `json:"events_gz,omitempty"`
 	ActiveTab        string            `json:"active_tab"`
+	TabPolicy        string            `json:"tab_policy,omitempty"`
 	Tabs             []viewTab         `json:"tabs"`
 	Viewport         viewPort          `json:"viewport"`
 	Pixels           canonicalPixels   `json:"pixels"`
@@ -239,14 +241,19 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 		return f, err
 	}
 	port := viewPort{info.Width, info.Height}
-	f = canonicalFrame{SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f = canonicalFrame{AllowedModes: st.allowedModes(), SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f.TabPolicy = st.browser.ViewerTabPolicy()
 	f.NativeMedia = s.engine.NativeMediaEnabled()
 	f.ResourceRevision = t.ResourceRevision()
 	if f.Events == nil {
 		f.Events = []json.RawMessage{}
 	}
 	// The history decodes only this wire batch. Unsent events stay compressed.
-	if b.Ready && !v.forcePixels {
+	fullPixels, err := st.modes.fullPixels(v.forcePixels, b.Ready)
+	if err != nil {
+		return f, err
+	}
+	if !fullPixels {
 		// Draw only the real graphical regions on top of the DOM mirror.
 		regions, err := t.PixelRegions()
 		if err == nil {
@@ -431,7 +438,7 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 			viewError(w, err)
 			return true
 		}
-		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u}})
+		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u, "allowedModes": st.allowedModes(), "server_only": !st.handoff}})
 		return true
 	case "/view-api/rpc":
 		var req struct {
@@ -520,6 +527,14 @@ type viewArgs struct {
 var domRef = regexp.MustCompile(`^(\d+)\.d(\d+)$`)
 
 func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
+	if a.Action == "display" {
+		if a.Value == "" {
+			return nil, errors.New("invalid display mode")
+		}
+		if _, err := st.modes.nativeMode(a.Value); err != nil {
+			return nil, err
+		}
+	}
 	if st.profile != "" {
 		st.profileDirty = true
 	}
@@ -533,7 +548,7 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 	// replacement needs no current tab; keep stale-tab protection for actions
 	// that operate on an existing page.
 	recovering := a.Action == "tab_new" && st.tabs[st.active] == nil
-	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering {
+	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering && a.Action != "tab_policy" {
 		return nil, errors.New("active browser tab changed")
 	}
 	t := st.tabs[st.active]
@@ -548,7 +563,15 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 	reply := map[string]any{"ok": true, "session_id": id, "generation": v.generation}
 	var err error
 	switch a.Action {
+	case "tab_policy":
+		if err := st.browser.SetViewerTabPolicy(a.Value); err != nil {
+			return nil, err
+		}
+		reply["tab_policy"] = st.browser.ViewerTabPolicy()
 	case "tab_new":
+		if st.browser.ViewerTabPolicy() == "single" && t != nil {
+			return nil, errors.New("Включите несколько вкладок в настройках")
+		}
 		u := a.URL
 		if u == "" {
 			u = st.startURL
@@ -567,8 +590,12 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 		st.active = tab
 		v.tab = ""
 	case "tab_select":
-		if st.tabs[a.TabID] == nil {
+		selected := st.tabs[a.TabID]
+		if selected == nil {
 			return nil, errors.New("unknown tab")
+		}
+		if err = selected.Activate(); err != nil {
+			return nil, err
 		}
 		st.active = a.TabID
 		v.tab = ""
@@ -697,6 +724,10 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 			return err
 		}
 		tabChange := st.browser.TabsSignal()
+		var focusChange <-chan struct{}
+		if st.adapterOwned {
+			focusChange = st.browser.ViewerFocusSignal()
+		}
 		st.syncTabs()
 		change := st.view.signal()
 		t := st.tabs[st.active]
@@ -741,6 +772,7 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 		case <-change:
 		case <-domChange:
 		case <-tabChange:
+		case <-focusChange:
 		case <-timer.C:
 		}
 		timer.Stop()

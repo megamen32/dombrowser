@@ -11,11 +11,21 @@ func TestHelperOwnerCapacityBounds(t *testing.T) {
 	if err != nil || limit != 3*4+32 {
 		t.Fatalf("configured live capacity plus cleanup allowance: %d %v", limit, err)
 	}
-	maxInt := int(^uint(0) >> 1)
-	for _, shape := range [][2]int{{0, 1}, {1, 0}, {-1, 1}, {maxInt, 1}, {maxInt / 2, 3}} {
+	for _, shape := range [][2]int{{0, 1}, {1, 0}, {-1, 1}, {1, -1}} {
 		if _, err := helperOwnerCapacity(shape[0], shape[1]); err == nil {
-			t.Fatalf("invalid or overflowing capacity accepted: %v", shape)
+			t.Fatalf("nonpositive capacity accepted: %v", shape)
 		}
+	}
+	maxInt := int(^uint(0) >> 1)
+	for _, shape := range [][2]int{{maxInt, 1}, {1, maxInt}, {maxInt / 2, 3}, {maxInt, maxInt}, {maxInt - helperOwnerGrace, 1}} {
+		limit, err := helperOwnerCapacity(shape[0], shape[1])
+		if err != nil || limit != maxInt {
+			t.Fatalf("positive extreme capacity must saturate safely: %v -> %d %v", shape, limit, err)
+		}
+	}
+	limit, err = helperOwnerCapacity(maxInt-helperOwnerGrace-1, 1)
+	if err != nil || limit != maxInt-1 {
+		t.Fatalf("representable capacity was changed by saturation: %d %v", limit, err)
 	}
 }
 

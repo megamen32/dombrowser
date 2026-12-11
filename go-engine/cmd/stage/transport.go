@@ -86,7 +86,7 @@ func (s *stage) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	st.mu.Lock()
 	tab := st.tabs[tabID]
-	closed := st.closed
+	closed := st.closed || st.activationPending()
 	st.mu.Unlock()
 	if mode == "dom" && st.browser.Public() {
 		http.Error(w, "public web uses JPEG", 400)

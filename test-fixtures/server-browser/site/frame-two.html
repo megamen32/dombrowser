@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture frame two video</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/fixture.css"><script src="/fixture-config.js"></script><script type="module" src="/frame-two.js"></script></head>
+<body class="frame-page">
+<header class="page-header"><div><h1>Level two iframe · native video</h1><p class="small muted">A local six-second clip. Playback starts only after a user action.</p></div></header>
+<main>
+ <section class="panel status" aria-label="Frame two status"><h2 id="ready-state" role="status">LOADING</h2><dl class="status-grid"><dt>Document</dt><dd><code id="document-marker">pending</code></dd><dt>Role / origin</dt><dd id="document-role"></dd><dt>Viewport</dt><dd id="viewport-value"></dd><dt>Action sequence</dt><dd id="action-count">0</dd><dt>Last action</dt><dd id="last-action"></dd></dl></section>
+ <section class="panel"><div class="media-grid"><div><div class="video-shell"><video id="nested-video" controls muted playsinline preload="metadata"><source src="/media/fixture.webm" type="video/webm"><source src="/media/fixture.mp4" type="video/mp4">Native video playback is required.</video></div><div class="toolbar"><button type="button" id="video-play" disabled>Play</button><button type="button" id="video-pause" disabled>Pause</button><button type="button" id="video-seek" disabled>Pause at 2.5 s</button><button type="button" id="video-restart" disabled>Reset to 0 s</button></div></div><div class="media-meta"><p>The source clip changes from red to green to blue.</p><div class="color-key"><span class="red">0.5 s: red</span><span class="green">2.5 s: green</span><span class="blue">4.5 s: blue</span></div><output class="result" id="video-state" aria-live="off">Waiting for real video metadata</output><p class="small muted">A changing timer alone does not prove that the viewer displays native video frames.</p></div></div></section>
+ <div class="frame-scroll-space" id="frame-two-bottom">Frame two scroll target. The video and its controls belong to this native document.</div>
+</main>
+</body></html>

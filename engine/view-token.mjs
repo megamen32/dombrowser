@@ -41,8 +41,8 @@ export function viewerMayCall(claims,name,args){
   return args.action!=='close';
 }
 
-export function viewerURL(base,token){
-  const path='/view#'+encodeURIComponent(token);
+export function viewerURL(base,token,{root=false}={}){
+  const path=(root?'/#':'/view#')+encodeURIComponent(token);
   if(!base)return path;
   return base.replace(/\/+$/,'')+path;
 }

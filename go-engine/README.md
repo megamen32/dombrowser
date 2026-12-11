@@ -2,7 +2,7 @@
 
 Go + Chromedp is an optional server backend for the existing DOMBrowser. The original JavaScript viewer, rrweb recorder/replayer, Scramjet frontend, MCP App and resource rewriting remain in use. There is no separate Go browser interface. The Go worker runs without a Node process; optional Scramjet and pool controllers continue to use their existing Node implementations.
 
-The original Node deployment remains the default. See [optional deployment](../docs/go-deployment.md) for standalone Go, three private hosts and a K3s overlay. Kubernetes is not a dependency of the binary or gateway.
+Select the backend explicitly in the service configuration. See [deployment](../docs/go-deployment.md) for standalone Go, three private hosts and a K3s overlay, and the dated operational receipts for the installed production revision. Kubernetes is not a dependency of the binary or gateway.
 
 ## Build and run an isolated preview
 
@@ -37,17 +37,23 @@ Public browsing uses a guarded proxy: all DNS answers are validated, connections
 
 Canvas and unsupported embed regions retain bounded JPEG overlays while the DOM remains the primary surface. `DOM_MIRROR_FRAME_DOM=1` enables the frame DOM helper, and `DOM_MIRROR_NATIVE_MEDIA=1` enables the existing media-control contract with an isolated asset origin. These are separate features from whole-page pixel mode. Cross-origin target integration and managed popups have dedicated real-browser regression tests through their actual viewer/MCP paths. The original widget preserves native seek intent across older replay events and delayed acknowledgements; MP4/WAV tests verify the source and replay positions without feedback commands.
 
-Profiles preserve the existing version-one file layout, private permissions and owner/site scope. The pinned Playwright 1.65.1 storage codec is generated into `storage.js` for state interoperability, including IndexedDB and partitioned-cookie metadata. Blob, File and DataView values explicitly reject checkpoint while the session stays alive. Default and automatic return to Scramjet reject nonempty IndexedDB and partitioned cookies; a manual return can explicitly omit them as described below. The pinned codec does not represent IndexedDB auto-increment generator counters, so profile interoperability must not be read as a guarantee for that state. Validation rejects malformed or unsupported state before replacing a stored profile; concurrent external profile changes are not overwritten. The representable profile state and the narrower state transferable to Scramjet are validated separately. See the storage/profile tests for the exact accepted schema.
+Custom stateless rewrite-only bundles may omit `releaseRewriteIndex`. Stateful rewrite-only bundles must provide synchronous index cleanup; a cleanup function may return no value. Frame DOM requires `resetFrameTab`, `releaseFrameDocument`, and `releaseFrameTab`, plus `releaseRewriteIndex` and `releaseRewritePrefix` when resource rewriting is enabled. The worker checks that these entry points are functions before the first BrowserContext is admitted. Cleanup phases each receive a bounded attempt, and failed cleanup keeps its owner slot charged until a later attempt succeeds or the Chromium generation ends.
+
+Storage transfer version 2 uses the same codec in the Go worker and Scramjet. It preserves localStorage, IndexedDB databases, stores, indexes, keys and records, including Blob/File, typed arrays, DataView, cycles, and auto-increment generator state. Native storage partitions retain their top-level site and cross-site ancestor identity, including historical iframe scopes after navigation. Cookies retain host-only/domain identity, HttpOnly and CHIPS partition metadata. Each Scramjet capability owns a separate physical storage namespace; upstream database names remain logical names within that scope.
+
+Profiles retain private permissions and owner/site scope. Go can read legacy version-one profiles using the pinned Playwright 1.65.1 decoder; profiles with version-two database graphs or storage partitions require a compatible version-two reader. Ordinary state uses the legacy profile format only when conversion is lossless. An older Node or Go release must not be pointed at new rich profiles without a compatible backup or migration. Validation rejects malformed or unrepresentable state before replacing a stored profile; concurrent external profile changes are not overwritten. Opaque native storage keys or values that the codec cannot reconstruct keep the source session available and never authorize data omission. See [the complete transfer contract](../docs/transparent-storage-transfer.md) and storage/profile tests.
 
 ## Client-first handoff
 
 The original `adapters/scramjet/viewer-server.mjs` selects Go only when both `DOM_GO_ENGINE_URL` and `DOM_GO_ENGINE_TOKEN_FILE` are configured. The Engine credential must be separate from the MCP and pool credentials. The adapter does not import or launch the Node browser backend in this mode.
 
-A local Scramjet link starts no server browser. Handoff imports supported cookies/localStorage and client environment into Go and uses the original DOM/pixel viewer. Return is a prepare/commit transaction: the adapter validates inverse conversion before Go closes the context, and Go rechecks page activity and storage before committing. A lost commit response can retry the same ticket. Conversion and pre-close validation failures keep the server session available. Failed context disposal retains its admission charge until cleanup is confirmed.
+A local Scramjet link starts no server browser. Handoff checks observable unsupported state, stops new upstream work, drains all outstanding responses and cookie persistence, and imports the version-two storage snapshot and client environment into a staged Go context while the original local iframe stays attached. The source is rechecked and detached only after exact revision/scope/owner acknowledgement; an aborted handoff resumes the same original page. The existing DOM/pixel viewer is reused. Return first prepares a snapshot while the Go session stays alive. The local browser restores it into a fresh scope and reads back both IndexedDB/localStorage and the complete cookie jar before acknowledging that exact prepared revision. Only that acknowledgement permits Go to recheck activity/storage and close its context. Restoration failure cancels preparation and returns the user to the existing Go session; no page script runs in the partially restored destination.
 
-When manual return encounters IndexedDB or partitioned cookies, the viewer asks whether to remain on the server or continue locally without those unsupported data. Cancelling the initial confirmation leaves the server session open. A retry after an uncertain commit asks for consent again before reusing its pinned ticket; cancellation of that retry does not undo a commit that may already have completed. Only explicit confirmation sends `discardUnsupportedStorage: true`; the active site's ordinary cookies and localStorage still pass through the existing converter. The full original storage snapshot remains subject to commit-time drift checks, and a pending idempotent ticket cannot change its consent mode. Automatic return never opts into data discard. This is a declared partial transfer, not IndexedDB or CHIPS support in Scramjet.
+A lost commit response retries the same ticket and converted snapshot. Failed context disposal retains its admission charge until cleanup is confirmed. Once drift validation and profile checkpoint pass, the return enters a closing phase. A transient disposal failure returns HTTP 503 and retains the ticket; retry, expiry, or the reaper can confirm closure and atomically publish the same receipt. Preparation timeout and cancellation cannot erase a closing return. The bounded receipt cache uses a one-minute expiry. This supports recovery within running processes, not durable recovery across arbitrary process restarts.
 
-Automatic return requires an unwatched, clean, idle page with transferable storage, no pending writes and no open sockets. The client capability is rotated after a successful return. A later handoff can restart Chromium and, through the optional gateway, choose a different worker. Existing commands are never replayed on another worker after failure. The [pool documentation](../docs/worker-pool.md) describes placement and route affinity.
+Manual and automatic return use the same complete storage path, without a confirmation dialog or a discard option. An incompatible old client cannot silently send a cookies/localStorage-only snapshot: Go handoff requires version negotiation and the current capability's storage scope. The client also upgrades its service worker to the release's exact asset version before opening a frame.
+
+Automatic return requires an unwatched, clean, idle page with transferable storage, no pending writes and no open sockets. It prepares the return, but Chromium remains allocated until the local browser restores and acknowledges the snapshot. A disconnected local browser therefore does not cause premature data disposal. The client capability rotates when return preparation is issued. A later handoff can restart Chromium and, through the optional gateway, choose a different worker. Existing commands are never replayed on another worker after failure. The [pool documentation](../docs/worker-pool.md) describes placement and route affinity.
 
 ## MCP and admission
 
@@ -57,9 +63,10 @@ Optional pool identity uses `DOM_MIRROR_ROUTE_ID` and `DOM_POOL_SECRET_FILE`. Go
 
 ## Regression commands
 
-From the repository root, with locked dependencies and generated assets available:
+From the repository root, with locked dependencies and generated assets available. Live adapter tests require the locked development dependencies, including `playwright-core`; the production install may still omit them:
 
 ```sh
+npm ci --prefix adapters/scramjet --include=dev
 REPO_ROOT="$(pwd)"
 (cd go-engine && \
   CHROME_BIN=/usr/bin/google-chrome \
@@ -72,7 +79,10 @@ REPO_ROOT="$(pwd)"
 (cd go-engine && go vet ./...)
 npm test --prefix engine
 STAGE_URL=http://127.0.0.1:18479 PUBLIC_WEB_TEST=1 node go-engine/test-canonical.mjs
-node --test adapters/scramjet/go-backend.test.mjs pool/*.test.mjs
+npm run test:storage --prefix adapters/scramjet
+node --test pool/*.test.mjs
+DOM_GO_TEST_BINARY=/tmp/dombrowser-go DOM_GO_TEST_ASSETS=/tmp/dombrowser-go-assets \
+  npm run test:storage-live --prefix adapters/scramjet
 STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
   PUBLIC_WEB_TEST=1 node go-engine/test-client-first.mjs
 STAGE_BINARY=/tmp/dombrowser-go CANONICAL_ASSETS=/tmp/dombrowser-go-assets \
@@ -147,6 +157,10 @@ The follow-up release removes the default public-start network dependency and ad
 
 Original MCP response fields `service` and `nodes` are retained alongside the Go `ax` field. The original widget consumer verifies those fields through real rendering and input. Native media captures a local seek before the queued browser event, so an older rrweb pause cannot overwrite it; unchanged positions are deduplicated during slow decoding.
 
-Final combined Go acceptance passed 124 tests with zero failures and zero skips, using the final viewer assets. Static analysis passed; adapter/pool unit gates passed 12 tests and media unit gates passed 10 tests. The original iframe MCP App consumer and the real client-first return/restart cycle both passed.
+The initial readiness run (`regression-final-20261209.jsonl`, 2026-12-09 from 08:46 to 08:48 Europe/Moscow) reported 124 passes with zero failures or skips. It predates the subsequent cleanup and return fixes. Static analysis, 12 adapter/pool checks, 10 media checks, the original iframe MCP App consumer, and the client-first return/restart cycle passed at that checkpoint.
+
+The later 138-pass working-tree gate is scoped separately in [the operational record](../docs/go-production-readiness-20261209.md). Use the candidate-specific source hashes, validation results and deployment receipts in [PR 26](https://github.com/megamen32/dombrowser/pull/26) to assess later revisions.
+
+The transparent storage follow-up is tracked in [PR 27](https://github.com/megamen32/dombrowser/pull/27). Its [targeted acceptance record](../docs/go-storage-transfer-acceptance-20261209.md) covers complete IndexedDB/cookie transfer, real drift recovery and destination failure through the original UI. Final immutable-artifact and installation results are recorded separately from these candidate checks.
 
 See [the container sandbox profile and its runtime evidence](../docs/chromium-container-sandbox.md). It fixes the demonstrated seccomp restriction while retaining Chromium's namespace and renderer sandboxes. A container smoke, a Kubernetes smoke and a production rollout are recorded separately.

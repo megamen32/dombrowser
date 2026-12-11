@@ -5,6 +5,7 @@
   const displayButton=document.querySelector('#display'),foot=document.querySelector('.foot');
   const threeModes=document.body.hasAttribute('data-three-modes'),domButton=document.querySelector('#mode-dom'),localButton=document.querySelector('#mode-scramjet');
   if(threeModes){localButton.disabled=true;localButton.title='Scramjet: вернуть управление клиенту';}
+  const modePolicy=globalThis.DOMBrowserModes,modeAllowed=mode=>modePolicy?.allows(mode)!==false;
   let returningClient=false;
   const startPage=threeModes?globalThis.DOMBrowserHome:null;
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
@@ -37,7 +38,12 @@
   window.addEventListener('focus',()=>{lastSize='';scheduleResize();});
   // Ordinary DOM scrolls locally. Graphics-only surfaces send coalesced
   // wheel input through the same optimistic state queue as text.
-  function action(params){if(!returningClient)void inputSync.action(params).catch(()=>{});}
+  function action(params){
+    if(returningClient)return;
+    const navigation=globalThis.DOMBrowserNavigation;
+    const ticket=['navigate','reload','back','forward'].includes(params.action)?navigation?.begin('Загрузка страницы…'):null;
+    void inputSync.action(params).then(()=>{if(ticket!=null)navigation.finish(ticket,'Подключено')}).catch(e=>{if(ticket!=null)navigation.finish(ticket,'Не удалось открыть страницу. '+(e.message||'Ошибка соединения'),true)});
+  }
   function wheelFallback(e,point){
     const mult=e.deltaMode===1?16:e.deltaMode===2?root.clientHeight:1;
     inputSync.wheel(point,e.deltaX*mult,e.deltaY*mult);
@@ -145,6 +151,8 @@
     if(result.isError)throw Error(result.content?.[0]?.text||'Ошибка браузера');
     return result;
   }
+  // Navigation completion belongs to action()'s captured ticket. An older
+  // queued input failure must never finish the currently visible navigation.
   function fail(e){error.textContent=' '+(e.message||String(e));}
   let pushMode=false,transportEpoch=0;
   function setTransport(mode){
@@ -153,9 +161,12 @@
     if(!pushMode&&session)void poll(session);
   }
   let webTabs=[],webRegistration=null,webRegistering=false;
-  const webTabIds=new Map();let nextWebTab=0;
+  const webTabIds=new Map(),tabNodes=new Map();let nextWebTab=0;
   function updateTabs(batch){
     if(!Array.isArray(batch.tabs)||!batch.tabs.length)return;
+    const previousIds=new Set(webTabs.map(t=>t.id)),previousActive=activeTab;
+    const added=batch.tabs.filter(t=>!previousIds.has(t.id));
+    const membershipChanged=added.length>0||previousIds.size!==batch.tabs.length;
     webTabs=batch.tabs.map(t=>{
       if(!webTabIds.has(t.id))webTabIds.set(t.id,++nextWebTab);
       return {tabId:webTabIds.get(t.id),id:t.id,url:t.url,title:t.title,active:t.id===(batch.active_tab||activeTab)};
@@ -176,6 +187,49 @@
     }
     if(document.activeElement!==select||select.value!==activeTab)select.value=activeTab;
     bar.hidden=false;
+    globalThis.DOMBrowserChrome?.setTabPolicy?.(batch.tab_policy,batch.tabs.length,async value=>{
+      if(!session||disposed||returningClient)return;
+      const ownedSession=session;
+      const result=await inputSync.action({action:'tab_policy',value});
+      if(session===ownedSession&&result?.structuredContent?.tabs)updateTabs(result.structuredContent);
+    });
+    const list=document.querySelector('#tab-list');
+    if(list){
+      const focused=document.activeElement,hadFocus=list.contains(focused),ids=new Set(batch.tabs.map(t=>t.id));
+      for(const [id,nodes] of tabNodes)if(!ids.has(id)){nodes.row.remove();tabNodes.delete(id);}
+      let before=list.firstElementChild;
+      for(const t of batch.tabs){
+        let nodes=tabNodes.get(t.id);
+        if(!nodes){
+          const row=document.createElement('div');row.className='browser-tab';row.dataset.tabId=t.id;row.setAttribute('role','presentation');
+          const tab=document.createElement('button');tab.type='button';tab.dataset.tabId=t.id;tab.setAttribute('role','tab');tab.setAttribute('aria-controls','surface');
+          const close=document.createElement('button');close.type='button';close.className='tab-close';close.dataset.tabClose=t.id;close.textContent='×';
+          tab.addEventListener('click',()=>{if(session&&activeTab!==t.id)action({action:'tab_select',tab_id:t.id});});
+          close.addEventListener('click',()=>{if(session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:t.id});});
+          tab.addEventListener('keydown',e=>{
+            if(e.key==='Delete'){e.preventDefault();if(session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:t.id});return;}
+            if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+            const buttons=[...list.querySelectorAll('[role="tab"]')],index=buttons.indexOf(tab);
+            const next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(index+(e.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length;
+            e.preventDefault();buttons[next]?.focus();
+          });
+          row.append(tab,close);nodes={row,tab,close};tabNodes.set(t.id,nodes);
+        }
+        const label=(t.title||(t.url!=='about:blank'&&t.url)||'Новая вкладка').slice(0,200),selected=t.id===activeTab;
+        nodes.tab.textContent=label;nodes.tab.title=label+(t.url&&t.url!==label?'\n'+t.url:'');
+        nodes.tab.setAttribute('aria-selected',String(selected));nodes.tab.tabIndex=selected?0:-1;
+        nodes.row.toggleAttribute('data-active',selected);
+        nodes.close.setAttribute('aria-label','Закрыть вкладку «'+label+'»');nodes.close.title='Закрыть вкладку';
+        if(nodes.row===before)before=before.nextElementSibling;else list.insertBefore(nodes.row,before);
+      }
+      // Reconcile in place: background updates must not steal page or tab focus.
+      if(hadFocus&&!list.contains(focused))tabNodes.get(activeTab)?.tab.focus();
+      if(membershipChanged||activeTab!==previousActive){
+        globalThis.DOMBrowserChrome?.revealTabs?.();
+        const visible=activeTab!==previousActive?activeTab:added.at(-1)?.id||activeTab;
+        tabNodes.get(visible)?.tab.scrollIntoView({block:'nearest',inline:'nearest'});
+      }
+    }
   }
   function installWebMCP(){
     const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
@@ -235,6 +289,7 @@
     void api.register(context,driver).then(reg=>{webRegistration=reg;window.addEventListener('pagehide',()=>reg.dispose(),{once:true})}).catch(e=>console.warn('WebMCP registration failed:',e.message)).finally(()=>{webRegistering=false});
   }
   function attach(result){
+    modePolicy?.restrict(result?.structuredContent?.allowedModes);
     const id=result?.structuredContent?.session_id;
     if(!id||id===session)return;
     cancelDisplay();lastDisplayFrame=null;displayError='';domReady=false;domPresentation=null;
@@ -250,6 +305,19 @@
     startPage?.hide();
     clearTimeout(timer);scheduleResize();installWebMCP();if(!pushMode)void poll(id);
   }
+  function detachSession(){
+    session=undefined;cursor=undefined;generation=undefined;activeTab=undefined;
+    transportEpoch++;resizeEpoch++;clearTimeout(timer);clearTimeout(resizeTimer);lastSize='';
+    cancelDisplay();inputSync.reset();releasePixelURLs();lastPixels=[];
+    if(player)player.destroy();player=null;pixelMode=false;domReady=false;domPresentation=null;
+    lastDisplayFrame=null;displayError='';surfaceKey='';surfaceVersion++;
+    root.replaceChildren();root.inert=false;address.disabled=false;
+    const tabs=document.querySelector('#tabbar');if(tabs){tabs.inert=false;tabs.hidden=true;}
+    webTabs=[];tabNodes.clear();document.querySelector('#tab-list')?.replaceChildren();globalThis.DOMBrowserChrome?.setTabPolicy?.(null,0,null);
+    const tabsReveal=document.querySelector('#tabs-reveal');if(tabsReveal)tabsReveal.hidden=true;
+    document.body.removeAttribute('data-tabs-peek');
+    startPage?.hide();globalThis.DOMBrowserChrome?.setNavigation(false,false,false);renderDisplayStatus();
+  }
   function receive(data,e){
     if(!data||data.jsonrpc!=='2.0')return;
     if(data.id!==undefined && pending.has(data.id) && ('result' in data||'error' in data)){
@@ -257,6 +325,7 @@
       const waiter=pending.get(data.id);pending.delete(data.id);
       if(data.error)waiter.reject(Error(data.error.message));else waiter.resolve(data.result);
     }else if(data.method==='ui/notifications/tool-result'){attach(data.params);}
+    else if(data.method==='dom-browser/session-unavailable'){detachSession();}
     else if(data.method==='dom-browser/transport'){setTransport(data.params?.mode);}
     else if(data.method==='dom-browser/batch'){
       if(pushMode&&data.params?.session_id===session&&!disposed)showPushed(data.params);
@@ -604,12 +673,12 @@
     renderDisplayStatus();
   }
   function renderDisplayStatus(){
-    const busy=Boolean(displayRequest)||returningClient;
-    displayButton.disabled=busy;
+    const busy=Boolean(displayRequest)||returningClient||globalThis.DOMBrowserNavigation?.current()!=null;
+    displayButton.disabled=busy||!modeAllowed(threeModes?'pixels':lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
     displayButton.setAttribute('aria-busy',String(Boolean(displayRequest)&&(!threeModes||displayRequest.mode==='pixels')));
-    if(threeModes){domButton.disabled=busy;domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
+    if(threeModes){domButton.disabled=busy||!modeAllowed('dom');domButton.setAttribute('aria-busy',String(displayRequest?.mode==='dom'));domButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='dom'));}
     if(threeModes){
-      localButton.disabled=busy||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly');
+      localButton.disabled=busy||!modeAllowed('scramjet')||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly');
       localButton.setAttribute('aria-busy',String(returningClient));
     }
     displayButton.setAttribute('aria-pressed',String(lastDisplayFrame?.mode==='pixels'));
@@ -648,6 +717,7 @@
     if(!session||displayRequest||disposed||returningClient)return;
     startPage?.hide();
     const id=session,mode=requested||(lastDisplayFrame?.mode==='pixels'?'dom':'pixels');
+    if(!modeAllowed(mode)){error.textContent=' Этот режим отключён в приложении';return;}
     if(requested&&lastDisplayFrame?.mode===mode)return;
     displayError='';error.textContent='';
     const request={mode,revision:null,timer:null};
@@ -667,6 +737,8 @@
     }catch(e){if(displayRequest===request)finishDisplay(e.message||'Ошибка переключения режима');}
   }
   function show(batch){
+    modePolicy?.restrict(batch.allowedModes);
+    if(!modeAllowed(batch.fallback?'pixels':'dom')){fail(Error('Сервер прислал отключённый режим просмотра'));return;}
     if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
     nativeMedia=Boolean(batch.native_media);mediaOrigin=batch.resourceOrigin||'';
     updateSurface(batch);
@@ -712,7 +784,7 @@
     if(batch.viewport){const f=root.querySelector('iframe');if(f){f.style.width=batch.viewport.width+'px';f.style.height=batch.viewport.height+'px';}}
     cursor=batch.cursor;
     if(document.activeElement!==address)address.value=batch.url;
-    if(!inputSync.failed()&&!displayError)error.textContent='';
+    if(!inputSync.failed()&&!displayError&&!globalThis.DOMBrowserNavigation?.hasError())error.textContent='';
     bind();retryAssets(batch);refreshPixels();if(domReady)presented(batch,'Подключено','dom');
   }
   async function poll(id){
@@ -737,8 +809,9 @@
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session){if(startPage?.visible()){startPage.hide();if(name==='back')return}action({action:name});}});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
+  modePolicy?.subscribe(renderDisplayStatus);
   async function returnToClient(){
-    if(returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
+    if(!modeAllowed('scramjet')||returningClient||displayRequest||!session||!localTransport?.returnClient||document.body.hasAttribute('data-readonly'))return;
     startPage?.hide();returningClient=true;root.inert=true;
     document.querySelector('#tabbar').inert=true;address.disabled=true;error.textContent='';renderDisplayStatus();
     try{
