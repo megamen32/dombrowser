@@ -8,12 +8,23 @@
 .foot{bottom:calc(var(--bar-bottom) + 53px);width:max-content;padding:7px 12px;border-radius:12px;font-size:12px;overflow-wrap:anywhere;text-align:center}.foot[hidden]{display:none}[role=alert]{color:#ffb7bf}
 @media(max-width:380px){#nav button{flex-basis:30px}}
 
-#tabbar{position:fixed;top:max(6px,env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:10001;display:flex;align-items:center;gap:3px;max-width:calc(100% - 16px);width:min(420px,calc(100% - 16px));padding:4px;color:#f6f6f7;background:rgba(28,30,34,.94);border:1px solid #ffffff25;border-radius:999px;box-shadow:0 3px 15px #0003;backdrop-filter:blur(18px)}
-#tabbar[hidden]{display:none}#tabs{min-width:0;flex:1;height:28px;border:0;border-radius:999px;padding:0 9px;background:#232529;color:inherit;font:inherit;text-overflow:ellipsis}#tabbar button{display:grid;place-items:center;flex:0 0 30px;height:30px;border:0;border-radius:50%;color:inherit;background:transparent;cursor:pointer}#tabbar button:hover{background:#ffffff20}
+#tabbar{position:fixed;top:0;left:0;right:0;z-index:10001;display:flex;align-items:center;gap:4px;width:100%;padding:max(5px,env(safe-area-inset-top,0px)) 8px 5px;color:#eef0f3;background:rgba(32,33,36,.97);border-bottom:1px solid #ffffff20;box-shadow:0 2px 8px #0003;backdrop-filter:blur(18px)}
+#tabbar[hidden]{display:none}#tabs{display:none;min-width:0;flex:1;height:28px;border:0;border-radius:999px;padding:0 9px;background:#232529;color:inherit;font:inherit;text-overflow:ellipsis}
+#tabbar button{display:grid;place-items:center;flex:0 0 30px;height:30px;border:0;border-radius:6px;color:inherit;background:transparent;cursor:pointer}#tabbar button:hover{background:#ffffff18}
+#tab-list{display:flex;flex:0 1 auto;min-width:0;gap:4px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.browser-tab{display:flex;align-items:center;flex:0 0 clamp(120px,18vw,220px);min-width:0;max-width:220px;border-radius:8px;background:#ffffff06}
+.browser-tab[data-active]{background:#45474d;box-shadow:inset 0 -2px #73d99a}
+#tabbar .browser-tab [role=tab]{display:block;flex:1;min-width:0;height:32px;padding:0 10px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;border-radius:8px 0 0 8px}
+#tabbar .tab-close{flex-basis:24px;width:24px;height:24px;margin-right:4px;font-size:19px;border-radius:50%}
+#tabbar #tab-new{flex:none;width:32px}#tabbar #tabs-hide{margin-left:auto;flex:none;width:30px}
+#tabbar #tab-close{display:none}#tabbar :focus-visible{outline:2px solid #73d99a;outline-offset:-2px}
+body[data-client-first] #tabbar{top:max(6px,env(safe-area-inset-top,0px));left:50%;right:auto;transform:translateX(-50%);max-width:calc(100% - 16px);width:min(420px,calc(100% - 16px));padding:4px;border:1px solid #ffffff25;border-radius:999px}
+body[data-client-first] #tabs{display:block}body[data-client-first] #tab-list{display:none}body[data-client-first] #tabbar #tab-close{display:grid}
+body[data-client-first] #tabbar button{border-radius:50%}
 
 #no-dom-surface{display:none!important}
 
-body[data-readonly] #surface{pointer-events:none}body[data-readonly] #surface *{pointer-events:none!important}body[data-readonly] #nav,body[data-readonly] #tab-new,body[data-readonly] #tab-close{display:none}
+body[data-readonly] #surface{pointer-events:none}body[data-readonly] #surface *{pointer-events:none!important}body[data-readonly] #nav,body[data-readonly] #tab-new,body[data-readonly] #tab-close,body[data-readonly] .tab-close{display:none}
 
 #nav #display[aria-busy=true]{color:#f5c451;background:#f5c45126;cursor:progress}body:has(#display[aria-busy=true]) .foot #state{color:#f5c451}
 
@@ -69,6 +80,12 @@ body[data-home-open] .foot{display:none}
 body[data-three-modes] #nav,body[data-three-modes] #tabbar,body[data-three-modes] .foot{transition:opacity .22s ease}
 body[data-chrome-idle] #nav,body[data-chrome-idle] #tabbar,body[data-chrome-idle] .foot{opacity:.08}
 body[data-tabs-hidden] #tabbar,body[data-chrome-collapsed] #tabbar,body[data-chrome-collapsed] #nav,body[data-chrome-collapsed] .foot{display:none}
+/* The server tab strip overlays the page; showing it never resizes the viewport. */
+body[data-server-viewer] #tabbar{opacity:0;transform:translateY(-110%);pointer-events:none;transition:opacity .18s ease,transform .18s ease}
+body[data-server-viewer][data-tabs-peek] #tabbar:not([hidden]){display:flex;opacity:1;transform:translateY(0);pointer-events:auto}
+#tabs-reveal{position:fixed;top:0;left:0;width:100%;height:max(10px,env(safe-area-inset-top,0px));z-index:10000;border:0;padding:0;background:transparent;cursor:pointer}
+#tabs-reveal::after{content:'';position:absolute;top:2px;left:calc(50% - 24px);width:48px;height:3px;border-radius:4px;background:#69707788}
+#tabs-reveal[hidden]{display:none}#tabs-reveal:focus-visible{outline:2px solid #73d99a;outline-offset:-2px}
 #chrome-restore{position:fixed;z-index:10003;width:40px;height:40px;border:1px solid #ffffff30;border-radius:50%;display:grid;place-items:center;background:rgba(28,30,34,.94);color:#e8eaed;box-shadow:0 2px 10px #0004;cursor:grab;touch-action:none;user-select:none}
 #chrome-restore:active{cursor:grabbing}
 #chrome-restore[hidden],body[data-readonly] #chrome-restore{display:none}

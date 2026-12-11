@@ -12,6 +12,7 @@ import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,rmSync,existsSync} from
 import {dirname,join,resolve,relative} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
+import {openOwnedTabFixture,probeTabStrip,tabFixtureURL} from './tab_strip_probe.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const engineDir=resolve(process.env.FIXTURE_ENGINE_DIR||join(root,'../../engine'));
@@ -19,15 +20,16 @@ const adapterDir=resolve(process.env.FIXTURE_ADAPTER_DIR||join(engineDir,'../ada
 const binary=process.env.DOMBROWSER_TEST_BINARY,assets=process.env.DOMBROWSER_TEST_ASSETS;
 const reportPath=resolve(process.env.DOMBROWSER_TEST_REPORT||join(root,'reports/canonical-launcher-probe.json'));
 const destination='https://www.iana.org/domains/reserved',startURL='https://airlockrun.ru/';
+const scenario=process.env.DOMBROWSER_TEST_SCENARIO||'all';assert.ok(['all','tabs'].includes(scenario),'DOMBROWSER_TEST_SCENARIO must be all or tabs');
 const policy={DOMBROWSER_ENABLE_SCRAMJET:'false',DOMBROWSER_ENABLE_DOM:'true',DOMBROWSER_ENABLE_SCREEN:'true',DOMBROWSER_START_URL:startURL};
-const report={profile:'canonical-public-root-cold-entry-v1',boundary:'owned-canonical-launcher',releaseAcceptance:false,
+const report={profile:scenario==='tabs'?'canonical-offline-tab-strip-v1':'canonical-public-root-cold-entry-v1',boundary:'owned-canonical-launcher',releaseAcceptance:false,tabStripRegressionVersion:1,
   status:'failed',productionChanged:false,cases:[],timings:[],startRequests:[],pageErrors:[],unexpectedHttpRequests:[],cleanupErrors:[],modePolicy:policy,
-  networkDependency:{target:destination,offline:false,reason:'The genuine launcher creates a public blank session; reserved fixture navigation remains denied.'}};
+  networkDependency:scenario==='tabs'?{target:tabFixtureURL,offline:true,reason:'Only the separately owned built-in fixture session is exercised; public-root acceptance is not claimed.'}:{target:destination,offline:false,reason:'Public-root startup still uses IANA; the additional tab-strip fixture itself is offline.'}};
 const began=performance.now(),at=()=>Number((performance.now()-began).toFixed(3));
 const own=mkdtempSync(join(tmpdir(),'dbl-')),nativeTmp=join(own,'n'),stateDir=join(own,'state'),socketPath=join(own,'control.sock');
 for(const p of [nativeTmp,stateDir])mkdirSync(p,{mode:0o700});
 let native,adapter,browser,page,nativeExit,adapterExit,adapterStopping=false,base='',primary='',resourceOrigin='',auth='',engineSecret='',phase='configuration';
-let nativeLog='',adapterLog='',releaseFirst,firstSeenResolve,firstHeld=false,holdTimer,holdTrace={},currentSession;
+let nativeLog='',adapterLog='',releaseFirst,firstSeenResolve,firstHeld=false,holdTimer,holdTrace={},currentSession,fixturePrepared,fixtureResolved=false;
 const secrets=new Set(),sessions=new Map(),viewTokens=new Map();
 const firstSeen=new Promise(resolve=>{firstSeenResolve=resolve;}),firstReleased=new Promise(resolve=>{releaseFirst=resolve;});
 const sha=data=>createHash('sha256').update(data).digest('hex'),hash=path=>sha(readFileSync(path));
@@ -82,7 +84,7 @@ try{
   const authFile=join(own,'mcp.token'),engineFile=join(own,'engine.token');writeFileSync(authFile,auth,{mode:0o600});writeFileSync(engineFile,engineSecret,{mode:0o600});
   const port=await freePort(),frontPort=await freePort();base='http://127.0.0.1:'+port;primary='http://127.0.0.1:'+frontPort;resourceOrigin='http://localhost:'+frontPort;
   const clean=Object.fromEntries(Object.entries(process.env).filter(([name])=>!name.startsWith('DOM_')&&!name.startsWith('DOMBROWSER_')&&!name.startsWith('CLIENT_FIRST_')));
-  report.binarySha256=hash(binary);report.runnerSha256=hash(fileURLToPath(import.meta.url));report.assets={viewer:hash(join(assets,'viewer.html')),widget:hash(join(assets,'widget.html'))};
+  report.binarySha256=hash(binary);report.runnerSha256=hash(fileURLToPath(import.meta.url));report.tabStripHelperSha256=hash(new URL('./tab_strip_probe.mjs',import.meta.url));report.assets={viewer:hash(join(assets,'viewer.html')),widget:hash(join(assets,'widget.html'))};
   report.runtimeFiles={};for(const [directory,names] of [[adapterDir,['viewer-server.mjs','go-backend.mjs']],[engineDir,['live-host.js','widget.js','viewer-bundle.mjs']]])for(const name of names)report.runtimeFiles[relative(resolve(engineDir,'..'),join(directory,name))]=hash(join(directory,name));
   phase='owned_native_start';let started=at();
   native=spawn(binary,['-listen',`127.0.0.1:${port}`,'-chrome',process.env.CHROME_BIN||'/usr/bin/google-chrome',
@@ -132,6 +134,7 @@ try{
     }
     return route.continue();
   });
+  if(scenario==='all'){
   page=await context.newPage();observePage(page);
   await page.addInitScript(()=>{if(window===window.top)globalThis.__launcherProbeCleanEntry={url:location.href,localEntries:localStorage.length,sessionEntries:sessionStorage.length};});
   assert.deepEqual(await context.cookies(primary),[]);phase='cold_home_queued_navigation';started=at();
@@ -162,6 +165,14 @@ try{
   const recovered=await domReady(page,currentSession);timed('recovery_url_enter_to_rendered_dom',navigationAt);assert.equal((await nativeRequest('status',{session_id:oldSession})).closed,true);
   record('expired_owned_session_recovers_via_same_grant',{old_session_id:oldSession,new_session_id:currentSession,old_closed:true,new_alive:recovered.alive,new_url:recovered.url});
   assert.equal(report.publicLauncherRequests,1,'Reload/new tab/recovery must reuse the automatically issued access');
+  }
+  phase='owned_native_tab_strip_fixture';
+  const fixture=await openOwnedTabFixture({controlPath:socketPath,onPrepared:value=>{fixturePrepared=value;secrets.add(value.launchToken);},onOpened:value=>{rememberStart(value);fixtureResolved=true;}});
+  const previousPage=page;page=await context.newPage();observePage(page);
+  await page.goto(fixture.url,{waitUntil:'domcontentloaded',timeout:15000});
+  report.tabStrip=await probeTabStrip({page,sessionId:fixture.session_id,readFrame:frame,readStatus:status,until,record,timed,at});
+  await page.close();page=previousPage;await expire(fixture.session_id);
+  if(scenario==='tabs')assert.equal(report.publicLauncherRequests,0,'Offline fixture setup is separate from public-root startup');
   assert.deepEqual(report.unexpectedHttpRequests,[]);assert.deepEqual(report.pageErrors,[]);assert.ok(report.viewerWebSockets>0);report.status='passed';
 }catch(error){
   report.cases.push({name:phase,status:'failed',error:safe(error)});
@@ -169,6 +180,8 @@ try{
 }finally{
   clearTimeout(holdTimer);releaseFirst();if(browser)try{await browser.close();}catch(error){report.cleanupErrors.push(safe(error));}
   report.ownedViewerClosed=!browser||!browser.isConnected();
+  if(fixturePrepared&&!fixtureResolved)try{await openOwnedTabFixture({controlPath:socketPath,prepared:fixturePrepared,onOpened:value=>{rememberStart(value);fixtureResolved=true;}});}catch(error){report.cleanupErrors.push(safe(error));}
+  report.unresolvedFixtureLaunch=Boolean(fixturePrepared&&!fixtureResolved);
   for(const [id,value] of sessions)if(!value.closed)try{await expire(id);}catch(error){report.cleanupErrors.push(safe(error));}
   report.sessions=sessions.size;report.ownedSessionsClosed=[...sessions.values()].every(value=>value.closed);
   if(adapter&&adapter.exitCode===null){adapterStopping=true;adapter.kill('SIGTERM');try{await bounded(adapterExit,7000,'Owned adapter stop');}catch(error){report.cleanupErrors.push(safe(error));adapter.kill('SIGKILL');await adapterExit.catch(()=>{});}}
@@ -177,7 +190,7 @@ try{
     native.kill('SIGTERM');try{await bounded(nativeExit,7000,'Owned native stop');}catch(error){report.cleanupErrors.push(safe(error));native.kill('SIGKILL');await nativeExit.catch(()=>{});}}
   report.ownedNativeStopped=!native||native.exitCode!==null||native.signalCode!==null;if(nativeLog)report.nativeLog=safe(nativeLog);if(adapterLog)report.adapterLog=safe(adapterLog);
   rmSync(own,{recursive:true,force:true});report.privateTmpRemoved=!existsSync(own);
-  if(report.cleanupErrors.length||!report.ownedViewerClosed||!report.ownedSessionsClosed||!report.ownedAdapterStopped||!report.ownedNativeStopped||!report.privateTmpRemoved)report.status='failed';
+  if(report.cleanupErrors.length||!report.ownedViewerClosed||!report.ownedSessionsClosed||!report.ownedAdapterStopped||!report.ownedNativeStopped||!report.privateTmpRemoved||report.unresolvedFixtureLaunch)report.status='failed';
   report.seconds=Number(((performance.now()-began)/1000).toFixed(3));mkdirSync(dirname(reportPath),{recursive:true});writeFileSync(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});
 }
 console.log(JSON.stringify({status:report.status,profile:report.profile,report:reportPath}));process.exitCode=report.status==='passed'?0:1;

@@ -14,6 +14,20 @@ The runner is `test-fixtures/server-browser/canonical_launcher_probe.mjs`. It ow
 
 This check needs outbound access to `https://www.iana.org/domains/reserved`. The server session is public; the reserved offline fixture remains outside that session's policy. Airlock Run remains the product's visible default shortcut, but this test does not depend on Airlock Run being reachable. A network failure fails the check; it is not converted into a skip or a success.
 
+## Native tabs regression
+
+The default run also creates a separate, owned session for the existing built-in test form through the private Unix socket's prepared launcher. It clicks the form's real `target="_blank"` link, confirms that the native background tab exists while the opener stays selected, and requires the top tab strip to appear. It then selects tabs in DOM and Screen, checks the address and native tab identity, compares decoded Screen image contents, verifies keyboard focus survives native updates, closes the selected popup, and checks idle hiding and top-edge reveal. The two ten-second idle windows are intentional UI behavior checks.
+
+To run only this deterministic browser regression without IANA or any other external website:
+
+```bash
+DOMBROWSER_TEST_SCENARIO=tabs CHROME_BIN=/usr/bin/google-chrome bash scripts/check-browser.sh
+```
+
+This produces profile `canonical-offline-tab-strip-v1`. It uses the real sandboxed viewer, native engine and private prepared fixture session. It does not claim to test anonymous public-root startup. The default `all` scenario retains the public-root tests and their existing IANA dependency, then runs the offline tabs case. Existing `DOMBROWSER_TEST_BINARY`, `DOMBROWSER_TEST_ASSETS` and report options also apply.
+
+For an authorized post-deploy check, `production_launcher_smoke.mjs` accepts optional `--tab-strip-control-socket /run/dombrowser-client-first/control.sock`. It first runs its existing public-root checks, then creates only its own prepared fixture session. It retains an unresolved operation descriptor in its private test record and cleans only session IDs returned to this run. It never enumerates or expires other sessions. Both runners use `tab_strip_probe.mjs`; the ordinary production run is unchanged when the option is absent.
+
 ## Public product entry
 
 Set `DOMBROWSER_PUBLIC_LAUNCH=true` on the frontend service to let a clean browser start from the main site address. The page automatically obtains its launcher credential through a same-origin POST and saves it internally before starting Chrome. The user does not need a private link. Existing native admission limits, durable launch recovery and per-session View authorization still apply. The test runner enables this configuration on its own isolated frontend.

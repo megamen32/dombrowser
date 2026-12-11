@@ -9,26 +9,28 @@ import {readFileSync,writeFileSync,mkdirSync,lstatSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {parseArgs} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {openOwnedTabFixture,probeTabStrip,tabFixtureURL} from './tab_strip_probe.mjs';
 
 const {values:arg}=parseArgs({options:{release:{type:'string'},'source-commit':{type:'string'},output:{type:'string'},
-  browser:{type:'string',default:'/usr/bin/google-chrome'},
+  browser:{type:'string',default:'/usr/bin/google-chrome'},'tab-strip-control-socket':{type:'string'},
   credential:{type:'string',default:'/run/credentials/dombrowser-client-first.service/engine.token'}}});
 const primary='https://dombrowser.bezrabotnyi.com',engine='http://127.0.0.1:37863',target='https://www.iana.org/domains/reserved';
 const report={profile:'production-public-root-dom-screen-v1',status:'failed',primary,cases:[],timings:[],cleanup:{},
   browser_startup_scope:'fresh viewer entry; production Chromium may already serve other users'};
 const began=performance.now(),at=()=>Number((performance.now()-began).toFixed(3));
 const hash=value=>createHash('sha256').update(value).digest('hex'),delay=ms=>new Promise(r=>setTimeout(r,ms));
-let phase='configuration',secret='',bootstrap,browser,page,output,privatePath,reportPath,latestScreen,wsCount=0,binaryCount=0;
-const secrets=new Set(),sessions=new Map();let startRequests=0,startResponses=0,launcherRequests=0;
+let phase='configuration',secret='',bootstrap,browser,page,output,privatePath,reportPath,latestScreen,wsCount=0,binaryCount=0,fixturePrepared,fixtureResolved=false;
+const secrets=new Set(),sessions=new Map(),viewTokens=new Map();let startRequests=0,startResponses=0,launcherRequests=0;
 const record=(name,evidence)=>{report.cases.push({name,status:'passed',evidence});console.log(JSON.stringify({case:name,status:'passed'}));};
 function safe(value){let text=value?.message||String(value);for(const token of secrets)if(token)text=text.replaceAll(token,'<redacted>');return text.replace(/#\S+/g,'#<capability>').replace(/\b(?:Launch|View|Engine|Bearer)\s+\S+/g,'<authorization>').slice(0,2000);}
 function timing(name,start){const end=at();report.timings.push({name,start_ms:start,end_ms:end,duration_ms:Number((end-start).toFixed(3)),boundary:'observed readiness including native status confirmation'});}
 async function until(fn,label,ms=20000){const end=Date.now()+ms;let error;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(e){error=e;}await delay(100);}throw Error(label+(error?': '+safe(error):''));}
-function privateRecord(){writeFileSync(privatePath,JSON.stringify({test_only:true,automatically_issued_access:bootstrap,sessions:[...sessions.keys()]},null,2)+'\n',{mode:0o600});}
+function privateRecord(){writeFileSync(privatePath,JSON.stringify({test_only:true,automatically_issued_access:bootstrap,fixture_prepared:fixturePrepared,sessions:[...sessions.keys()]},null,2)+'\n',{mode:0o600});}
 async function native(action,id){const r=await fetch(engine+'/internal/client/'+action,{method:'POST',headers:{Authorization:'Engine '+secret,'Content-Type':'application/json'},body:JSON.stringify({session_id:id}),signal:AbortSignal.timeout(15000)});assert.equal(r.status,200);return r.json();}
 async function status(id){const s=await native('status',id);assert.equal(s.session_id,id);assert.equal(s.server_only,true);assert.equal(s.alive,true);assert.deepEqual(s.allowedModes,['dom','pixels']);return s;}
+async function frame(id){const r=await fetch(primary+'/view-api/rpc',{method:'POST',headers:{Authorization:'View '+viewTokens.get(id),'Content-Type':'application/json'},body:JSON.stringify({name:'browser_snapshot',arguments:{session_id:id,view:'dom',after:0}}),signal:AbortSignal.timeout(15000)});assert.equal(r.status,200);const body=await r.json();assert.ok(!body.isError,body.content?.[0]?.text);assert.ok(body._meta?.mirror);return body._meta.mirror;}
 function remember(value){
-  if(typeof value?.url==='string'){secrets.add(value.url);const u=new URL(value.url);assert.equal(u.origin,primary);secrets.add(decodeURIComponent(u.hash.slice(1)));}
+  if(typeof value?.url==='string'){secrets.add(value.url);const u=new URL(value.url);assert.equal(u.origin,primary);const token=decodeURIComponent(u.hash.slice(1));secrets.add(token);if(value.session_id)viewTokens.set(value.session_id,token);}
   assert.equal(value.server_only,true);assert.ok(value.session_id);if(!sessions.has(value.session_id))sessions.set(value.session_id,{closed:false});privateRecord();
 }
 function watch(p){
@@ -75,7 +77,7 @@ try{
   assert.ok(arg.output&&arg.release&&/^[a-f0-9]{40}$/.test(arg['source-commit']||''));assert.notEqual(process.getuid?.(),0,'Run as roomhacker with sandbox intact');
   output=resolve(arg.output);mkdirSync(output,{mode:0o700});privatePath=join(output,'private-test-grant.json');reportPath=join(output,'report.json');
   const manifestBytes=readFileSync(join(arg.release,'RELEASE.json')),manifest=JSON.parse(manifestBytes);assert.equal(manifest.source_commit,arg['source-commit']);
-  report.expected_source_commit=arg['source-commit'];report.release_manifest_sha256=hash(manifestBytes);report.runner_sha256=hash(readFileSync(fileURLToPath(import.meta.url)));
+  report.expected_source_commit=arg['source-commit'];report.release_manifest_sha256=hash(manifestBytes);report.runner_sha256=hash(readFileSync(fileURLToPath(import.meta.url)));report.tab_strip_helper_sha256=hash(readFileSync(new URL('./tab_strip_probe.mjs',import.meta.url)));
   const st=lstatSync(arg.credential);assert.ok(st.isFile()&&(st.mode&0o077)===0);secret=readFileSync(arg.credential,'utf8').trim();assert.match(secret,/^[\x21-\x7e]{32,4096}$/);secrets.add(secret);
   const {chromium}=createRequire(join(resolve(arg.release),'engine/package.json'))('playwright-core');
   phase='sandboxed_viewer';browser=await chromium.launch({executablePath:arg.browser,headless:true,chromiumSandbox:true});
@@ -109,14 +111,25 @@ try{
   began=at();const reused=await startReply(page,()=>page.goto(primary+'/',{waitUntil:'domcontentloaded',timeout:30000}));assert.equal(reused.session_id,id);assert.equal(reused.reused,true);
   assert.equal(await page.evaluate(()=>globalThis.__launcherProbeHadViewAtBoot),false);s=await dom(page,id);assert.equal(s.active_tab,initial.active_tab);timing('new_tab_root_to_iana_dom',began);await previous.close();
   record('new_tab_root_reuses_saved_grant',{same_native_session:true,same_native_tab:true,initial_view_token_absent:true,fragment_absent:new URL(page.url()).hash===''});
-  assert.equal(launcherRequests,1,'Reload/new tab must reuse the automatically issued access');report.status='passed';
+  assert.equal(launcherRequests,1,'Reload/new tab must reuse the automatically issued access');
+  if(arg['tab-strip-control-socket']){
+    phase='owned_native_tab_strip_fixture';report.fixture_checks={requested:true,offline:true,url:tabFixtureURL,setup:'separate owned private prepared operation; not public-root acceptance'};
+    const fixture=await openOwnedTabFixture({controlPath:arg['tab-strip-control-socket'],onPrepared:value=>{fixturePrepared=value;secrets.add(value.launchToken);privateRecord();},onOpened:value=>{remember(value);fixtureResolved=true;}});
+    const previous=page;page=await context.newPage();watch(page);await page.goto(fixture.url,{waitUntil:'domcontentloaded',timeout:30000});
+    const fixtureRecord=(name,evidence)=>record(name,Object.fromEntries(Object.entries(evidence).map(([key,value])=>['session_id','active_tab','opener','popup','closed_tab'].includes(key)?[key+'_sha256',hash(value)]:[key,value])));
+    await probeTabStrip({page,sessionId:fixture.session_id,readFrame:frame,readStatus:status,until,record:fixtureRecord,timed:(name,start,evidence)=>{timing(name,start);Object.assign(report.timings.at(-1),evidence);},at});
+    await page.close();page=previous;
+  }
+  report.status='passed';
 }catch(error){report.failure={phase,message:safe(error),type:error?.name||'Error'};}
 finally{
   if(browser)try{await browser.close();}catch(error){report.cleanup.viewer_error=safe(error);}report.cleanup.viewer_closed=!browser||!browser.isConnected();
+  if(fixturePrepared&&!fixtureResolved)try{await openOwnedTabFixture({controlPath:arg['tab-strip-control-socket'],prepared:fixturePrepared,onOpened:value=>{remember(value);fixtureResolved=true;}});}catch(error){report.cleanup.fixture_error=safe(error);}
+  report.cleanup.unresolved_fixture_launch=Boolean(fixturePrepared&&!fixtureResolved);
   for(const [id,value] of sessions){try{const closed=await native('expire',id);assert.equal(closed.closed,true);assert.equal((await native('status',id)).closed,true);value.closed=true;}catch(error){value.error=safe(error);}}
   report.cleanup.owned_session_count=sessions.size;report.cleanup.owned_sessions_closed=[...sessions.values()].every(value=>value.closed);
   report.cleanup.unresolved_start_replies=startRequests>startResponses;report.cleanup.issued_access_record_retained=Boolean(bootstrap);report.cleanup.other_sessions_enumerated_or_touched=false;
-  if(!report.cleanup.viewer_closed||!report.cleanup.owned_sessions_closed||report.cleanup.unresolved_start_replies)report.status='failed';
+  if(!report.cleanup.viewer_closed||!report.cleanup.owned_sessions_closed||report.cleanup.unresolved_start_replies||report.cleanup.unresolved_fixture_launch)report.status='failed';
   if(bootstrap)privateRecord();report.completed_at=new Date().toISOString();report.seconds=Number(((performance.now()-began)/1000).toFixed(3));
   if(reportPath)writeFileSync(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});
   console.log(JSON.stringify({profile:report.profile,status:report.status,phase,cleanup:report.cleanup,report:reportPath}));
