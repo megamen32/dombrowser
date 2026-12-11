@@ -156,6 +156,15 @@ test('single-tab policy hides the strip but keeps a real popup accessible',async
  assert.equal(f.nodes.get('tab-new').hasAttribute('hidden'),true);
  assert.equal(f.buttons().length,2);
 });
+test('collapsed top edge stays clickable through hover, pointer down and focus',()=>{
+ const f=fixture();f.publish({tabs:[tab('a'),tab('b')],active_tab:'a',tab_policy:'multi'});
+ f.nodes.get('chrome-hide').fire('click');const edge=f.nodes.get('tabs-reveal');
+ assert.equal(f.body.hasAttribute('data-chrome-collapsed'),true);assert.equal(f.visible(),false);
+ edge.fire('pointerenter');edge.fire('pointerdown',{pointerId:8});edge.fire('focusin');
+ assert.equal(f.visible(),false);assert.equal(f.body.hasAttribute('data-chrome-collapsed'),true);
+ edge.fire('click');assert.equal(f.body.hasAttribute('data-chrome-collapsed'),false);
+ assert.equal(f.visible(),true);
+});
 test('hide interface lives inside settings and top edge restores it',()=>{
  const f=fixture(),hide=f.nodes.get('chrome-hide');
  assert.equal(f.nodes.get('mode-menu').contains(hide),true);

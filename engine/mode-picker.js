@@ -192,16 +192,16 @@
   tabbar.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')tabsHovered=true;revealTabs()});
   tabbar.addEventListener('pointerleave',()=>{tabsHovered=false;armTabsHide()});
   tabbar.addEventListener('pointermove',revealTabs);
-  tabEdge.addEventListener('pointerenter',revealTabs);
-  tabEdge.addEventListener('click',()=>{if(prefs.collapsed){change({collapsed:false});toggle.focus()}else revealTabs()});
+  tabEdge.addEventListener('pointerenter',()=>{if(!prefs.collapsed)revealTabs()});
+  tabEdge.addEventListener('click',()=>{if(prefs.collapsed){change({collapsed:false});if(prefs.tabs)revealTabs();toggle.focus()}else revealTabs()});
   for(const el of [tabbar,tabEdge]){
    el.addEventListener('pointerdown',e=>{
-    if(e.button!==0)return;
+    if(e.button!==0||(el===tabEdge&&prefs.collapsed))return;
     // Pointer use keeps page focus; keyboard use keeps its real toolbar focus.
     if(e.target.closest?.('button'))e.preventDefault();
     tabsPointer=e.pointerId;revealTabs();
    });
-   el.addEventListener('focusin',revealTabs);
+   el.addEventListener('focusin',()=>{if(el!==tabEdge||!prefs.collapsed)revealTabs()});
    el.addEventListener('focusout',()=>queueMicrotask(armTabsHide));
   }
   const releaseTabs=e=>{if(tabsPointer===e.pointerId){tabsPointer=null;armTabsHide()}};
