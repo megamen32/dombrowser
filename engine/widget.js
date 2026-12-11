@@ -187,6 +187,12 @@
     }
     if(document.activeElement!==select||select.value!==activeTab)select.value=activeTab;
     bar.hidden=false;
+    globalThis.DOMBrowserChrome?.setTabPolicy?.(batch.tab_policy,batch.tabs.length,async value=>{
+      if(!session||disposed||returningClient)return;
+      const ownedSession=session;
+      const result=await inputSync.action({action:'tab_policy',value});
+      if(session===ownedSession&&result?.structuredContent?.tabs)updateTabs(result.structuredContent);
+    });
     const list=document.querySelector('#tab-list');
     if(list){
       const focused=document.activeElement,hadFocus=list.contains(focused),ids=new Set(batch.tabs.map(t=>t.id));
@@ -307,7 +313,7 @@
     lastDisplayFrame=null;displayError='';surfaceKey='';surfaceVersion++;
     root.replaceChildren();root.inert=false;address.disabled=false;
     const tabs=document.querySelector('#tabbar');if(tabs){tabs.inert=false;tabs.hidden=true;}
-    webTabs=[];tabNodes.clear();document.querySelector('#tab-list')?.replaceChildren();
+    webTabs=[];tabNodes.clear();document.querySelector('#tab-list')?.replaceChildren();globalThis.DOMBrowserChrome?.setTabPolicy?.(null,0,null);
     const tabsReveal=document.querySelector('#tabs-reveal');if(tabsReveal)tabsReveal.hidden=true;
     document.body.removeAttribute('data-tabs-peek');
     startPage?.hide();globalThis.DOMBrowserChrome?.setNavigation(false,false,false);renderDisplayStatus();

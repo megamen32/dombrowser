@@ -159,6 +159,7 @@ type canonicalFrame struct {
 	Events           []json.RawMessage `json:"events"`
 	EventsGzip       string            `json:"events_gz,omitempty"`
 	ActiveTab        string            `json:"active_tab"`
+	TabPolicy        string            `json:"tab_policy,omitempty"`
 	Tabs             []viewTab         `json:"tabs"`
 	Viewport         viewPort          `json:"viewport"`
 	Pixels           canonicalPixels   `json:"pixels"`
@@ -241,6 +242,7 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 	}
 	port := viewPort{info.Width, info.Height}
 	f = canonicalFrame{AllowedModes: st.allowedModes(), SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
+	f.TabPolicy = st.browser.ViewerTabPolicy()
 	f.NativeMedia = s.engine.NativeMediaEnabled()
 	f.ResourceRevision = t.ResourceRevision()
 	if f.Events == nil {
@@ -546,7 +548,7 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 	// replacement needs no current tab; keep stale-tab protection for actions
 	// that operate on an existing page.
 	recovering := a.Action == "tab_new" && st.tabs[st.active] == nil
-	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering {
+	if a.ExpectedTab != "" && a.ExpectedTab != st.active && !recovering && a.Action != "tab_policy" {
 		return nil, errors.New("active browser tab changed")
 	}
 	t := st.tabs[st.active]
@@ -561,7 +563,15 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 	reply := map[string]any{"ok": true, "session_id": id, "generation": v.generation}
 	var err error
 	switch a.Action {
+	case "tab_policy":
+		if err := st.browser.SetViewerTabPolicy(a.Value); err != nil {
+			return nil, err
+		}
+		reply["tab_policy"] = st.browser.ViewerTabPolicy()
 	case "tab_new":
+		if st.browser.ViewerTabPolicy() == "single" && t != nil {
+			return nil, errors.New("Включите несколько вкладок в настройках")
+		}
 		u := a.URL
 		if u == "" {
 			u = st.startURL
@@ -714,6 +724,10 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 			return err
 		}
 		tabChange := st.browser.TabsSignal()
+		var focusChange <-chan struct{}
+		if st.adapterOwned {
+			focusChange = st.browser.ViewerFocusSignal()
+		}
 		st.syncTabs()
 		change := st.view.signal()
 		t := st.tabs[st.active]
@@ -758,6 +772,7 @@ func (s *stage) canonicalStream(ctx context.Context, c viewClaims, origin string
 		case <-change:
 		case <-domChange:
 		case <-tabChange:
+		case <-focusChange:
 		case <-timer.C:
 		}
 		timer.Stop()

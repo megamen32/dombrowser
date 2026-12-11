@@ -125,7 +125,7 @@ func (s *stage) openServerOperation(a clientRequest, digest [32]byte) (map[strin
 	// A blank homepage is an ordinary public-policy tab, without an external
 	// bootstrap request. Explicit fixture pages retain their isolated policy.
 	public := a.URL == "about:blank" || !fixtureURL(a.URL)
-	id, st, createErr := s.createWithState(false, a.URL, nil, nil, public)
+	id, st, createErr := s.createWithViewerPolicy(false, a.URL, nil, nil, nil, nil, 0, false, 0, true, public)
 	op.mu.Lock()
 	if createErr != nil {
 		op.failure = createErr.Error()

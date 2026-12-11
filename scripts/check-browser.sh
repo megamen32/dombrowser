@@ -82,12 +82,12 @@ fi
 start=$SECONDS
 (
   cd "$go_root"
-  go test -race -mod=readonly -p 2 -count=1 -v -run '^TestExplicitTabActivationLive$' -timeout 120s .
+  go test -race -mod=readonly -p 2 -count=1 -v -run '^Test(ExplicitTabActivationLive|ViewerTabPolicyLive)$' -timeout 120s .
 )
 native_regression_seconds=$((SECONDS-start))
 node --input-type=module - "$DOMBROWSER_TEST_REPORT.build.json" "$native_seconds" "$assets_seconds" "$provided" "$native_regression_seconds" <<'NODE'
 import {writeFileSync} from 'node:fs';
 const [file,native,assets,provided,nativeRegression]=process.argv.slice(2);
-writeFileSync(file,JSON.stringify({profile:'canonical-launcher-build-timing-v1',provided_artifacts:provided==='true',native_build_seconds:Number(native),asset_build_seconds:Number(assets),native_regression_seconds:Number(nativeRegression),native_regression:'TestExplicitTabActivationLive'},null,2)+'\n',{flag:'wx',mode:0o600});
+writeFileSync(file,JSON.stringify({profile:'canonical-launcher-build-timing-v1',provided_artifacts:provided==='true',native_build_seconds:Number(native),asset_build_seconds:Number(assets),native_regression_seconds:Number(nativeRegression),native_regression:'TestExplicitTabActivationLive + TestViewerTabPolicyLive'},null,2)+'\n',{flag:'wx',mode:0o600});
 NODE
 node test-fixtures/server-browser/canonical_launcher_probe.mjs

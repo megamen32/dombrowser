@@ -25,13 +25,14 @@ import (
 const maxSemanticFrames = 15
 
 type frameTarget struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	client    *chromedp.Target
-	bootstrap cdp.Session
-	ready     chan struct{}
-	id        target.ID
-	retired   bool // protected by frameRegistry.mu
+	ctx             context.Context
+	cancel          context.CancelFunc
+	client          *chromedp.Target
+	bootstrap       cdp.Session
+	ready           chan struct{}
+	id              target.ID
+	retired         bool                  // protected by frameRegistry.mu
+	viewerTabScript page.ScriptIdentifier // protected by Session.viewerTabMu
 }
 type frameDocument struct {
 	id        cdp.FrameID
@@ -296,6 +297,8 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 	case *runtime.EventBindingCalled:
 		if p.Name == mirrorBinding {
 			t.acceptRecorderBinding(ref, p)
+		} else if p.Name == viewerFocusBinding && ref == h.main && (p.Payload == "0" || p.Payload == "1") {
+			t.session.nativeTabFocus(t, p.Payload == "1")
 		}
 	case *fetch.EventRequestPaused:
 		go func() {
