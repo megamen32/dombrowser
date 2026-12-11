@@ -72,10 +72,15 @@ func (e *Engine) launchLocked() error {
 		bootstrap = newBootstrapTransport(connection)
 		return bootstrap, nil
 	}))
+	startupBudget := timeout
+	if e.browserStartupTimeout > 0 {
+		startupBudget = e.browserStartupTimeout
+		opts = append(opts, chromedp.WSURLReadTimeout(startupBudget))
+	}
 	alloc, stopAlloc := chromedp.NewExecAllocator(e.parent, opts...)
 	root, stopRoot := chromedp.NewContext(alloc)
 	stop := func() { stopRoot(); stopAlloc() }
-	if err := initializeWithDeadline(root, stopRoot, func() error { return chromedp.Do(root) }); err != nil {
+	if err := initializeWithStartupBudget(root, stopRoot, startupBudget, func() error { return chromedp.Do(root) }); err != nil {
 		stop()
 		return fmt.Errorf("start Chrome: %w", err)
 	}

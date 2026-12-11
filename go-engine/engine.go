@@ -27,40 +27,41 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
-	traceMu            sync.Mutex
-	committedTrace     *committedTrace
-	mu                 sync.Mutex
-	parent             context.Context
-	chrome             string
-	browserIdle        time.Duration
-	idleTimer          *time.Timer
-	routeID            string
-	root               context.Context
-	running            atomic.Pointer[browserGeneration]
-	pages              *pageGuard
-	bootstrap          *bootstrapTransport
-	stop               func()
-	closed             bool
-	sessions           map[*Session]struct{}
-	maxSessions        int
-	maxTabs            int
-	helperLimit        int
-	helperCleanup      *helperCleanup
-	fixtures           map[string][]byte
-	fixtureResources   map[string]FixtureResource
-	recorder           string
-	allowPublic        bool
-	webProxy           *publicProxy
-	rewriter           *resourceRewriter
-	frameSource        []byte
-	frameRunner        *resourceRewriter
-	storageSource      string
-	rewriteSource      []byte
-	pixelGeometry      string
-	nativeMedia        bool
-	mediaControlSource string
-	resourceOrigin     string
-	assets             *resourceCache
+	traceMu               sync.Mutex
+	committedTrace        *committedTrace
+	mu                    sync.Mutex
+	parent                context.Context
+	chrome                string
+	browserIdle           time.Duration
+	browserStartupTimeout time.Duration // Optional allowance for cold-start integration tests.
+	idleTimer             *time.Timer
+	routeID               string
+	root                  context.Context
+	running               atomic.Pointer[browserGeneration]
+	pages                 *pageGuard
+	bootstrap             *bootstrapTransport
+	stop                  func()
+	closed                bool
+	sessions              map[*Session]struct{}
+	maxSessions           int
+	maxTabs               int
+	helperLimit           int
+	helperCleanup         *helperCleanup
+	fixtures              map[string][]byte
+	fixtureResources      map[string]FixtureResource
+	recorder              string
+	allowPublic           bool
+	webProxy              *publicProxy
+	rewriter              *resourceRewriter
+	frameSource           []byte
+	frameRunner           *resourceRewriter
+	storageSource         string
+	rewriteSource         []byte
+	pixelGeometry         string
+	nativeMedia           bool
+	mediaControlSource    string
+	resourceOrigin        string
+	assets                *resourceCache
 }
 
 type Session struct {

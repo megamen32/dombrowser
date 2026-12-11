@@ -31,7 +31,12 @@ func TestViewerTabPolicyLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
+	// These tests verify real tab semantics, not cold-start performance.
+	// Preserve the production 15-second deadline and per-operation limits.
+	e.browserStartupTimeout = 45 * time.Second
+	started := time.Now()
 	s, err := e.Open()
+	t.Logf("cold Chromium session open: %s", time.Since(started))
 	if err != nil {
 		t.Fatal(err)
 	}
