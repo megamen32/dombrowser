@@ -226,6 +226,16 @@ func (t *Tab) viewerHistoryAction(direction string) error {
 				if e == nil && current.CurrentIndex >= 0 && current.CurrentIndex < int64(len(current.Entries)) && current.Entries[current.CurrentIndex].ID == entry.ID {
 					u, e := chromedp.Location()(ctx, c)
 					if e == nil && u == entry.URL {
+						// A restored document keeps its original recorder, but
+						// the Runtime context registry and binding epoch may
+						// have been replaced by the intervening navigation.
+						// Rebind the authenticated recorder for the live document
+						// rather than navigating again or replaying cached events.
+						if t.hasOwnedRecorder() {
+							if err := t.rebindDocumentRecorder(ctx, c); err != nil {
+								return fmt.Errorf("history recorder restoration: %w", err)
+							}
+						}
 						return nil
 					}
 				}

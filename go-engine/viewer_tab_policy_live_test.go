@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,45 @@ func TestViewerTabPolicyLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("history back did not preserve the opener", func() bool { return urlIs(tab, FixtureURL) })
+	// Require both the URL metadata and the actual new full DOM tree.
+	checkMirror := func(wantURL, wantTitle string) bool {
+		batch, err := tab.Mirror(0, 0)
+		if err != nil || !batch.Ready {
+			return false
+		}
+		meta, snapshot := false, false
+		for _, raw := range batch.Events {
+			var event struct {
+				Type int
+				Data struct{ Href string }
+			}
+			if json.Unmarshal(raw, &event) != nil {
+				continue
+			}
+			if event.Type == 4 && event.Data.Href == wantURL {
+				meta = true
+			}
+			if event.Type == 2 && strings.Contains(string(raw), wantTitle) {
+				snapshot = true
+			}
+		}
+		return meta && snapshot
+	}
+	wait("history back did not restore the recorder snapshot", func() bool {
+		return checkMirror(FixtureURL, "Opener")
+	})
+	if err = tab.HistoryAction("forward"); err != nil {
+		t.Fatal(err)
+	}
+	wait("history forward did not restore the recorder snapshot", func() bool {
+		return urlIs(tab, NextURL) && checkMirror(NextURL, "Next")
+	})
+	if err = tab.HistoryAction("back"); err != nil {
+		t.Fatal(err)
+	}
+	wait("second history back did not restore the recorder snapshot", func() bool {
+		return urlIs(tab, FixtureURL) && checkMirror(FixtureURL, "Opener")
+	})
 	if err = s.SetViewerTabPolicy("multi"); err != nil {
 		t.Fatal(err)
 	}
