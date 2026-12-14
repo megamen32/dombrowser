@@ -16,6 +16,17 @@ test('live server launch keeps its fragment when session storage cannot retain t
 
 
 
+test('only dispatched navigation reports a connection',async()=>{
+ const body=source('engine/widget.js').split('function action(params){')[1].split('function wheelFallback')[0];
+ for(const [result,message] of [[undefined,'Переход отменён'],[{},'Подключено']]){
+  const finished=[];
+  vm.runInNewContext('function action(params){'+body+";action({action:'navigate'})",{
+   returningClient:false,inputSync:{action:async()=>result},DOMBrowserNavigation:{begin:()=>7,finish:(...args)=>finished.push(args)}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(finished.map(([ticket,text])=>[ticket,text]),[[7,message]]);
+ }
+});
+
 test('a late generic failure cannot finish a newer navigation ticket',()=>{
  const finished=[],error={textContent:''},navigation={current:()=>2,finish(...args){finished.push(args);}};
  const body=/function fail\(e\)\{[^\n]+\}/.exec(source('engine/widget.js'))?.[0];assert.ok(body);

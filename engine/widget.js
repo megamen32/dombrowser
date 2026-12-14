@@ -42,7 +42,9 @@
     if(returningClient)return;
     const navigation=globalThis.DOMBrowserNavigation;
     const ticket=['navigate','reload','back','forward'].includes(params.action)?navigation?.begin('Загрузка страницы…'):null;
-    void inputSync.action(params).then(()=>{if(ticket!=null)navigation.finish(ticket,'Подключено')}).catch(e=>{if(ticket!=null)navigation.finish(ticket,'Не удалось открыть страницу. '+(e.message||'Ошибка соединения'),true)});
+    void inputSync.action(params).then(result=>{
+      if(ticket!=null)navigation.finish(ticket,result===undefined?'Переход отменён':'Подключено',result===undefined);
+    }).catch(e=>{if(ticket!=null)navigation.finish(ticket,'Не удалось открыть страницу. '+(e.message||'Ошибка соединения'),true)});
   }
   function wheelFallback(e,point){
     const mult=e.deltaMode===1?16:e.deltaMode===2?root.clientHeight:1;
