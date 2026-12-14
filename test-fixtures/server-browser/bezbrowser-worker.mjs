@@ -73,10 +73,15 @@ if(process.argv[2]==='probe') {
   try{
     site.listen(0,'127.0.0.1');await once(site,'listening');
     const chrome=join(dir,'chrome');
-    writeFileSync(chrome,`#!/bin/sh\nexec "$QA_CHROME" --ignore-certificate-errors-spki-list=${pin} "$@"\n`,{mode:0o700});
+    writeFileSync(chrome,`#!/bin/sh
+for arg do case "$arg" in --load-extension=*) printf %s "\${arg#*=}" > "$0.loaded";; esac; done
+exec "$QA_CHROME" --ignore-certificate-errors-spki-list=${pin} "$@"\n`,{mode:0o700});
     proxy.listen(0,'127.0.0.1');await once(proxy,'listening');
     cpSync(join(root,'extension'),extension,{recursive:true});
     writeFileSync(join(extension,'bootstrap.json'),JSON.stringify({serverUrl:`ws://127.0.0.1:${server.address.port}/bridge`,deviceKey:config.deviceKey,browserLabel:'worker-qa'}),{mode:0o600});
+    cpSync(extension,extension+'-next',{recursive:true});
+    const manifest=join(extension+'-next','manifest.json');
+    writeFileSync(manifest,JSON.stringify({...JSON.parse(readFileSync(manifest)),version:'999.1'}));
     const child=spawn('go',['-C','go-engine','test','.','-run','^TestBezBrowserWorker','-count=1','-v'],{stdio:'inherit',env:{...process.env,
       QA_CHROME:process.env.BEZBROWSER_CHROME,BEZBROWSER_CHROME:chrome,BEZBROWSER_TEST_EXTENSION:extension,BEZBROWSER_TEST_PROXY:'http://127.0.0.1:'+proxy.address().port,
       QA_MCP:`http://127.0.0.1:${server.address.port}/mcp`,QA_BEARER:config.bearerToken}});

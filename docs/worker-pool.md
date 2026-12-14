@@ -2,6 +2,8 @@
 
 ## Dedicated Go worker with BezBrowser (opt-in)
 
+For automatic updates set `DOMBROWSER_BEZBROWSER_EXTENSION=/absolute/worker-prefix/current/extension`. Use the BezBrowser installer to activate releases under that prefix. Each Chromium launch resolves `current` again and validates the selected release. A missing or invalid release fails closed. Keep old release directories until their sessions drain. A rollback is picked up on the next launch too. This follows the installer, not unreviewed Git commits.
+
 Set `DOM_MIRROR_MAX_SESSIONS=1`, point `DOMBROWSER_BEZBROWSER_EXTENSION` at an absolute unpacked BezBrowser release directory and pass an extension-capable Chrome for Testing executable to `-chrome`. Provision `bootstrap.json` privately with the matching device key and a reachable `wss://` bridge on port 443. Loopback WebSocket is only for the isolated fixture proxy. The public proxy still rejects private addresses. Use one separate BezBrowser backend and credentials per owner; do not expose a shared backend's tool catalog or profiles to tenants.
 
 Each session uses a fresh default profile and stops Chrome on close. Scale by adding workers. Verify a single connected profile with BezBrowser `browser_status` and match its tab before assigning the backend's authenticated `/mcp` to that owner. Extension startup alone does not establish connectivity. The existing DOMBrowser gateway does not perform this assignment. Drain before switching the extension directory and matching BezBrowser server release; the next launch loads the new code without rebuilding Go.

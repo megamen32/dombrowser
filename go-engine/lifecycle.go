@@ -62,8 +62,12 @@ func (e *Engine) launchLocked(sessionProxy string) error {
 		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
 
 	if e.bezBrowser != "" {
+		extension, err := resolveBezBrowser(e.bezBrowser, e.maxSessions)
+		if err != nil {
+			return err
+		}
 		opts = append(opts, chromedp.Flag("disable-extensions", false),
-			chromedp.Flag("disable-extensions-except", e.bezBrowser), chromedp.Flag("load-extension", e.bezBrowser),
+			chromedp.Flag("disable-extensions-except", extension), chromedp.Flag("load-extension", extension),
 			chromedp.Flag("enable-features", "NetworkService,NetworkServiceInProcess,WebMCP"), chromedp.Flag("proxy-server", sessionProxy))
 	}
 	var bootstrap *bootstrapTransport

@@ -81,21 +81,33 @@ func validBezBootstrap(data []byte) bool {
 // WithBezBrowser uses a separately installed unpacked extension, never a shared user profile.
 func WithBezBrowser(path string) Option {
 	return func(e *Engine) error {
-		manifest, err := os.ReadFile(filepath.Join(path, "manifest.json"))
-		if err != nil {
+		if _, err := resolveBezBrowser(path, e.maxSessions); err != nil {
 			return err
-		}
-		if err := validateBezBrowser(path, e.maxSessions, manifest); err != nil {
-			return err
-		}
-		bootstrap, err := os.ReadFile(filepath.Join(path, "bootstrap.json"))
-		if err != nil {
-			return err
-		}
-		if !validBezBootstrap(bootstrap) {
-			return errors.New("BezBrowser requires a configured bridge and device key")
 		}
 		e.bezBrowser = path
 		return nil
 	}
+}
+
+// Resolve current once per launch, so activation cannot mix two releases in one profile.
+func resolveBezBrowser(source string, sessions int) (string, error) {
+	path, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return "", err
+	}
+	manifest, err := os.ReadFile(filepath.Join(path, "manifest.json"))
+	if err != nil {
+		return "", err
+	}
+	if err := validateBezBrowser(path, sessions, manifest); err != nil {
+		return "", err
+	}
+	bootstrap, err := os.ReadFile(filepath.Join(path, "bootstrap.json"))
+	if err != nil {
+		return "", err
+	}
+	if !validBezBootstrap(bootstrap) {
+		return "", errors.New("BezBrowser requires a configured bridge and device key")
+	}
+	return path, nil
 }
