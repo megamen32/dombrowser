@@ -155,6 +155,9 @@ func (t *Tab) URL() (string, error) {
 }
 
 func (t *Tab) HistoryAction(goTo string) error {
+	if (goTo == "back" || goTo == "forward") && t.session.ViewerTabPolicy() != "" {
+		return t.viewerHistoryAction(goTo)
+	}
 	var a chromedp.Action[chromedp.Void]
 	switch goTo {
 	case "back":

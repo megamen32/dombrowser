@@ -1,9 +1,16 @@
 import {lookup} from 'node:dns/promises';
 import {validRoute} from './routing.mjs';
+import {validWorkerInstance,validTransferJournal} from './open-operations.mjs';
 function origin(raw){
  const u=new URL(raw);
  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)throw Error('Worker must be an HTTP(S) origin');
  return u.origin;
+}
+export function privateWorkerOrigin(raw){
+ const url=new URL(origin(raw));
+ if(url.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(url.hostname))
+  throw Object.assign(Error('Remote Go pool upstreams require verified HTTPS'),{status:503,code:'worker_transport_unavailable'});
+ return url.origin;
 }
 export function staticWorkers(raw='[]'){
  const list=JSON.parse(raw);
@@ -23,7 +30,7 @@ export async function dnsWorkers(dns,resolve=lookup){
  return results.flat();
 }
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
-export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,fetcher=fetch,now=Date.now}){
+export function createRegistry({discover,secret,engineSecret,ttlMs=2000,probeTimeoutMs=1500,fetcher=fetch,now=Date.now}){
  let records=new Map(),updated=-Infinity,refreshing;
  const reservations=new Map();
  async function refresh(force=false){
@@ -34,11 +41,12 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
    const unique=[...new Map(endpoints.map(e=>[e.kind+' '+e.url,e])).values()].slice(0,256);
    const statuses=await Promise.all(unique.map(async e=>{
     try{
-     const r=await fetcher(e.url+'/internal/pool/status',{headers:{Authorization:'Pool '+secret},redirect:'error',signal:AbortSignal.timeout(probeTimeoutMs)});
+      const url=engineSecret===undefined?e.url:privateWorkerOrigin(e.url);
+      const r=await fetcher(url+'/internal/pool/status',{headers:{Authorization:'Pool '+secret},redirect:'error',signal:AbortSignal.timeout(probeTimeoutMs)});
      if(!r.ok)return null;
      const s=await r.json();
      if(s.version!==1||!validRoute(s.routeId)||s.kind!==e.kind||!integer(s.availableSlots)||!integer(s.sessions)||('mcpAvailableSlots' in s&&!integer(s.mcpAvailableSlots))||(s.kind==='client'&&!integer(s.availableClients)))return null;
-     return {...s,url:e.url};
+      return {...s,url};
     }catch{return null;}
    }));
    const next=new Map(),duplicates=new Set();
@@ -52,7 +60,7 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   return refreshing;
  }
  const reserved=(id,type)=>reservations.get(id+':'+type)||0;
- function select({kind,route,newSession=false,clientMint=false,clientHandoff=false}){
+ function select({kind,route,newSession=false,clientMint=false,clientHandoff=false,openRecovery=false,committedRecovery=false,serverOpen=false,displayMode}){
   if(route){
    const s=records.get(route);return s&&(!kind||s.kind===kind)?s:null;
   }
@@ -60,7 +68,7 @@ export function createRegistry({discover,secret,ttlMs=2000,probeTimeoutMs=1500,f
   // physical slots. Legacy workers omit the owner-specific availability field.
   const slots=s=>Math.min(s.availableSlots,kind==='mcp'&&!clientHandoff?(s.mcpAvailableSlots??s.availableSlots):s.availableSlots)-reserved(s.routeId,'browser');
   const clients=s=>s.availableClients-reserved(s.routeId,'client');
-  return [...records.values()].filter(s=>s.kind===kind&&(!clientHandoff||s.clientHandoff===true)&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
+  return [...records.values()].filter(s=>s.kind===kind&&(!clientHandoff||s.clientHandoff===true)&&(!openRecovery||validWorkerInstance(s.instanceId))&&(!serverOpen||s.serverOpenVersion===1&&validWorkerInstance(s.instanceId)&&Array.isArray(s.allowedModes)&&(!displayMode||s.allowedModes.includes(displayMode)))&&(!committedRecovery||s.committedStorageTransferVersion===1&&validTransferJournal(s.transferJournalId))&&(!newSession||slots(s)>0)&&(!clientMint||clients(s)>0))
    .sort((a,b)=>slots(b)-slots(a)||(clientMint?clients(b)-clients(a):0)||a.sessions-b.sessions||a.routeId.localeCompare(b.routeId))[0]||null;
  }
  async function choose(target){

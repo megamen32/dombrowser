@@ -8,6 +8,8 @@ import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {createGateway} from './gateway.mjs';
+import {initializeOpenOperations} from './open-operations.mjs';
+import {createHandoffOperationId} from '../go-engine/handoff-fixture.mjs';
 import {createGoBackend} from '../adapters/scramjet/go-backend.mjs';
 import {verifyViewToken} from '../engine/view-token.mjs';
 
@@ -43,20 +45,32 @@ async function binary(base,token){
 test('public gateway returns Go client sessions through their authenticated original front without proxy loops',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dombrowser-front-routing-'));
  const tokenFile=join(directory,'engine.token');await writeFile(tokenFile,engineSecret,{mode:0o600});
+ const instanceId='routing-worker-process-identity',operations=new Map();
  const calls=[],upgrades=[],sessions=new Set(),fronts=[];let serial=0,gateway;
  const wss=new WebSocketServer({noServer:true,handleProtocols:ps=>ps.has('dombrowser-v1')?'dombrowser-v1':false});
  const worker=http.createServer(async(req,res)=>{
   const send=(status,value)=>res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(value));
   if(req.url==='/internal/pool/status'){
    if(req.headers.authorization!=='Pool '+poolSecret)return send(401,{});
-   return send(200,{version:1,routeId:'browser-a',kind:'mcp',clientHandoff:true,sessions:sessions.size,pending:0,availableSlots:8-sessions.size,mcpAvailableSlots:8-sessions.size,sessionLimit:8,ownerLimit:8});
+   return send(200,{version:1,routeId:'browser-a',instanceId,kind:'mcp',clientHandoff:true,sessions:sessions.size,pending:0,availableSlots:8-sessions.size,mcpAvailableSlots:8-sessions.size,sessionLimit:8,ownerLimit:8});
   }
-  const chunks=[];for await(const p of req)chunks.push(p);const value=JSON.parse(Buffer.concat(chunks).toString()||'{}');
+  const chunks=[];for await(const p of req)chunks.push(p);const raw=Buffer.concat(chunks),value=JSON.parse(raw.toString()||'{}');
   calls.push({path:req.url,auth:req.headers.authorization,host:req.headers.host,value});
   if(req.url.startsWith('/internal/client/')){
    if(req.headers.authorization!=='Engine '+engineSecret)return send(401,{});
    switch(req.url){
-    case '/internal/client/open':{const id='browser-a~'+String(++serial).padStart(32,'a');sessions.add(id);return send(200,{session_id:id,url:value.url})}
+    case '/internal/client/open':{
+     assert.equal(req.headers['x-dombrowser-worker-instance'],instanceId);
+     let receipt=operations.get(value.open_operation_id);
+     if(!receipt){const id='browser-a~'+String(++serial).padStart(32,'a');sessions.add(id);
+      receipt={...value,session_id:id,activation_token:'private-ticket',activation_state:'prepared',storage_verified:true,
+       open_payload_digest:createHash('sha256').update(raw).digest('hex'),open_expires_at:Number(value.open_operation_id.split('-')[1])+43200000};operations.set(value.open_operation_id,receipt);}
+     return send(200,receipt);
+    }
+    case '/internal/client/open-status':return send(200,operations.get(value.open_operation_id));
+    case '/internal/client/activate':
+    case '/internal/client/activation-status':return send(200,{session_id:value.session_id,activation_state:'activated'});
+    case '/internal/client/abort-prepared':sessions.delete(value.session_id);return send(200,{session_id:value.session_id,activation_state:'aborted',closed:true});
     case '/internal/client/prepare-return':return send(200,{session_id:value.session_id,return_token:'one-return-ticket',url:'https://example.com/',storageState:storage});
     case '/internal/client/commit-return':
     case '/internal/client/expire':sessions.delete(value.session_id);return send(200,{closed:true});
@@ -79,12 +93,13 @@ test('public gateway returns Go client sessions through their authenticated orig
   wss.handleUpgrade(req,socket,head,ws=>ws.send(Buffer.from([0,255,1,128,42]),{binary:true}));
  });
  const workerURL=await listen(worker);
- gateway=createGateway({hosts,secret:poolSecret,mcpSecret,engineSecret,discover:async()=>[{kind:'mcp',url:workerURL},...fronts.map(f=>({kind:'client',url:f.url}))]});
+ const openOperationsDir=join(directory,'open-operations');await initializeOpenOperations(openOperationsDir);
+ gateway=createGateway({hosts,secret:poolSecret,mcpSecret,engineSecret,openOperationsDir,discover:async()=>[{kind:'mcp',url:workerURL},...fronts.map(f=>({kind:'client',url:f.url}))]});
  const gatewayURL=await listen(gateway.server);
  t.after(async()=>{
   for(const front of fronts)await front.api.shutdown();
   for(const ws of wss.clients)ws.terminate();wss.close();
-  await Promise.all(fronts.map(f=>close(f.server)));await close(gateway.server);await close(worker);await rm(directory,{recursive:true,force:true});
+  await Promise.all(fronts.map(f=>close(f.server)));await close(gateway.server);await gateway.openOperations.close();await close(worker);await rm(directory,{recursive:true,force:true});
  });
  for(const route of ['front-a','front-b']){
   const front={route,requests:[],returns:0,upgrades:0};
@@ -104,7 +119,11 @@ test('public gateway returns Go client sessions through their authenticated orig
   });
   front.server.on('upgrade',()=>{front.upgrades++});front.api.live.attach(front.server,hosts.mirror);fronts.push(front);
  }
- const opened=await fronts[0].api.openHandoff('owner',{url:'https://example.com/'},storage,'dom');
+ const opened=await fronts[0].api.openHandoff('owner',{url:'https://example.com/',open_operation_id:createHandoffOperationId(),source_instance:'routing-source',storage_scope:'routing-scope',owner_capability_digest:'a'.repeat(64)},storage,'dom');
+ assert.equal(opened.activation_state,'prepared');assert.equal(opened.storage_verified,true);
+ // This synthetic fixture owns no Local iframe; its retained storage payload
+ // stays in this test through explicit activation. Real UI tests retire theirs.
+ assert.equal((await fronts[0].api.activateForward('owner',opened.session_id)).activation_state,'activated');
  const link=fronts[0].api.live.link(opened.session_id),token=decodeURIComponent(new URL(link).hash.slice(1));
  const hello=await request(gatewayURL,'/view-api/hello',{payload:{},token});
  assert.equal(hello.status,200,hello.text);

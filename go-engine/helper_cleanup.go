@@ -10,8 +10,14 @@ import (
 const helperOwnerGrace = 32
 
 func helperOwnerCapacity(sessions, tabs int) (int, error) {
-	if sessions < 1 || tabs < 1 || sessions > (int(^uint(0)>>1)-helperOwnerGrace)/tabs {
+	if sessions < 1 || tabs < 1 {
 		return 0, errors.New("invalid helper owner capacity")
+	}
+	// The engine already accepts extreme positive limits. Preserve that
+	// contract without wrapping the derived bound or allocating it up front.
+	maxInt := int(^uint(0) >> 1)
+	if sessions > (maxInt-helperOwnerGrace)/tabs {
+		return maxInt, nil
 	}
 	return sessions*tabs + helperOwnerGrace, nil
 }
@@ -129,19 +135,35 @@ func (c *helperCleanup) signal() {
 }
 
 func (c *helperCleanup) release(owner *helperOwner) error {
-	ctx, cancel := context.WithTimeout(c.root, 2*time.Second)
-	defer cancel()
+	// Each sequential helper gets its own bounded attempt. An earlier
+	// successful release must not exhaust the next helper's deadline.
+	invoke := func(helper *resourceRewriter, name, key string) error {
+		ctx, cancel := context.WithTimeout(c.root, 2*time.Second)
+		defer cancel()
+		_, err := helper.invoke(ctx, name, key)
+		return err
+	}
 	if c.runner != nil && owner.frameKey != "" {
-		if _, err := c.runner.invoke(ctx, "releaseFrameTab", owner.frameKey); err != nil {
+		if err := invoke(c.runner, "releaseFrameTab", owner.frameKey); err != nil {
 			return err
 		}
 	}
 	if c.rewriter != nil && owner.resourceKey != "" {
-		if _, err := c.rewriter.invoke(ctx, "releaseRewriteIndex", owner.resourceKey); err != nil {
+		indexRelease := "releaseRewriteIndex"
+		if c.runner == nil {
+			// Stateless rewrite-only bundles may omit optional index cleanup.
+			// Stateful custom bundles must supply it to retire their own state.
+			indexRelease = "(function(key){if(typeof releaseRewriteIndex==='function')releaseRewriteIndex(key);return 'ok'})"
+		}
+		if err := invoke(c.rewriter, indexRelease, owner.resourceKey); err != nil {
 			return err
 		}
-		if _, err := c.rewriter.invoke(ctx, "releaseRewritePrefix", owner.resourceKey+":"); err != nil {
-			return err
+		// Only the optional frame runner creates descendant rewrite keys.
+		// Rewrite-only bundles retain their original root-index contract.
+		if c.runner != nil {
+			if err := invoke(c.rewriter, "releaseRewritePrefix", owner.resourceKey+":"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

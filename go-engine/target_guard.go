@@ -21,11 +21,13 @@ import (
 // independent of Session.mu: window.open may synchronously wait for a paused
 // child while the opener's trusted input action still holds Session.mu.
 type pageGuard struct {
-	bootstrap *bootstrapTransport
-	root      context.Context
-	mu        sync.Mutex
-	explicit  map[cdp.BrowserContextID]*pagePermit
-	owners    map[cdp.BrowserContextID]*pageOwner
+	bootstrap     *bootstrapTransport
+	root          context.Context
+	mu            sync.Mutex
+	explicit      map[cdp.BrowserContextID]*pagePermit
+	owners        map[cdp.BrowserContextID]*pageOwner
+	storageLeases map[cdp.BrowserContextID]*storageStartupLease
+	startups      map[target.ID]*storageStartup
 }
 type pagePermit struct{ claimed bool }
 type pageOwner struct {
@@ -136,20 +138,23 @@ func (g *pageGuard) dropTab(tab *Tab) {
 }
 
 func (e *Engine) startTargetGuard() error {
-	g := &pageGuard{root: e.root, bootstrap: e.bootstrap, explicit: map[cdp.BrowserContextID]*pagePermit{}, owners: map[cdp.BrowserContextID]*pageOwner{}}
+	g := &pageGuard{root: e.root, bootstrap: e.bootstrap, explicit: map[cdp.BrowserContextID]*pagePermit{}, owners: map[cdp.BrowserContextID]*pageOwner{}, storageLeases: map[cdp.BrowserContextID]*storageStartupLease{}, startups: map[target.ID]*storageStartup{}}
 	e.pages = g
 	if err := chromedp.ListenBrowser(g.root, func(ev any) {
 		switch p := ev.(type) {
 		case *target.EventAttachedToTarget:
 			// Manual Chromedp sessions also emit this event; never detach those.
-			if p.TargetInfo == nil || p.TargetInfo.Type != "page" || !p.WaitingForDebugger {
+			if p.TargetInfo == nil || (p.TargetInfo.Type != "page" && p.TargetInfo.Type != "service_worker" && p.TargetInfo.Type != "shared_worker") || !p.WaitingForDebugger {
 				return
 			}
 			copy := *p
 			info := *p.TargetInfo
 			copy.TargetInfo = &info
-			go g.guardPage(&copy)
+			g.observeStartup(&copy)
+		case *fetch.EventRequestPaused:
+			g.observeStartupRequest(p)
 		case *target.EventTargetDestroyed:
+			g.forgetStartup(p.TargetID, nil)
 			go g.forgetPage(p.TargetID)
 		}
 	}); err != nil {
@@ -159,9 +164,19 @@ func (e *Engine) startTargetGuard() error {
 	defer cancel()
 	browser := chromedp.FromContext(g.root).Browser
 	flat := true
-	// A browser-level page filter also covers noopener windows. Child iframe
-	// instrumentation has its own per-page autoattach configuration.
-	if _, err := cdp.Call(ctx, browser, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: target.Filter{{Type: "page"}, {Exclude: true}}}); err != nil {
+	// One browser-level owner covers noopener pages and independent workers.
+	// Child iframe instrumentation retains its per-page autoattach configuration.
+	if _, err := cdp.Call(ctx, browser, target.SetAutoAttach, target.SetAutoAttachParams{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: &flat, Filter: target.Filter{{Type: "page"}, {Type: "service_worker"}, {Type: "shared_worker"}, {Exclude: true}}}); err != nil {
+		return err
+	}
+	// Install before any worker URLLoaderFactory is created. A later enable
+	// cannot fence a shared worker whose main script is already fetching.
+	// Chromium classifies initial service/shared-worker loads as Other, while
+	// imported scripts use Script. Matching only Script misses the initial GET.
+	if _, err := cdp.Call(ctx, browser, fetch.Enable, fetch.EnableParams{Patterns: []*fetch.RequestPattern{
+		{URLPattern: "*", ResourceType: network.ResourceTypeScript},
+		{URLPattern: "*", ResourceType: network.ResourceTypeOther},
+	}}); err != nil {
 		return err
 	}
 	_, err := cdp.Call(ctx, browser, target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true})
@@ -223,12 +238,6 @@ func (g *pageGuard) reject(event *target.EventAttachedToTarget) {
 }
 func (g *pageGuard) guardPage(event *target.EventAttachedToTarget) {
 	info := event.TargetInfo
-	if g.claimExplicit(info) {
-		// The explicitly permitted target is still empty. Its owner installs
-		// interception and scripts before issuing its first navigation.
-		g.detach(event)
-		return
-	}
 	g.mu.Lock()
 	owner := g.owners[info.BrowserContextID]
 	g.mu.Unlock()

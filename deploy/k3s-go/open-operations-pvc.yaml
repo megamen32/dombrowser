@@ -1,0 +1,13 @@
+# Provision this claim explicitly before initializing the private DAV1 journal.
+# Select a durable storage class supporting fsync, atomic rename and flock.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dombrowser-open-operations
+  namespace: dombrowser
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 256Mi

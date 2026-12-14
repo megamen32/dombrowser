@@ -25,16 +25,20 @@ func WithFrameDOM(bundle []byte) Option {
 		return nil
 	}
 }
-func newFrameRunner(root context.Context, source []byte) (*resourceRewriter, error) {
+func newFrameRunner(root context.Context, source []byte, withRewrite bool) (*resourceRewriter, error) {
 	r := &resourceRewriter{root: root, slot: make(chan struct{}, 1)}
 	ctx, cancel := context.WithTimeout(root, timeout)
 	defer cancel()
-	ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](string(source)+";typeof remapFrameEventJSON==='function'"))
+	check := "typeof remapFrameEventJSON==='function' && typeof resetFrameTab==='function' && typeof releaseFrameDocument==='function' && typeof releaseFrameTab==='function'"
+	if withRewrite {
+		check += " && typeof releaseRewriteIndex==='function' && typeof releaseRewritePrefix==='function'"
+	}
+	ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](string(source)+"\n;"+check))
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, errors.New("frame remapper missing")
+		return nil, errors.New("frame remapper or cleanup helper missing")
 	}
 	return r, nil
 }

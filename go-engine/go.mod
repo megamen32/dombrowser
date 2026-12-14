@@ -7,6 +7,7 @@ require (
 	github.com/chromedp/chromedp v0.24.6
 	github.com/gorilla/websocket v1.5.3
 	github.com/modelcontextprotocol/go-sdk v1.6.1
+	golang.org/x/net v0.51.0
 )
 
 require (

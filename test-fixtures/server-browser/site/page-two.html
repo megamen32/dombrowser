@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fixture second page</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/fixture.css"><script src="/fixture-config.js"></script><script type="module" src="/page-two.js"></script></head>
+<body><main class="nav-card">
+ <section class="panel"><h1>Second native document</h1><p>Real navigation created this page. Its document marker differs from the main page's marker.</p></section>
+ <section class="panel status" aria-label="Second page status"><h2 id="ready-state" role="status">LOADING</h2><dl class="status-grid"><dt>Document</dt><dd><code id="document-marker">pending</code></dd><dt>Role / origin</dt><dd id="document-role"></dd><dt>Viewport</dt><dd id="viewport-value"></dd><dt>Action sequence</dt><dd id="action-count">0</dd><dt>Last action</dt><dd id="last-action"></dd></dl></section>
+ <section class="panel"><label class="field">Second page input<input type="text" id="page-two-input" maxlength="256" autocomplete="off" placeholder="Edit after navigation"></label><button type="button" id="page-two-button">Increment second page counter</button><output id="page-two-result" class="result">counter=0; input=""</output><nav class="toolbar"><button type="button" id="history-back">Browser history back</button><a id="return-home" class="button-link" href="/index.html">Navigate to main page</a><button type="button" id="reload-document">Reload this document</button></nav><p class="small muted">History back may restore the earlier document from the native back/forward cache. A full reload always creates a fresh marker.</p></section>
+</main></body></html>

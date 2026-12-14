@@ -3,6 +3,18 @@
 An independent Chromium browser runtime for humans and AI agents, with an
 interactive DOM mirror, native accessibility tree and browser actions.
 
+## Development and release policy
+
+Keep one working checkout on `main` and one active Go release. Do not accumulate
+per-commit project copies in the home directory. Use temporary worktrees only
+for isolated changes. After merge, verify publication, preserve unique data and
+check for running consumers before removing them. Keep rollback artifacts in
+managed release storage, separate from source and temporary build output.
+
+Use test-driven development: reproduce the user-visible failure first, make the
+smallest passing change, then refactor. Keep decisions in pure functions and
+network, browser, clock and filesystem operations at the edges.
+
 ## Architecture
 
 - **engine/** — Playwright/Chromium, CDP accessibility, rrweb DOM event stream,

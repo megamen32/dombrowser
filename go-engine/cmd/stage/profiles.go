@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -149,8 +150,11 @@ func strictProfileJSON(body []byte, value any) error {
 	return nil
 }
 func validateSavedProfile(value *savedProfile, scope string) error {
-	if value == nil || value.Version != 1 || value.Scope != scope || !siteNamePattern.MatchString(scope) || value.Tabs == nil || len(value.Tabs) == 0 || len(value.Tabs) > 8 || value.Active < 0 || value.Active >= len(value.Tabs) || value.StorageState.Cookies == nil || value.StorageState.Origins == nil {
+	if value == nil || (value.Version != 1 && value.Version != 2) || value.Scope != scope || !siteNamePattern.MatchString(scope) || value.Tabs == nil || len(value.Tabs) == 0 || len(value.Tabs) > 8 || value.Active < 0 || value.Active >= len(value.Tabs) || value.StorageState.Cookies == nil || value.StorageState.Origins == nil {
 		return errors.New("invalid browser profile data")
+	}
+	if (value.Version == 1 && value.StorageState.StorageVersion != 0) || (value.Version == 2 && value.StorageState.StorageVersion != engine.StorageTransferVersion) {
+		return errors.New("unsupported browser profile storage version")
 	}
 	for _, raw := range value.Tabs {
 		if len(raw) > 8192 {
@@ -512,6 +516,28 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 
 // Caller holds the session lock. A failure leaves browser ownership and every
 // previous profile file intact; expire must not dispose that running context.
+// Keep ordinary snapshots readable by the retained v1 Node profile loader.
+// This downgrade changes only the outer version marker; rich origin scopes,
+// IndexedDB schemas and partitioned-cookie metadata always require v2.
+func profileStorageFormat(state engine.StorageState) (int, engine.StorageState) {
+	if state.StorageVersion != engine.StorageTransferVersion {
+		return 1, state
+	}
+	for _, origin := range state.Origins {
+		raw := strings.TrimSpace(string(origin.IndexedDB))
+		if origin.Partition != nil || (raw != "" && raw != "[]" && raw != "null") {
+			return 2, state
+		}
+	}
+	for _, cookie := range state.Cookies {
+		if len(cookie.PartitionKey) != 0 || cookie.CrossSiteAncestor != nil {
+			return 2, state
+		}
+	}
+	state.StorageVersion = 0
+	return 1, state
+}
+
 func (s *stage) saveSessionProfile(st *session) error {
 	if st.profile == "" || st.closed {
 		return nil
@@ -524,7 +550,8 @@ func (s *stage) saveSessionProfile(st *session) error {
 	if err != nil {
 		return err
 	}
-	value := &savedProfile{Version: 1, Scope: st.profileScope, StorageState: state, Tabs: []string{}, Active: 0}
+	version, state := profileStorageFormat(state)
+	value := &savedProfile{Version: version, Scope: st.profileScope, StorageState: state, Tabs: []string{}, Active: 0}
 	for _, id := range st.order {
 		tab := st.tabs[id]
 		if tab == nil {

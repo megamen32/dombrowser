@@ -62,7 +62,7 @@ if(storageStart<0||storageEnd<storageStart)throw Error('Pinned Playwright storag
 const storageLiteral=/source\d+ = ('(?:\\.|[^'\\])*');/.exec(core.slice(storageStart,storageEnd))?.[1];
 if(!storageLiteral)throw Error('Pinned Playwright storage source literal missing');
 const storageSource=runInNewContext(storageLiteral,{}, {timeout:1000});
-const storageExpression=`(()=>{
+const legacyStorageExpression=`(()=>{
  const module={exports:{}};
  ${storageSource}
  // The official codec has no representation for Blob/File/DataView or
@@ -75,6 +75,12 @@ const storageExpression=`(()=>{
    return handle(item);
  },options);
  return new (module.exports.StorageScript())('chromium');
+})()`;
+const transferSource=read('storage-transfer.js').replace(/^export /gm,'');
+const storageExpression=`(()=>{
+ ${transferSource}
+ const legacy=${legacyStorageExpression};
+ return {version:STORAGE_TRANSFER_VERSION,collect:()=>collectStorage(),restore:state=>restoreStorage(state),restoreLegacy:state=>legacy.restore(state)};
 })()`;
 const storageCodec=runInNewContext(storageExpression,{}, {timeout:1000});
 if(typeof storageCodec.collect!=='function'||typeof storageCodec.restore!=='function')throw Error('Invalid pinned storage codec');

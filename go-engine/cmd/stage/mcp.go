@@ -327,7 +327,7 @@ func (s *stage) lockMCP(id string) (*session, error) {
 }
 func tabState(id string, st *session) map[string]any {
 	tabs, info, _ := st.tabInfo()
-	return map[string]any{"session_id": id, "service": st.siteName, "active_tab": st.active, "tabs": tabs, "url": info.URL, "title": info.Title, "public": st.browser.Public()}
+	return map[string]any{"session_id": id, "service": st.siteName, "active_tab": st.active, "tabs": tabs, "url": info.URL, "title": info.Title, "public": st.browser.Public(), "allowedModes": st.allowedModes()}
 }
 func observation(id string, st *session, a toolArgs) (*mcp.CallToolResult, error) {
 	st.syncTabs()

@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "ownedSyntheticMedia": true,
+  "durationSeconds": 6,
+  "width": 320,
+  "height": 180,
+  "fps": 15,
+  "audio": false,
+  "safeColorProbe": {
+    "x": 24,
+    "y": 24,
+    "tolerancePerChannel": 24
+  },
+  "phases": [
+    {
+      "time": 0.5,
+      "name": "red",
+      "rgb": [
+        211,
+        47,
+        47
+      ]
+    },
+    {
+      "time": 2.5,
+      "name": "green",
+      "rgb": [
+        22,
+        163,
+        74
+      ]
+    },
+    {
+      "time": 4.5,
+      "name": "blue",
+      "rgb": [
+        37,
+        99,
+        235
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "media/fixture.webm",
+      "bytes": 42492,
+      "sha256": "19ed4d58f8692c6708f4b4fd8d607287703a94a526b68834f76008b23195b2e1"
+    },
+    {
+      "path": "media/fixture.mp4",
+      "bytes": 20981,
+      "sha256": "5827ceee84ac521dc3dc5dab7a5a9c73702952e39227ac5783955a7ee50f50b6"
+    }
+  ]
+}

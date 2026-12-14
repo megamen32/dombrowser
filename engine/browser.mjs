@@ -1,3 +1,4 @@
+import './legacy-mode-policy.mjs';
 import {pixelGeometry} from './pixel-geometry.mjs';
 import {capability} from './pool-worker.mjs';
 import {browserCapacity} from './admission.mjs';
@@ -461,7 +462,7 @@ export async function returnHandoff(owner,id,prepare,{idleMs=0}={}){
       if(session.pendingWrites.size)throw Error('Сайт ещё завершает отправку данных. Повтори переключение.');
       const url=session.page.url();
       if(idleMs&&!await pageCanReturn(session.page,session.context))throw Error('Page state is not safe to reload');
-      const state=await (idleMs?withDeadline(session.context.storageState(),5000):session.context.storageState());
+      const state=await (idleMs?withDeadline(session.context.storageState({indexedDB:true}),5000):session.context.storageState({indexedDB:true}));
       if(idleMs&&(!storageCanReturn(url,state)||session.viewerCount||session.busy>1||session.multipleOrigins||session.openSockets?.size||(session.activityVersion||0)!==activity))throw Error('Browser state changed or cannot be preserved');
       if(session.page.url()!==url||session.tabs.size!==1||session.pendingWrites.size)throw Error('Страница изменилась при передаче. Повтори переключение.');
       // Validate the bounded state before relinquishing ownership.

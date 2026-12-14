@@ -21,11 +21,14 @@
  tabs.setAttribute('role','menuitemcheckbox');
  const auto=button('settings-auto-fade','Автопрозрачность','<span class="mode-label"><span>Автопрозрачность</span><small>Через 10 секунд</small></span><span class="settings-switch" aria-hidden="true"></span>');
  auto.setAttribute('role','menuitemcheckbox');
- settings.append(view,tabs,auto);
+ const multi=button('settings-multiple-tabs','Несколько вкладок','<span class="mode-label"><span>Несколько вкладок</span><small>Разрешить открытие ссылок в новых вкладках</small></span><span class="settings-switch" aria-hidden="true"></span>');
+ multi.hidden=true;multi.setAttribute('role','menuitemcheckbox');
+ settings.append(view,multi,tabs,auto);
  const up=button('settings-back','Назад в настройки','<span aria-hidden="true">‹</span><span class="mode-label">Настройки</span>');up.setAttribute('role','menuitem');modes.append(up);
  menu.append(heading,settings,modes);
- const hideButton=button('chrome-hide','Скрыть интерфейс',svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
- nav.insertBefore(hideButton,items[0]);nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
+ const hideButton=button('chrome-hide','Скрыть интерфейс','<span class="mode-label">Скрыть интерфейс</span>'+svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
+ hideButton.setAttribute('role','menuitem');settings.append(hideButton);
+ nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
  for(const item of items){
   const [name,description]=labels[item.dataset.mode];
   item.setAttribute('role','menuitemradio');item.setAttribute('aria-label',name);item.tabIndex=-1;
@@ -38,6 +41,9 @@
  const restore=button('chrome-restore','Показать интерфейс',svg('<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M7 15h10M9 8h6"/>'));
  restore.hidden=true;body.append(restore);
  const hideTabs=button('tabs-hide','Скрыть вкладки',svg('<path d="m7 14 5-5 5 5"/>'));tabbar.append(hideTabs);
+ const serverTabs=body.hasAttribute('data-server-viewer');
+ const tabEdge=serverTabs?button('tabs-reveal','Показать вкладки',''):null;
+ if(tabEdge){tabEdge.hidden=true;tabEdge.setAttribute('aria-controls','tabbar');body.append(tabEdge);}
  const storageKey='dombrowser:chrome:v1';
  let prefs={tabs:true,fade:true,collapsed:false,x:1,y:1};
  function normalized(p){
@@ -47,6 +53,44 @@
  try{prefs=normalized(JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{}
  function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
  let timer,busy=false,submenu=false,navState={back:false,forward:false,hasPage:false};
+ let tabsTimer,tabsHovered=false,tabsPointer=null;
+ let tabPolicy='',tabCount=0,tabPolicyAction=null,policyPending=false;
+ const singleOnly=()=>tabPolicy==='single'&&tabCount<=1;
+ function applyTabPolicy(){
+  body.toggleAttribute('data-single-tab-only',singleOnly());
+  multi.hidden=!serverTabs||!tabPolicy;
+  multi.setAttribute('aria-checked',String(tabPolicy==='multi'));
+  multi.disabled=policyPending||body.hasAttribute('data-readonly');
+  document.querySelector('#tab-new')?.toggleAttribute('hidden',tabPolicy==='single');
+  if(singleOnly())hideTabStrip();
+  if(tabEdge){
+   if(prefs.collapsed){tabEdge.hidden=false;tabEdge.setAttribute('aria-label','Показать интерфейс')}
+   else{tabEdge.setAttribute('aria-label','Показать вкладки');if(singleOnly())tabEdge.hidden=true;}
+  }
+ }
+ function setTabPolicy(mode,count,handler){
+  const was=tabPolicy;
+  if(mode==='single'||mode==='multi')tabPolicy=mode;
+  else if(mode===null)tabPolicy='';
+  tabCount=count;tabPolicyAction=handler||null;applyTabPolicy();
+  if(was!==tabPolicy&&!singleOnly()&&tabPolicy)revealTabs();
+ }
+ multi.onclick=async()=>{
+  if(policyPending||!tabPolicyAction)return;
+  policyPending=true;applyTabPolicy();
+  try{await tabPolicyAction(tabPolicy==='single'?'multi':'single')}catch{}finally{policyPending=false;applyTabPolicy()}
+ };
+ const tabsHeld=()=>tabsHovered||tabsPointer!==null||tabbar.contains(document.activeElement)||document.activeElement===tabEdge;
+ function hideTabStrip(){clearTimeout(tabsTimer);body.removeAttribute('data-tabs-peek');}
+ function armTabsHide(){
+  clearTimeout(tabsTimer);
+  if(!serverTabs||!body.hasAttribute('data-tabs-peek')||tabsHeld()||(!prefs.fade&&prefs.tabs&&!prefs.collapsed))return;
+  tabsTimer=setTimeout(()=>{if(!tabsHeld())hideTabStrip()},10000);
+ }
+ function revealTabs(){
+  if(!serverTabs||tabbar.hidden||singleOnly())return;
+  tabEdge.hidden=false;body.setAttribute('data-tabs-peek','');armTabsHide();
+ }
  function place(){
   const w=restore.offsetWidth||40,h=restore.offsetHeight||40,margin=10;
   restore.style.left=(margin+prefs.x*Math.max(0,innerWidth-w-2*margin))+'px';
@@ -57,7 +101,7 @@
   if(!prefs.fade||busy||!menu.hidden||prefs.collapsed)return;
   timer=setTimeout(()=>{if(!busy&&menu.hidden&&prefs.fade&&!prefs.collapsed){
    const el=document.activeElement;
-   if(el?.matches('#address,#tabs,#home-search')){wake();return}
+   if(el?.matches('#address,#tabs,#home-search')||tabbar.contains(el)){wake();return}
    body.dataset.chromeIdle='';
   }},10000);
  }
@@ -65,23 +109,24 @@
   body.toggleAttribute('data-tabs-hidden',!prefs.tabs);
   body.toggleAttribute('data-chrome-collapsed',prefs.collapsed);
   tabs.setAttribute('aria-checked',String(prefs.tabs));auto.setAttribute('aria-checked',String(prefs.fade));
-  restore.hidden=!prefs.collapsed;
+  restore.hidden=!prefs.collapsed;applyTabPolicy();
   if(prefs.collapsed){menu.hidden=true;toggle.setAttribute('aria-expanded','false');place()}
   wake();
+  armTabsHide();
  }
  const change=(patch)=>{prefs=normalized({...prefs,...patch});save();apply()};
  function close(focus=false){menu.hidden=true;toggle.setAttribute('aria-expanded','false');if(focus&&!toggle.disabled)toggle.focus();wake()}
  function page(nested,focus=true){
   submenu=nested;settings.hidden=nested;modes.hidden=!nested;
   heading.textContent=nested?'Режим просмотра':'Настройки';
-  if(focus)(nested?items.find(i=>!i.disabled&&i.getAttribute('aria-pressed')==='true')||items.find(i=>!i.disabled)||up:view)?.focus();
+  if(focus)(nested?items.find(i=>!i.hidden&&!i.disabled&&i.getAttribute('aria-pressed')==='true')||items.find(i=>!i.hidden&&!i.disabled)||up:view)?.focus();
  }
  function open(){if(toggle.disabled)return;menu.hidden=false;toggle.setAttribute('aria-expanded','true');page(false);wake()}
  function sync(){
-  const current=items.find(i=>i.getAttribute('aria-pressed')==='true');
+  const current=items.find(i=>!i.hidden&&i.getAttribute('aria-pressed')==='true');
   const pending=items.some(i=>i.getAttribute('aria-busy')==='true'),changed=pending!==busy;
   busy=pending;
-  const mode=(current||items[0]).dataset.mode;
+  const mode=(current||items.find(i=>!i.hidden)||items[0]).dataset.mode;
   toggle.dataset.mode=mode;toggle.classList.toggle('mode-active',!!current);
   toggle.title='Настройки · '+labels[mode][0];
   toggle.setAttribute('aria-busy',String(busy));toggle.disabled=busy;
@@ -103,9 +148,9 @@
  toggle.onclick=()=>menu.hidden?open():close(true);
  toggle.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();open()}};
  view.onclick=()=>page(true);up.onclick=()=>page(false);
- tabs.onclick=()=>change({tabs:!prefs.tabs});auto.onclick=()=>change({fade:!prefs.fade});
- hideTabs.onclick=()=>change({tabs:false});
- hideButton.onclick=()=>{close();change({collapsed:true});restore.focus()};
+ tabs.onclick=()=>{const show=!prefs.tabs;change({tabs:show});if(show)revealTabs();else hideTabStrip()};auto.onclick=()=>change({fade:!prefs.fade});
+ hideTabs.onclick=e=>{change({tabs:false});hideTabStrip();if(e.detail===0)(prefs.collapsed?restore:document.querySelector('#address'))?.focus()};
+ hideButton.onclick=()=>{close();change({collapsed:true});hideTabStrip();restore.focus()};
  items.forEach(item=>item.addEventListener('click',()=>{if(!item.disabled)close(true)},true));
  menu.addEventListener('keydown',e=>{
   if(e.key==='Escape'){e.preventDefault();e.stopPropagation();if(submenu)page(false);else close(true);return}
@@ -113,7 +158,7 @@
   if(e.key==='ArrowRight'&&document.activeElement===view){e.preventDefault();page(true);return}
   if(e.key==='Tab'){close();return}
   if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
-  const options=[...(submenu?modes:settings).querySelectorAll('button:not(:disabled)')];if(!options.length)return;
+  const options=[...(submenu?modes:settings).querySelectorAll('button:not(:disabled):not([hidden])')];if(!options.length)return;
   e.preventDefault();const i=options.indexOf(document.activeElement),next=e.key==='Home'?0:e.key==='End'?options.length-1:(i+(e.key==='ArrowUp'?-1:1)+options.length)%options.length;
   options[next].focus();
  });
@@ -140,15 +185,36 @@
  }
  window.addEventListener('pointerup',endDrag,true);window.addEventListener('pointercancel',endDrag,true);
  window.addEventListener('blur',()=>{drag=null;body.removeAttribute('data-chrome-dragging')});
- restore.addEventListener('click',e=>{if(dragged&&e.detail!==0){dragged=false;return}change({collapsed:false});toggle.focus()});
+ restore.addEventListener('click',e=>{if(dragged&&e.detail!==0){dragged=false;return}change({collapsed:false});if(prefs.tabs)revealTabs();toggle.focus()});
  window.addEventListener('resize',()=>{if(prefs.collapsed)place()});
  for(const el of [nav,tabbar,foot])for(const event of ['pointerenter','pointermove','pointerdown','focusin','keydown','input'])el?.addEventListener(event,wake,{passive:true});
+ if(tabEdge){
+  tabbar.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')tabsHovered=true;revealTabs()});
+  tabbar.addEventListener('pointerleave',()=>{tabsHovered=false;armTabsHide()});
+  tabbar.addEventListener('pointermove',revealTabs);
+  tabEdge.addEventListener('pointerenter',()=>{if(!prefs.collapsed)revealTabs()});
+  tabEdge.addEventListener('click',()=>{if(prefs.collapsed){change({collapsed:false});if(prefs.tabs)revealTabs();toggle.focus()}else revealTabs()});
+  for(const el of [tabbar,tabEdge]){
+   el.addEventListener('pointerdown',e=>{
+    if(e.button!==0||(el===tabEdge&&prefs.collapsed))return;
+    // Pointer use keeps page focus; keyboard use keeps its real toolbar focus.
+    if(e.target.closest?.('button'))e.preventDefault();
+    tabsPointer=e.pointerId;revealTabs();
+   });
+   el.addEventListener('focusin',()=>{if(el!==tabEdge||!prefs.collapsed)revealTabs()});
+   el.addEventListener('focusout',()=>queueMicrotask(armTabsHide));
+  }
+  const releaseTabs=e=>{if(tabsPointer===e.pointerId){tabsPointer=null;armTabsHide()}};
+  window.addEventListener('pointerup',releaseTabs,true);window.addEventListener('pointercancel',releaseTabs,true);
+  window.addEventListener('blur',()=>{tabsHovered=false;tabsPointer=null;armTabsHide()});
+ }
  document.addEventListener('pointerdown',e=>{if(!menu.hidden&&!picker.contains(e.target))close()},true);
  window.addEventListener('blur',()=>close());
  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){e.preventDefault();if(submenu)page(false);else close(true)}});
  const observer=new MutationObserver(sync);
- for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title']});
+ for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title','hidden']});
+ globalThis.DOMBrowserModes?.subscribe(sync);
  new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
- globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake});
+ globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
  page(false,false);setNavigation(false,false,false);sync();apply();
 })();

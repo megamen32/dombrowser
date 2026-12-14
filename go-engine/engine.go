@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,81 +27,98 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
-	mu                 sync.Mutex
-	parent             context.Context
-	chrome             string
-	browserIdle        time.Duration
-	idleTimer          *time.Timer
-	routeID            string
-	root               context.Context
-	running            atomic.Pointer[browserGeneration]
-	pages              *pageGuard
-	bootstrap          *bootstrapTransport
-	stop               func()
-	closed             bool
-	sessions           map[*Session]struct{}
-	maxSessions        int
-	maxTabs            int
-	helperLimit        int
-	helperCleanup      *helperCleanup
-	fixtures           map[string][]byte
-	recorder           string
-	allowPublic        bool
-	webProxy           *publicProxy
-	rewriter           *resourceRewriter
-	frameSource        []byte
-	frameRunner        *resourceRewriter
-	storageSource      string
-	rewriteSource      []byte
-	pixelGeometry      string
-	nativeMedia        bool
-	mediaControlSource string
-	resourceOrigin     string
-	assets             *resourceCache
+	traceMu               sync.Mutex
+	committedTrace        *committedTrace
+	mu                    sync.Mutex
+	parent                context.Context
+	chrome                string
+	browserIdle           time.Duration
+	browserStartupTimeout time.Duration // Optional allowance for cold-start integration tests.
+	idleTimer             *time.Timer
+	routeID               string
+	root                  context.Context
+	running               atomic.Pointer[browserGeneration]
+	pages                 *pageGuard
+	bootstrap             *bootstrapTransport
+	stop                  func()
+	closed                bool
+	sessions              map[*Session]struct{}
+	maxSessions           int
+	maxTabs               int
+	helperLimit           int
+	helperCleanup         *helperCleanup
+	fixtures              map[string][]byte
+	fixtureResources      map[string]FixtureResource
+	recorder              string
+	allowPublic           bool
+	webProxy              *publicProxy
+	rewriter              *resourceRewriter
+	frameSource           []byte
+	frameRunner           *resourceRewriter
+	storageSource         string
+	rewriteSource         []byte
+	pixelGeometry         string
+	nativeMedia           bool
+	mediaControlSource    string
+	resourceOrigin        string
+	assets                *resourceCache
 }
 
 type Session struct {
-	closeMu         sync.Mutex // Serialize remote disposal without holding the engine lock.
-	mu              sync.Mutex
-	engine          *Engine
-	id              cdp.BrowserContextID
-	root            context.Context
-	pages           *pageGuard
-	rewriter        *resourceRewriter
-	frameRunner     *resourceRewriter
-	helperCleanup   *helperCleanup
-	environment     ClientEnvironment
-	stateMu         sync.Mutex
-	origins         map[string]struct{}
-	storageOverflow bool
-	firstOrigin     string
-	multipleOrigins bool
-	tabs            map[*Tab]struct{}
-	tabsChanged     chan struct{}
-	closed          bool
-	public          bool
-	allowedOrigins  map[string]struct{}
+	closeMu                           sync.Mutex // Serialize remote disposal without holding the engine lock.
+	mu                                sync.Mutex
+	engine                            *Engine
+	id                                cdp.BrowserContextID
+	root                              context.Context
+	pages                             *pageGuard
+	rewriter                          *resourceRewriter
+	frameRunner                       *resourceRewriter
+	helperCleanup                     *helperCleanup
+	environment                       ClientEnvironment
+	stateMu                           sync.Mutex
+	origins                           map[string]struct{}
+	storageScopes                     storageScopeRegistry
+	storageOverflow                   bool
+	firstOrigin                       string
+	multipleOrigins                   bool
+	tabs                              map[*Tab]struct{}
+	tabsChanged                       chan struct{}
+	closed                            bool
+	public                            bool
+	allowedOrigins                    map[string]struct{}
+	sessionStorageVersion             int
+	committedNetwork                  *committedNetwork
+	viewerTabMu                       sync.Mutex
+	viewerTabEnabled, viewerSingleTab bool
+	viewerTabTargets                  map[*frameTarget]struct{}
+	viewerFocusMu                     sync.Mutex
+	viewerFocusedTab                  *Tab
+	viewerFocusChanged                chan struct{}
 }
 
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
-	session       *Session
-	rewriter      *resourceRewriter
-	helperOwner   *helperOwner
-	bootstrap     *popupBootstrap
-	activity      tabActivity
-	frames        *frameRegistry
-	assetCapture  *resourceCapture
-	ctx           context.Context
-	cancel        func()
-	mirror        history
-	lastRefresh   time.Time
-	recorderQueue *recorderQueue
-	nativeMedia   map[int64]nativeMediaReady
-	resourceToken string
-	assetSlots    chan struct{}
-	width, height int64
+	committedCreated bool
+	session          *Session
+	rewriter         *resourceRewriter
+	helperOwner      *helperOwner
+	bootstrap        *popupBootstrap
+	activity         tabActivity
+	sessionStorage   *tabSessionStorage
+	lifecycleOnce    sync.Once
+	lifecycle        *tabLifecycle
+	frames           *frameRegistry
+	assetCapture     *resourceCapture
+	ctx              context.Context
+	cancel           func()
+	mirror           history
+	lastRefresh      time.Time
+	recorderQueue    *recorderQueue
+	nativeMedia      map[int64]nativeMediaReady
+	resourceToken    string
+	assetSlots       chan struct{}
+	width, height    int64
 }
 
 type Snapshot struct {
@@ -198,8 +216,11 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 			// Close may wait for CDP. Keep the failed context accounted for,
 			// but let unrelated contexts proceed while cleanup is confirmed.
 			e.mu.Unlock()
-			_ = s.Close()
+			closeErr := s.Close()
 			e.mu.Lock()
+			if closeErr != nil {
+				return nil, &OpenCleanupError{Session: s, Err: errors.Join(err, closeErr)}
+			}
 			return nil, err
 		}
 	}
@@ -245,7 +266,7 @@ func (s *Session) newTabLocked(existing target.ID) (*Tab, error) {
 
 // instrumentPage installs all target hooks before the caller resumes or
 // publishes a popup. It uses only immutable session policy/configuration.
-func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) (*Tab, error) {
+func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap, sessionStorageBaseline ...*SessionStorageState) (*Tab, error) {
 	owner, err := s.helperCleanup.reserve()
 	if err != nil {
 		return nil, err
@@ -256,7 +277,18 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 			owner.close()
 		}
 	}()
-	t := &Tab{helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	// The baseline receipt is supplied only by NewTabWithSessionStorage after
+	// creating, restoring and verifying this unpublished scriptless native tab.
+	// An adopted popup has no such receipt and remains an untrusted app realm.
+	knownInitialBlank := existing == "" || (bootstrap == nil && s.sessionStorageVersion == SessionStorageTransferVersion && len(sessionStorageBaseline) == 1 && sessionStorageBaseline[0] != nil)
+	t := &Tab{committedCreated: knownInitialBlank, helperOwner: owner, session: s, rewriter: s.rewriter, bootstrap: bootstrap, width: 920, height: 650, frames: newFrameRegistry()}
+	if s.sessionStorageVersion == SessionStorageTransferVersion {
+		var initial *SessionStorageState
+		if len(sessionStorageBaseline) > 0 {
+			initial = sessionStorageBaseline[0]
+		}
+		t.sessionStorage = newTabSessionStorage(s.pages.bootstrap, existing == "", initial)
+	}
 	ref := &frameTarget{ready: make(chan struct{})}
 	t.frames.main = ref
 	contextOptions := []chromedp.ContextOption{chromedp.WithListener(func(event any) { t.onFrameTargetEvent(ref, event) })}
@@ -317,7 +349,19 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 		cancel()
 		return nil, err
 	}
-	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error { return t.configureFrameTarget(ctx, client) }))
+	err = t.run(chromedp.EmulateViewport(920, 650), chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+		if err := t.configureFrameTarget(ctx, client); err != nil {
+			return err
+		}
+		if err := t.configureViewerTabPolicy(ctx, ref); err != nil {
+			return err
+		}
+		tree, err := cdp.Call(ctx, client, page.GetFrameTree, cdp.Empty{})
+		if err == nil {
+			t.observeStorageTree(ref, tree.FrameTree)
+		}
+		return err
+	}))
 	if err != nil {
 		cancel()
 		t.closeFrames()
@@ -337,6 +381,7 @@ func (s *Session) instrumentPage(existing target.ID, bootstrap *popupBootstrap) 
 	if t.recorderQueue != nil && t.helperOwner.beginWorker() {
 		go t.processMirror()
 	}
+	s.committedNetwork.addTab(t)
 	ready = true
 	return t, nil
 }
@@ -351,6 +396,28 @@ func (t *Tab) answerOn(parent context.Context, client cdp.Session, p *fetch.Even
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+
+	if _, configured := t.session.engine.fixtureResources[p.Request.URL]; configured {
+		byteRange := ""
+		for name, value := range p.Request.Headers {
+			if strings.EqualFold(name, "Range") {
+				byteRange, _ = value.(string)
+			}
+		}
+		if response, ok := t.session.engine.fixtureResponse(p.Request.URL, p.Request.Method, byteRange); ok && !t.session.public {
+			headers := make([]*fetch.HeaderEntry, 0, len(response.headers))
+			for name, value := range response.headers {
+				headers = append(headers, &fetch.HeaderEntry{Name: name, Value: value})
+			}
+			if _, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID: p.RequestID, ResponseCode: int64(response.status), ResponseHeaders: headers, Body: response.body,
+			}); err == nil {
+				return
+			}
+		}
+		_, _ = cdp.Call(ctx, client, fetch.FailRequest, fetch.FailRequestParams{RequestID: p.RequestID, ErrorReason: network.ErrorReasonBlockedByClient})
+		return
+	}
 
 	if body, ok := t.session.engine.fixtures[p.Request.URL]; ok && p.Request.Method == "GET" {
 		_, err := cdp.Call(ctx, client, fetch.FulfillRequest, fetch.FulfillRequestParams{
@@ -515,9 +582,13 @@ func (s *Session) Close() error {
 			}
 		}
 	}
+	if err == nil || s.root.Err() != nil {
+		s.committedNetwork.close()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err == nil || s.root.Err() != nil {
+		s.pages.storageDisposed(s)
 		if _, present := e.sessions[s]; present {
 			delete(e.sessions, s)
 			if e.root == s.root {

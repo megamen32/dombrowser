@@ -95,6 +95,17 @@ func TestFrameCleanupRetriesTimedOutRewriteRelease(t *testing.T) {
 		return raw == "true"
 	}
 	assertImageIndex(oldKey)
+	// Stale accepted-frame work can requeue the retired key while the leaf
+	// rebuilds. Defer only that key's cleanup side effect during setup.
+	_, err = s.frameRunner.invoke(ctx, "(function(key){const p={original:releaseRewriteIndex,key,deferred:0};globalThis.__cleanupRetryIndexHold=p;releaseRewriteIndex=function(...a){if(a[0]===p.key){p.deferred++;return 'held for fixture setup'}return p.original(...a)};return 'ready'})", oldKey)
+	if err != nil {
+		t.Fatal("hold exact old index during fixture rebuild", err)
+	}
+	defer func() {
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), time.Second)
+		defer restoreCancel()
+		_, _ = s.frameRunner.invoke(restoreCtx, "(function(){const p=globalThis.__cleanupRetryIndexHold;if(p){releaseRewriteIndex=p.original;delete globalThis.__cleanupRetryIndexHold}return 'restored'})")
+	}()
 
 	h.mu.Lock()
 	if h.mirror.states[doc.id] != old || h.mirror.cleanupAll {
@@ -129,7 +140,7 @@ func TestFrameCleanupRetriesTimedOutRewriteRelease(t *testing.T) {
 	// This private trusted helper wrapper observes entry to the production
 	// worker's exact old-generation release. It does not inject a failure or
 	// dictate the number of retries.
-	_, err = s.frameRunner.invoke(ctx, "(function(tab,frame,identity){const original=releaseFrameDocument;globalThis.__cleanupRetryProbe={original,calls:0};releaseFrameDocument=function(...args){if(args[0]===tab&&args[1]===frame&&args[2]===identity)globalThis.__cleanupRetryProbe.calls++;return original(...args)};return 'ready'})", tab.frameTabKey(), string(queued.frame), queued.identity)
+	_, err = s.frameRunner.invoke(ctx, "(function(tab,frame,identity){const original=releaseFrameDocument;globalThis.__cleanupRetryProbe={original,calls:0,realCalls:0,indexRelease:null};releaseFrameDocument=function(...args){if(args[0]===tab&&args[1]===frame&&args[2]===identity){const p=globalThis.__cleanupRetryProbe;p.calls++;if(!globalThis.__cleanupRetryIndexHold&&releaseRewriteIndex===p.indexRelease)p.realCalls++}return original(...args)};return 'ready'})", tab.frameTabKey(), string(queued.frame), queued.identity)
 	if err != nil {
 		t.Fatal("install private cleanup observation", err)
 	}
@@ -149,6 +160,21 @@ func TestFrameCleanupRetriesTimedOutRewriteRelease(t *testing.T) {
 			<-tab.rewriter.slot
 		}
 	}()
+	// The held real rewrite slot prevents a late release from slipping
+	// between removing setup's barrier and starting the measured retry.
+	restoredJSON, err := s.frameRunner.invoke(ctx, "(function(){const p=globalThis.__cleanupRetryIndexHold;releaseRewriteIndex=p.original;delete globalThis.__cleanupRetryIndexHold;const probe=globalThis.__cleanupRetryProbe;probe.calls=0;probe.realCalls=0;probe.indexRelease=p.original;return JSON.stringify({deferred:p.deferred,restored:releaseRewriteIndex===p.original,held:!!globalThis.__cleanupRetryIndexHold})})")
+	if err != nil {
+		t.Fatal("remove fixture barrier before real cleanup retry", err)
+	}
+	var setup struct {
+		Deferred int
+		Restored bool
+		Held     bool
+	}
+	if err := json.Unmarshal([]byte(restoredJSON), &setup); err != nil || !setup.Restored || setup.Held {
+		t.Fatal("fixture setup barrier was not fully removed", err)
+	}
+	t.Logf("deferred %d old-key releases during rebuild; real release restored", setup.Deferred)
 	h.mu.Lock()
 	h.mirror.cleanup[queued.key] = queued
 	select {
@@ -156,28 +182,32 @@ func TestFrameCleanupRetriesTimedOutRewriteRelease(t *testing.T) {
 	default:
 	}
 	h.mu.Unlock()
-	attempted := false
-	deadline := time.Now().Add(3 * time.Second)
+	// Re-entry into this exact helper proves that the previous real rewrite
+	// release completed with an error. Keep its slot blocked until that
+	// observation; elapsed wall time alone cannot establish a failed attempt.
+	retried := false
+	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		calls, err := s.frameRunner.invoke(ctx, "(function(){return String(globalThis.__cleanupRetryProbe.calls)})")
+		raw, err := s.frameRunner.invoke(ctx, "(function(){const p=globalThis.__cleanupRetryProbe;return JSON.stringify({calls:p.calls,realCalls:p.realCalls})})")
 		if err != nil {
-			t.Fatal("observe cleanup attempt", err)
+			t.Fatal("observe cleanup retry", err)
 		}
-		if calls != "0" {
-			attempted = true
+		var attempts struct{ Calls, RealCalls int }
+		if err := json.Unmarshal([]byte(raw), &attempts); err != nil {
+			t.Fatal("decode cleanup retry count", err)
+		}
+		if attempts.Calls >= 2 {
+			if attempts.RealCalls != attempts.Calls {
+				t.Fatal("setup barrier was active during a measured cleanup attempt")
+			}
+			retried = true
+			t.Logf("observed %d exact old-generation releases with the real index helper restored and rewrite slot still held", attempts.Calls)
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !attempted {
-		t.Fatal("cleanup worker did not attempt the queued old helper release")
-	}
-	// The production release deadline is one second. Start this hold only
-	// after observing its helper phase, so the real slot wait must time out.
-	select {
-	case <-time.After(1500 * time.Millisecond):
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if !retried {
+		t.Fatal("cleanup did not retry its exact old-generation release after the blocked rewrite attempt")
 	}
 	if !indexExists(oldKey) {
 		t.Fatal("held rewrite slot did not prevent the original release")
@@ -211,4 +241,86 @@ func TestFrameCleanupRetriesTimedOutRewriteRelease(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("replacement recorder stopped publishing after old cleanup retried")
+}
+
+// A full reset has two separately bounded helper operations. A healthy helper
+// may consume most of its own deadline without leaving the next helper an
+// already-expiring context and permanently fencing the recorder.
+func TestFrameCleanupFullResetHasIndependentDeadlines(t *testing.T) {
+	s, tab := controlledFrameTab(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		batch, err := tab.Mirror(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if batch.Ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture root recorder was not ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, err := s.frameRunner.invoke(ctx, "(function(key,prefix){const p={reset:resetFrameTab,release:releaseRewritePrefix,resets:0,prefixes:0};globalThis.__fullResetDeadlineProbe=p;const delay=()=>{const end=performance.now()+600;while(performance.now()<end){}};resetFrameTab=function(...a){if(a[0]===key){delay();const result=p.reset(...a);p.resets++;return result}return p.reset(...a)};releaseRewritePrefix=function(...a){if(a[0]===prefix){delay();const result=p.release(...a);p.prefixes++;return result}return p.release(...a)};return 'ready'})", tab.frameTabKey(), tab.helperResourceKey()+":")
+	if err != nil {
+		t.Fatal("install bounded full-reset helper phases", err)
+	}
+	defer func() {
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer restoreCancel()
+		_, _ = s.frameRunner.invoke(restoreCtx, "(function(){const p=globalThis.__fullResetDeadlineProbe;if(p){resetFrameTab=p.reset;releaseRewritePrefix=p.release;delete globalThis.__fullResetDeadlineProbe}return 'restored'})")
+	}()
+	h := tab.frames
+	h.mu.Lock()
+	h.mirror.cleanupAll = true
+	select {
+	case h.mirror.cleanupWake <- struct{}{}:
+	default:
+	}
+	h.mu.Unlock()
+	var phases struct{ Resets, Prefixes int }
+	completed := false
+	deadline = time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		readCtx, readCancel := context.WithTimeout(s.root, 3*time.Second)
+		raw, err := chromedp.Run(readCtx, chromedp.Evaluate[string]("JSON.stringify({Resets:globalThis.__fullResetDeadlineProbe.resets,Prefixes:globalThis.__fullResetDeadlineProbe.prefixes})"))
+		readCancel()
+		if err != nil || json.Unmarshal([]byte(raw), &phases) != nil {
+			t.Fatal("observe completed full-reset helper phases", err)
+		}
+		h.mu.Lock()
+		cleaning := h.mirror.cleaning
+		h.mu.Unlock()
+		if phases.Resets > 0 && phases.Prefixes > 0 && !cleaning {
+			completed = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !completed {
+		t.Fatalf("full reset never cleared its cleaning fence after healthy bounded phases: resets=%d prefixes=%d", phases.Resets, phases.Prefixes)
+	}
+	t.Logf("full reset completed with individually bounded 600ms phases: resets=%d prefixes=%d", phases.Resets, phases.Prefixes)
+	if err := tab.run(chromedp.Func(func(ctx context.Context, client *chromedp.Target) error {
+		_, err := evalPageJSON(ctx, client, "document.querySelector('h1').textContent='live-after-full-reset';true")
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		batch, err := tab.Mirror(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(batch.Events)
+		if strings.Contains(string(raw), "live-after-full-reset") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("recorder did not recover after the full reset")
 }

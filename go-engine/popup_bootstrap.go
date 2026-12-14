@@ -56,7 +56,7 @@ func (g *pageGuard) startNoopener(s *Session, event *target.EventAttachedToTarge
 		return nil, errors.New("missing browser bootstrap transport")
 	}
 	ctx, cancel := context.WithCancel(g.root)
-	b := &popupBootstrap{ctx: ctx, cancel: cancel, root: g.root, target: event.TargetInfo.TargetID, policy: &Tab{session: s, rewriter: s.rewriter}}
+	b := &popupBootstrap{ctx: ctx, cancel: cancel, root: g.root, target: event.TargetInfo.TargetID, policy: &Tab{session: s, rewriter: s.rewriter, ctx: ctx}}
 	control, err := g.bootstrap.control(event.SessionID, b.close)
 	if err != nil {
 		cancel()
@@ -167,7 +167,13 @@ func (b *popupBootstrap) listen() {
 					return
 				}
 				var event target.EventAttachedToTarget
-				if json.Unmarshal(raw, &event) != nil || event.TargetInfo == nil || event.TargetInfo.Type != "iframe" {
+				if json.Unmarshal(raw, &event) != nil || event.TargetInfo == nil {
+					continue
+				}
+				if b.policy.session.pages.observeFrameStartup(b.policy.session, b.parent, &event) {
+					continue
+				}
+				if event.TargetInfo.Type != "iframe" {
 					continue
 				}
 				b.mu.Lock()
@@ -228,11 +234,11 @@ func (b *popupBootstrap) bind(tab *Tab) error {
 	if len(tab.session.engine.frameSource) > 0 {
 		source = "globalThis.__dombrowserFrameDOM=true;\n" + source
 	}
-	evaluation, err := cdp.Call(ctx, tab.frames.main.client, runtime.Evaluate, runtime.EvaluateParams{Expression: "globalThis.__dombrowserStopRecorder?.();globalThis.__dombrowserRecorderDocument=null;" + source})
-	if err == nil && evaluation.ExceptionDetails != nil {
-		return errors.New("managed popup recorder initialization failed")
+	tab.adoptLifecycleProvenance(b)
+	if err := tab.evaluateRecorder(ctx, tab.frames.main.client, source); err != nil {
+		return err
 	}
-	return err
+	return tab.rebindDocumentRecorder(ctx, tab.frames.main.client)
 }
 func (b *popupBootstrap) close() {
 	b.once.Do(func() {
