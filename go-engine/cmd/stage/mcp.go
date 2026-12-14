@@ -898,6 +898,24 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		if ids := r.Header.Values("X-DOMBrowser-Session"); len(ids) > 0 {
+			if len(ids) != 1 || siteName != "" || s.bezHandler == nil || r.Method != "POST" {
+				http.NotFound(w, r)
+				return
+			}
+			st, err := s.lockMCP(ids[0])
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			defer st.mu.Unlock()
+			if st.siteName != "public" || st.profile != "" {
+				http.NotFound(w, r)
+				return
+			}
+			s.bezHandler.ServeHTTP(w, r)
+			return
+		}
 		handler.ServeHTTP(w, r)
 	}), nil
 }

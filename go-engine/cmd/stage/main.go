@@ -71,6 +71,7 @@ type stage struct {
 	reapAfter           string // last pending-disposal ID attempted; guarded by mu
 	stopping            bool
 	mcpHandler          http.Handler
+	bezHandler          http.Handler
 	sockets             chan struct{}
 	viewPage            []byte
 	appPage             []byte
@@ -946,6 +947,15 @@ func main() {
 	defer e.Close()
 	st := &stage{modes: modes, nativeInstance: token(), engine: e, sessions: map[string]*session{}, sockets: make(chan struct{}, admission.StreamLimit), pool: pool, admission: admission, publicBase: strings.TrimRight(*publicBase, "/"), preview: *preview}
 	st.transfers = transfers
+	if config := os.Getenv("DOMBROWSER_BEZBROWSER_CONFIG"); config != "" {
+		if os.Getenv("DOMBROWSER_BEZBROWSER_EXTENSION") == "" {
+			log.Fatal("BezBrowser MCP requires a dedicated extension worker")
+		}
+		st.bezHandler, err = bezBackend(config, os.Getenv("DOMBROWSER_BEZBROWSER_EXTENSION"))
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	if transfers != nil {
 		st.transferInstance = st.nativeInstanceID()
 		st.pool.transferJournalID = transfers.JournalID()

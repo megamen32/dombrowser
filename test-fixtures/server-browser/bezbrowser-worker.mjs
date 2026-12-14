@@ -19,6 +19,7 @@ if(process.argv[2]==='probe') {
   const browser=createBrowser({callTool:async(name,args)=>{
     const version='2026-07-28';
     const res=await fetch(process.env.QA_MCP,{method:'POST',signal:AbortSignal.timeout(15000),headers:{
+      'x-dombrowser-session':process.env.QA_OWNER,
       authorization:'Bearer '+process.env.QA_BEARER,'content-type':'application/json',accept:'application/json, text/event-stream',
       'mcp-protocol-version':version,'mcp-method':'tools/call','mcp-name':name,'x-bezbrowser-client-id':'dom-worker-qa'},
       body:JSON.stringify({jsonrpc:'2.0',id:++id,method:'tools/call',params:{name,arguments:args,_meta:{

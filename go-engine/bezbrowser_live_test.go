@@ -57,10 +57,15 @@ func TestBezBrowserWorkerLive(t *testing.T) {
 		if _, err := e.OpenPublic(); err == nil {
 			t.Fatal("second owner admitted")
 		}
-		cmd := exec.Command("node", "../test-fixtures/server-browser/bezbrowser-worker.mjs", "probe")
+		cmd := exec.Command("go", "test", "./cmd/stage", "-run", "^TestBezOwnerLive$", "-count=1")
+		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
-		cmd.Env = append(os.Environ(), "QA_PREVIOUS_PROFILE="+previous)
-		profile, err := cmd.Output()
+		result := filepath.Join(t.TempDir(), "profile")
+		cmd.Env = append(os.Environ(), "QA_PREVIOUS_PROFILE="+previous, "QA_RESULT="+result)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		profile, err := os.ReadFile(result)
 		if err != nil {
 			t.Fatal(err)
 		}
