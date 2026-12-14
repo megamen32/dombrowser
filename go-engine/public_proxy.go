@@ -89,6 +89,7 @@ func parsePublicURL(raw string) (*url.URL, error) {
 func ValidatePublicURL(raw string) error { _, err := parsePublicURL(raw); return err }
 
 type publicProxy struct {
+	bezBridge string
 	addr      string
 	server    *http.Server
 	transport *http.Transport
@@ -279,6 +280,10 @@ func (p *publicProxy) connect(w http.ResponseWriter, r *http.Request) {
 		authority = r.URL.Host
 	}
 	host, port, err := net.SplitHostPort(authority)
+	if p.bezBridge != "" && authority == p.bezBridge {
+		p.serveBezBridge(w)
+		return
+	}
 	if err != nil || port != "443" || strings.ContainsAny(host, "/@?#") {
 		proxyFailure(w, errProtected)
 		return

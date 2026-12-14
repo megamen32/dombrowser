@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,6 +153,14 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 		e.webProxy, err = startPublicProxy(maxSessions)
 		if err != nil {
 			return nil, err
+		}
+		if e.bezBrowser != "" {
+			data, err := os.ReadFile(filepath.Join(e.bezBrowser, "bootstrap.json"))
+			if err != nil {
+				e.webProxy.Close()
+				return nil, err
+			}
+			e.webProxy.bezBridge = localBezBridge(data)
 		}
 	}
 

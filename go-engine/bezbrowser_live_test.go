@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,8 +33,19 @@ func TestBezBrowserWorkerLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	// The isolated test proxy serves only the synthetic site and its private QA bridge.
-	e.webProxy.addr = os.Getenv("BEZBROWSER_TEST_PROXY")
+	// Exercise the real worker proxy. Substitute only the synthetic site's DNS and socket.
+	e.webProxy.lookup = func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		if name != "example.org." {
+			return nil, errors.New("fixture only")
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	e.webProxy.dialTCP = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "93.184.216.34:443" {
+			return nil, errors.New("fixture only")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, os.Getenv("QA_SITE"))
+	}
 	var previous string
 	for i := 0; i < 2; i++ {
 		if i == 1 {
