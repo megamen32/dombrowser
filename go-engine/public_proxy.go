@@ -104,17 +104,23 @@ type publicProxy struct {
 const (
 	minPublicProxySlots        = 64
 	maxPublicProxySlots        = 4096
-	publicProxySlotsPerSession = 4
+	publicProxySlotsPerSession = 12
 )
 
 // A tunnel retains a slot while Chromium keeps its connection alive. Scale
 // that finite budget with session admission, preserving the old small-worker
 // default. Clamp before multiplying so embedded callers cannot overflow it.
+func publicProxyLimit(sessions int) int {
+	if sessions > maxPublicProxySlots/publicProxySlotsPerSession {
+		return maxPublicProxySlots
+	}
+	return max(minPublicProxySlots, max(0, sessions)*publicProxySlotsPerSession)
+}
+
 func newPublicProxy(sessionLimits ...int) *publicProxy {
 	limit := minPublicProxySlots
 	if len(sessionLimits) > 0 {
-		sessions := max(0, min(sessionLimits[0], maxPublicProxySlots/publicProxySlotsPerSession))
-		limit = max(limit, sessions*publicProxySlotsPerSession)
+		limit = publicProxyLimit(sessionLimits[0])
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	p := &publicProxy{lookup: net.DefaultResolver.LookupNetIP, dialTCP: dialer.DialContext, slots: make(chan struct{}, limit), tunnels: map[net.Conn]struct{}{}}

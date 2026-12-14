@@ -33,9 +33,9 @@ func TestPublicProxyConcurrentTunnelsFollowWorkerCapacity(t *testing.T) {
 			go func() { defer serving.Done(); defer conn.Close(); _, _ = io.Copy(conn, conn) }()
 		}
 	}()
-	// Construct the real worker proxy using its configured54-session capacity.
+	// Match the single-host production worker, including its shared proxy.
 	// Chromium remains lazy; the regression exercises actual CONNECT sockets.
-	e, err := New(context.Background(), "unused-chrome", []byte("fixture"), 54, 1, WithPublicWeb())
+	e, err := New(context.Background(), "unused-chrome", []byte("fixture"), 16, 1, WithPublicWeb())
 	if err != nil {
 		backend.Close()
 		<-stopped
@@ -93,7 +93,7 @@ func TestPublicProxyConcurrentTunnelsFollowWorkerCapacity(t *testing.T) {
 	if _, status, err := connect("127.0.0.1:443"); err != nil || status != http.StatusForbidden || dials.Load() != 0 {
 		t.Fatalf("larger proxy bypassed private policy: status=%d dials=%d error=%v", status, dials.Load(), err)
 	}
-	const limit = 216 //54 sessions retain the existing default of4 slots/session.
+	const limit = 192 // Two six-connection origin bursts per session.
 	for i := 0; i < limit; i++ {
 		conn, status, err := connect("load.example.com:443")
 		if err != nil || status != http.StatusOK {
@@ -132,7 +132,7 @@ func TestPublicProxyConcurrentTunnelsFollowWorkerCapacity(t *testing.T) {
 }
 
 func TestPublicProxyCapacityBounds(t *testing.T) {
-	for _, tc := range []struct{ sessions, limit int }{{1, 64}, {16, 64}, {54, 216}, {1000, 4000}, {int(^uint(0) >> 1), 4096}} {
+	for _, tc := range []struct{ sessions, limit int }{{1, 64}, {16, 192}, {54, 648}, {1000, 4096}, {int(^uint(0) >> 1), 4096}} {
 		t.Run(fmt.Sprint(tc.sessions), func(t *testing.T) {
 			e, err := New(context.Background(), "unused-chrome", []byte("fixture"), tc.sessions, 1, WithPublicWeb())
 			if err != nil {
