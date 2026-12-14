@@ -59,6 +59,7 @@ async function fixture(t,options={}){
   }
    if(op==='activate'){
     assert.equal(body.activation_token,'private-activation-ticket');
+    if(control.blockNavigation)return reply(200,{session_id:body.session_id,activation_state:'aborted',closed:control.closed});
     if(control.activationState==='prepared'){control.activationState='activated';control.navigations++;}
     if(control.loseActivation){control.loseActivation=false;return req.socket.destroy();}
     return reply(200,{session_id:body.session_id,activation_state:control.activationState});
@@ -464,6 +465,17 @@ test('activation requires the exact retired source owner and never lets a newcom
  assert.equal((await f.post('/activate-handoff',ack)).status,200);
  assert.equal(f.control.navigations,1);
  assert.equal(JSON.stringify(active.body).includes('private-activation-ticket'),false);
+});
+
+test('only confirmed native disposal restores the original Local scope after failed activation',async t=>{
+ const f=await fixture(t,{forward:true}),prepared=f.handoff.body;
+ const ack={revision:prepared.handoffRevision,storageScope:prepared.storageScope,sourceRetired:true};
+ await f.post('/complete-handoff',ack);f.control.blockNavigation=true;
+ assert.equal((await f.post('/activate-handoff',ack)).status,503);
+ f.control.closed=true;
+ const result=await f.post('/activate-handoff',ack);
+ assert.equal(result.status,200);assert.equal(result.body.phase,'client');assert.equal(result.body.handoffStatus,'aborted');
+ assert.equal(result.body.storageScope,prepared.storageScope);assert.equal(result.body.retiredStorageScopes.includes(prepared.storageScope),false);
 });
 
 test('uncertain activation retains both recovery data and the same native dispatch',async t=>{

@@ -394,10 +394,14 @@ async function activateHandoff(req,res,s){
  // receipt may have been lost before the browser itself stopped responding.
  if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
  // Sticky before the first await: even a request that never reached Go may
- // follow physical Local retirement. Its destination must never be aborted.
+ // follow physical Local retirement. Only Go can prove a failed navigation.
  pending.retired=true;pending.activationState='activating';s.handoff=true;
  try{
   const activated=await goBackend.activateForward(owner,pending.serverId);
+  if(activated.activation_state==='aborted'&&activated.closed===true){
+   bindOpenReceipt(s,{...activated,open_expires_at:pending.expires});
+   return json(res,200,forwardReceipt(s));
+  }
   if(activated.activation_state!=='activated')throw Error('Native activation is not confirmed');
   pending.activationState='activated';rememberRetiredScope(s,pending.scope);
   return json(res,200,forwardReceipt(s));
@@ -507,7 +511,7 @@ async function bindRecoveredOpen(res,s,token,instance,data,url){
  }else if(!s.forward||s.forward.operationId!==openOperationId)s.forward=newForward(s,openOperationId,url,true);
  try{
   bindOpenReceipt(s,result);
-  if(stage==='retired'){
+  if(stage==='retired'&&result.activation_state!=='aborted'){
    if(!['prepared','activating','activated'].includes(s.forward.activationState)||!s.serverId)throw Error('Retired source has no confirmed native destination');
    s.forward.retired=true;s.forward.status='completed';s.phase='transferred';
   }
