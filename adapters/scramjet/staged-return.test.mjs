@@ -31,6 +31,7 @@ async function fixture(t,options={}){
    return reply(200,operationReceipt(operations.get(body.open_operation_id)));
   }
   if(op==='open-status'){
+   if(control.holdStatus){const hold=control.holdStatus;delete control.holdStatus;await hold();}
    const record=operations.get(body.open_operation_id);if(!record)return reply(404,{error:'unknown open operation'});
    const value=operationReceipt(record);if(control.wrongDigest)value.open_payload_digest='f'.repeat(64);
    return reply(200,value);
@@ -322,6 +323,21 @@ test('forward handoff abort closes only the staged copy and preserves the exact 
  assert.equal(next.status,200);assert.notEqual(next.body.handoffRevision,prepared.handoffRevision);assert.equal(f.control.alive,true);
  assert.equal((await f.post('/abort-handoff',ack)).status,409,'stale abort must not close a newer staged copy');
  assert.equal(f.control.alive,true);
+});
+
+for(const restart of [false,true])test(`recovery owns the receipt until binding (restart=${restart})`,async t=>{
+ const f=await fixture(t,{forward:true}),record={openOperationId:f.request.openOperationId,revision:f.request.openOperationId,storageScope:f.initial.body.storageScope,stage:'source',url:f.request.url};
+ if(restart)await f.restart();
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();
+ f.control.holdStatus=()=>{entered.resolve();return release.promise};
+ const first=f.post('/recover-handoff',record);
+ await Promise.race([entered.promise,first.then(()=>{throw Error('status was not requested')})]);
+ try{
+  const second=await f.post('/recover-handoff',record);
+  assert.equal(second.status,409);assert.equal(second.body.code,'handoff_busy');
+  if(!restart)assert.equal((await f.post('/abort-handoff',record)).body.code,'handoff_busy');
+ }finally{release.resolve();assert.equal((await first).status,200);}
+ assert.equal((await f.post('/abort-handoff',record)).status,200);
 });
 
 test('forward handoff keeps the same prepared transaction after an uncertain abort',async t=>{
