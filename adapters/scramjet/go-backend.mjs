@@ -554,7 +554,9 @@ export async function createGoBackend({
  }
   async function renewHandoff(_owner,id,revision){
    const {pending}=pendingHandoff(id,revision);
-   if(pending.commitRequested)throw Object.assign(Error('Return disposal already started'),{status:409});
+   // After dispatch the retained copy is pinned, even if the native receipt was lost.
+   // Only completeReturn may release it by confirming the original ticket.
+   if(pending.commitRequested)return {renewed:true,revision};
    const renewed=await request('renew-return',{session_id:id,return_token:pending.return_token},5000);
    if(renewed?.renewed!==true)throw engineError();
    return {renewed:true,revision};
