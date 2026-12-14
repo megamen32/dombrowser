@@ -38,7 +38,7 @@ func (e *Engine) BrowserRunning() bool {
 
 // launchLocked binds every context and rewriter to this exact browser launch.
 // Stale contexts never inherit a newly launched browser.
-func (e *Engine) launchLocked() error {
+func (e *Engine) launchLocked(sessionProxy string) error {
 	if e.closed || e.parent.Err() != nil {
 		return ErrClosed
 	}
@@ -61,6 +61,11 @@ func (e *Engine) launchLocked() error {
 		chromedp.Flag("disable-quic", true),
 		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
 
+	if e.bezBrowser != "" {
+		opts = append(opts, chromedp.Flag("disable-extensions", false),
+			chromedp.Flag("disable-extensions-except", e.bezBrowser), chromedp.Flag("load-extension", e.bezBrowser),
+			chromedp.Flag("enable-features", "NetworkService,NetworkServiceInProcess,WebMCP"), chromedp.Flag("proxy-server", sessionProxy))
+	}
 	var bootstrap *bootstrapTransport
 	opts = append(opts, chromedp.Flag("remote-debugging-address", "127.0.0.1"), chromedp.WithDialer(func(ctx context.Context, address string) (chromedp.Transport, error) {
 		dial, stopDial := context.WithTimeout(ctx, timeout)
@@ -83,6 +88,12 @@ func (e *Engine) launchLocked() error {
 	if err := initializeWithStartupBudget(root, stopRoot, startupBudget, func() error { return chromedp.Do(root) }); err != nil {
 		stop()
 		return fmt.Errorf("start Chrome: %w", err)
+	}
+	if e.bezBrowser != "" {
+		if err := waitBezBrowser(root); err != nil {
+			stop()
+			return err
+		}
 	}
 	e.root, e.stop, e.bootstrap = root, stop, bootstrap
 	if len(e.rewriteSource) > 0 {
@@ -123,6 +134,10 @@ func (e *Engine) launchLocked() error {
 // Requires e.mu. Closing an empty browser is serialized against a new Open.
 func (e *Engine) scheduleIdleLocked() {
 	if e.closed || len(e.sessions) != 0 || e.root == nil || e.idleTimer != nil {
+		return
+	}
+	if e.bezBrowser != "" {
+		e.stopBrowserLocked()
 		return
 	}
 	root := e.root
