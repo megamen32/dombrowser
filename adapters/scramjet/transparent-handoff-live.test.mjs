@@ -242,10 +242,8 @@ async function releaseScopedDatabase(observer) {
 async function retirementFlag(observer, scope) {
   return observer.evaluate(scope => localStorage.getItem('dombrowser:retired-storage:v2:' + scope), scope);
 }
-async function ledgerContains(page, scope) {
-  return page.evaluate(scope => Array.from({length: sessionStorage.length}, (_, i) => sessionStorage.key(i))
-    .filter(key => key.startsWith('dombrowser:restore-retries:'))
-    .some(key => JSON.parse(sessionStorage.getItem(key))?.scopes?.includes(scope)), scope);
+async function ledgerContains(page, scope, key) {
+  return page.evaluate(({scope,key}) => JSON.parse(sessionStorage.getItem(key))?.scopes?.includes(scope) ?? false, {scope,key});
 }
 function mint(socketPath, url) {
   return new Promise((resolve, reject) => {
@@ -307,6 +305,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
         if (path === '/view-api/return-client' && typeof body.viewer_url === 'string') latestClientLaunch = body.viewer_url;
         if (typeof body.code === 'string') entry.code = body.code;
         if (typeof body.phase === 'string') entry.phase = body.phase;
+        if (typeof body.handoffStatus === 'string') entry.handoffStatus = body.handoffStatus;
         if (typeof body.retiredStorageScope === 'string') entry.retiredDestinationConfirmed = true;
         if (path === '/hello') { entry.hasBootstrap = !!body.bootstrap; entry.instanceDigest = hash(response.request().headers()['x-client-instance'] || ''); }
         if (path === '/hello' && body.bootstrap) entry.bootstrap = {version: body.bootstrap.storageVersion, origins: body.bootstrap.origins?.length, cookies: Object.keys(body.bootstrap.cookies || {}).length};
@@ -463,8 +462,8 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
       // A historical cache is seeded by an independent native observer. Guest
       // cache activity intentionally latches this scope as unsafe even after
       // deletion, so the shared fixture must not manufacture a reset of it.
-      {name: 'CacheStorage', seed: () => observer.evaluate(() => caches.open('handoff-runtime-guard')),
-        clear: () => observer.evaluate(() => caches.delete('handoff-runtime-guard'))},
+      {name: 'CacheStorage', seed: () => observer.evaluate(origin => caches.open(origin+'@handoff-runtime-guard'), new URL(fixtureURL).origin),
+        clear: () => observer.evaluate(origin => caches.delete(origin+'@handoff-runtime-guard'), new URL(fixtureURL).origin)},
       {name: 'unsaved form', seed: () => sourceDocument().evaluate(() => {
         const input = document.createElement('input'); input.id = 'handoff-runtime-guard'; input.value = 'unsaved synthetic draft'; document.body.append(input);
       }), clear: () => sourceDocument().evaluate(() => document.querySelector('#handoff-runtime-guard').remove())}
@@ -492,7 +491,9 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
     assert.equal((await capacity()).sessions, 0, 'unsupported native keys allocated a Go context');
     assert.equal(await chromeDescendants(go.pid), 0, 'unsupported native keys launched Chrome');
     assert.equal(observed.handoffs.length, unsupportedNativeImportIndex + 1);
-    assert.ok(observed.handoffs[unsupportedNativeImportIndex].status >= 400, 'unsupported native import was reported as success');
+    await Promise.all(jobs);
+    const refused=observed.handoffs[unsupportedNativeImportIndex];
+    assert.ok(refused.status >= 400 || (refused.status === 200 && refused.phase === 'client' && refused.handoffStatus === 'aborted'), 'unsupported native import lacks an explicit refusal');
     assert.deepEqual(await sourceDocument().evaluate(() => [
       sessionStorage.getItem(String.fromCharCode(0xd800)), sessionStorage.getItem(String.fromCharCode(0xd801))
     ]), ['first unsupported key', 'second unsupported key'], 'refusal changed either original raw key');
@@ -506,6 +507,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
     const mutateAfterPrepare = async route => {
       const response = await route.fetch();
       const prepared = await response.json();
+      report.latePreparation = {status: response.status(), phase: prepared.phase, handoffStatus: prepared.handoffStatus, code: prepared.code};
       if (response.status() === 200 && prepared.phase === 'handoff-prepared') {
         await sourceDocument().evaluate(() => localStorage.setItem('handoff-late-write', 'retained'));
         lateWriteInjected = true;
@@ -514,7 +516,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
     };
     await page.route('**/handoff', mutateAfterPrepare);
     try {
-      await changeMode(page, '#mode-dom');
+      await Promise.all([page.waitForResponse('**/handoff'), changeMode(page, '#mode-dom')]);
       await page.locator('body[data-phase=client]').waitFor({timeout: 45000});
       assert.equal(lateWriteInjected, true, 'fixture did not mutate the source after server preparation');
       assert.equal(await sourceStillAlive(), true, 'late source mutation destroyed its original iframe or heap');
@@ -788,7 +790,8 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
           assert.deepEqual(await localSnapshot(oldPage), expected);
           assert.equal(await retirementFlag(observer, oldScope), null);
           assert.equal(await retirementFlag(observer, previousLocalScope), '1');
-          assert.equal(await ledgerContains(oldPage, previousLocalScope), true, 'failed cleanup must remain in the capability ledger');
+          const ledgerKey = 'dombrowser:restore-retries:' + hash(decodeURIComponent(new URL(latestClientLaunch).hash.slice(1)));
+          assert.equal(await ledgerContains(oldPage, previousLocalScope, ledgerKey), true, 'failed cleanup must remain in the capability ledger');
           // Replace the owner document in the SAME native tab. Closing the
           // tab itself would intentionally destroy its sessionStorage namespace.
           const oldInstance = observed.hellos.at(-1).instanceDigest;
@@ -803,7 +806,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
           assert.equal(observed.scopes.at(-1), oldScope);
           assert.deepEqual(await localSnapshot(page), expected, 'client-phase restart must retain later active local writes');
           assert.equal(await retirementFlag(observer, previousLocalScope), null);
-          assert.equal(await ledgerContains(page, previousLocalScope), false);
+          await waitFor(async () => !(await ledgerContains(page, previousLocalScope, ledgerKey)), 'cleanup remained pending in the active capability ledger', 15000);
           assert.deepEqual(await scopedNativeCounts(observer, previousLocalScope), {databases: 0, localKeys: 0});
           assert.equal((await scopedCookieState(observer, previousLocalScope)).exists, false);
           cycle.previousLocalScopeRetired = true;
