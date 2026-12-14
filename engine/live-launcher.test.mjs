@@ -33,7 +33,7 @@ function fixture({hash='',savedGrant='',savedView='',respond,localStore,publicLa
  const location={hash,pathname:'/',origin:'https://browser.invalid',href:'https://browser.invalid/'+hash,replace(){throw Error('unexpected redirect');}};
  const context={document:{body,hidden:true,createElement:()=>new Element(),querySelector:s=>nodes.get(s.slice(1)),getElementById:id=>nodes.get(id),addEventListener:(name,fn)=>listeners.set(name,fn)},
   location,history:{replaceState(_state,_title,url){replaced.push(url);location.hash=new URL(url,location.href).hash;location.href=new URL(url,location.href).href;}},
-  localStorage:local,sessionStorage:session,URL,AbortController,setTimeout,clearTimeout,console,
+  localStorage:local,sessionStorage:session,URL,AbortController,setTimeout:(fn,ms)=>ms<30000?queueMicrotask(fn):setTimeout(fn,ms),clearTimeout,console,
   DOMBrowserBootstrap:{startURL:'https://airlockrun.ru/',allowedModes:['dom','pixels'],publicLaunch},
   DOMBrowserModes:{restrict(){},allows:mode=>mode!=='scramjet'},addEventListener(){},
   fetch:async(path,options)=>{const entry={path,...options,body:JSON.parse(options.body)};calls.push(entry);const response=await respond?.(entry,calls.length);const status=response?.status||200;return{status,ok:status>=200&&status<300,json:async()=>response?.value||(path==='/view-api/launcher'?{launcher_token:'automatic-grant'}:path==='/view-api/start'?active().value:{structuredContent:{session_id:'native-one',mode:'control',allowedModes:['dom','pixels'],url:'about:blank'}})};}};
@@ -88,10 +88,10 @@ test('expired View warms with the same grant and leaves an enabled home',async()
  assert.deepEqual(f.calls.map(q=>q.path),['/view-api/hello','/view-api/start','/view-api/hello']);assert.equal(f.nodes.get('home-search').disabled,false);assert.equal(f.nodes.get('address').disabled,false);
  assert.equal(f.session.getItem('dombrowser:view-token'),'new-view');assert.equal(f.context.DOMBrowserHome.visible(),true);
 });
-test('unknown launch has no retry loop and manual retry retains the exact grant',async()=>{
+test('pending launch retries automatically with the exact grant',async()=>{
  let starts=0;const f=fixture({savedGrant:'saved-private',respond:q=>q.path==='/view-api/start'?(++starts===1?{status:409,value:{error:'launch_pending'}}:active()):undefined});await tick();
- assert.equal(starts,1);assert.equal(f.nodes.get('home-search').disabled,false);assert.equal(f.nodes.get('start-session').disabled,false);assert.match(f.home.querySelector('.home-message').textContent,/тот же сеанс/);
- await f.enter('https://www.iana.org/');assert.equal(starts,2);assert.ok(f.calls.filter(q=>q.path==='/view-api/start').every(q=>q.headers.Authorization==='Launch saved-private'));
+ assert.equal(starts,2);assert.ok(f.calls.filter(q=>q.path==='/view-api/start').every(q=>q.headers.Authorization==='Launch saved-private'));
+ assert.equal(f.session.getItem('dombrowser:view-token'),'new-view');
 });
 test('failed queued destination load retains the already-admitted usable browser',async()=>{
  let release;const held=new Promise(resolve=>{release=resolve;});
@@ -124,11 +124,15 @@ test('expired launcher is replaced automatically once without requesting a priva
  assert.deepEqual(f.calls.map(q=>q.path),['/view-api/start','/view-api/launcher','/view-api/start','/view-api/hello']);
  assert.equal(f.calls[2].headers.Authorization,'Launch automatic-grant');assert.equal(f.local.getItem('dombrowser:launcher-grant'),'automatic-grant');
 });
-test('unavailable public launcher preserves editable retry without an automatic request loop',async()=>{
+test('public launcher automatically recovers from a transient outage',async()=>{
  let issues=0;const f=fixture({respond:q=>q.path==='/view-api/launcher'&&++issues===1?{status:503,value:{error:'temporarily unavailable'}}:undefined});await tick();
- assert.equal(issues,1);assert.equal(f.calls.filter(q=>q.path==='/view-api/start').length,0);
+ assert.equal(issues,2);assert.equal(f.session.getItem('dombrowser:view-token'),'new-view');
+});
+test('persistent outage stops automatic attempts and leaves manual retry usable',async()=>{
+ let issues=0;const f=fixture({respond:q=>q.path==='/view-api/launcher'&&++issues<=3?{status:503,value:{error:'temporarily unavailable'}}:undefined});await tick();
+ assert.equal(issues,3);assert.equal(f.calls.filter(q=>q.path==='/view-api/start').length,0);
  assert.equal(f.nodes.get('home-search').disabled,false);assert.equal(f.nodes.get('start-session').hidden,false);assert.equal(f.nodes.get('start-session').disabled,false);
- await f.enter('www.iana.org/domains/reserved');assert.equal(issues,2);assert.equal(f.calls.filter(q=>q.path==='/view-api/start').length,1);
+ await f.enter('www.iana.org/domains/reserved');assert.equal(issues,4);assert.equal(f.calls.filter(q=>q.path==='/view-api/start').length,1);
 });
 test('a deployment with public launch disabled does not create an anonymous session',async()=>{
  const f=fixture({publicLaunch:false});await tick();await f.enter('https://www.iana.org/');

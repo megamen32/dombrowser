@@ -33,7 +33,7 @@
   const button=document.querySelector('#start-session');
   if(button){
    if(!button.dataset.launchBound){button.dataset.launchBound='1';button.addEventListener('click',()=>{void launch(address?.value);});}
-   button.hidden=!grant&&!publicLaunch;button.disabled=!!launchPromise;
+   button.hidden=!!launchPromise||(!grant&&!publicLaunch);button.disabled=!!launchPromise;
   }
   const state=document.querySelector('#state');if(state)state.textContent=launchPromise?'Запуск…':grant||publicLaunch?'Готов к запуску':'Запуск недоступен';
  }
@@ -52,10 +52,23 @@
   if(!r.ok)throw Error('HTTP '+r.status);
   return r;
  }
+ const retryDelay=(status,attempt)=>[409,502,503,504].includes(status)?[600,1800][attempt]:undefined;
+ async function launchRequest(path,options){
+  for(let attempt=0;;attempt++){
+   let response;
+   try{response=await fetch(path,options);}
+   catch(e){if(e.name!=='TypeError'||options.signal.aborted||attempt>=2)throw e;}
+   const delay=retryDelay(response?.status??503,attempt);
+   if(!delay)return response;
+   showLauncher('Подключаемся к браузеру…');
+   await new Promise(resolve=>setTimeout(resolve,delay));
+   options.signal.throwIfAborted();
+  }
+ }
  async function ensureGrant(signal,renew=false){
   if(renew){grant='';try{localStorage.removeItem(launcherKey);}catch{}}
   if(grant)return;
-  const r=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal,cache:'no-store'});
+  const r=await launchRequest('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal,cache:'no-store'});
   const result=await r.json();
   if(!r.ok)throw Error('Сервер запуска временно недоступен. Повтори попытку.');
   if(typeof result.launcher_token!=='string'||!result.launcher_token||result.launcher_token.length>8192||/\s/.test(result.launcher_token))throw Error('Не удалось подготовить запуск браузера. Повтори попытку.');
@@ -75,7 +88,7 @@
    try{
     await ensureGrant(ctl.signal);
     // Admission must not depend on the destination site's DNS or availability.
-    const start=()=>fetch('/view-api/start',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Launch '+grant},body:JSON.stringify({url:''}),signal:ctl.signal,cache:'no-store'});
+    const start=()=>launchRequest('/view-api/start',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Launch '+grant},body:JSON.stringify({url:''}),signal:ctl.signal,cache:'no-store'});
     let r=await start(),result=await r.json();
     // A rejected grant never allocated a session. Renew it once on public entry;
     // uncertain allocation outcomes keep their original durable identity.
