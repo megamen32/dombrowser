@@ -50,24 +50,35 @@ const lifecyclePrelude = `
   try{if(viewGetter){apply(viewGetter,target,[]);return true}}catch{}
   return false;
  };
- const capture=options=>typeof options==='boolean'?options:(options==null?false:null);
+ const NativeProxy=Proxy, get=Reflect.get;
+ function registration(method,target,args){
+  const options=args[2];
+  let cap=false;
+  if(options!==null&&(typeof options==='object'||typeof options==='function')){
+   // Observe Chromium's own dictionary read; a second getter call can disagree.
+   args[2]=new NativeProxy({},{get(_,key){
+    const value=get(options,key);
+    if(key==='capture')cap=!!value;
+    return value;
+   }});
+  }else cap=!!options;
+  apply(method,target,args);
+  return cap;
+ }
  function addEventListener(type,listener,options){
-  const result=apply(add,this,arguments);
-  if(listener!==null&&typeof listener==='object'&&inspected(this)){
-   const cap=capture(options);
-   if(typeof type!=='string'||cap===null){uncertain=true;return result}
-   for(let i=0;i<records.length;i++){const r=records[i];if(r.target===this&&r.type===type&&r.listener===listener&&r.capture===cap)return result}
-   if(records.length>=256){uncertain=true;return result}
-   apply(push,records,[{target:this,type,listener,capture:cap}]);
-  }
-  return result;
+  if(!listener||typeof listener!=='object'||!inspected(this))return apply(add,this,arguments);
+  const cap=registration(add,this,arguments);
+  if(typeof type!=='string'){uncertain=true;return}
+  for(let i=0;i<records.length;i++){const r=records[i];if(r.target===this&&r.type===type&&r.listener===listener&&r.capture===cap)return}
+  if(records.length>=256){uncertain=true;return}
+  apply(push,records,[{target:this,type,listener,capture:cap}]);
  }
  function removeEventListener(type,listener,options){
-  const result=apply(remove,this,arguments),cap=capture(options);
-  if(typeof type==='string'&&cap!==null){
+  if(!listener||typeof listener!=='object'||!inspected(this))return apply(remove,this,arguments);
+  const cap=registration(remove,this,arguments);
+  if(typeof type==='string'){
    for(let i=records.length-1;i>=0;i--){const r=records[i];if(r.target===this&&r.type===type&&r.listener===listener&&r.capture===cap)apply(splice,records,[i,1])}
   }
-  return result;
  }
  const addDescriptor=descriptor(proto,'addEventListener'),removeDescriptor=descriptor(proto,'removeEventListener');
  define(proto,'addEventListener',{...addDescriptor,value:addEventListener});
