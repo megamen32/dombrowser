@@ -295,14 +295,8 @@ func (p *PreparedActivation) Abort() (string, error) {
 		s.mu.Unlock()
 		return state, errors.New("application activation was dispatched and cannot be aborted")
 	}
-	if p.state == "prepared" {
-		if err := p.checkPreparedLocked(); err != nil {
-			state := p.state
-			s.mu.Unlock()
-			return state, err
-		}
-		p.state = "aborting"
-	}
+	// The undispatched context is still ours to close even if its tab is gone.
+	p.state = "aborting"
 	s.mu.Unlock()
 	err := s.Close()
 	s.mu.Lock()

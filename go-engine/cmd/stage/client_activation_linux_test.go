@@ -418,6 +418,27 @@ func TestClientDeferredActivationNativeLive(t *testing.T) {
 	}
 }
 
+func TestClientDeferredActivationAbortAfterTabLossLive(t *testing.T) {
+	s, _ := deferredActivationFixture(t, false, false)
+	opened := openDeferredFixture(t, s, deferredActivationRequest())
+	s.mu.Lock()
+	st := s.sessions[opened.ID]
+	s.mu.Unlock()
+	st.tabs[st.active].Close()
+	if !st.browser.Alive() {
+		t.Fatal("tab loss did not leave a context to dispose")
+	}
+	args := map[string]any{"session_id": opened.ID, "activation_token": opened.Token}
+	for i := 0; i < 2; i++ {
+		if reply := clientCall(s, "abort-prepared", args, clientTestSecret); reply.Code != 200 {
+			t.Fatalf("abort after tab loss: HTTP %d", reply.Code)
+		}
+	}
+	if st.browser.Alive() || s.capacity().Sessions != 0 {
+		t.Fatal("undispatched context still occupies a slot")
+	}
+}
+
 func TestClientDeferredActivationRejectsNativeLossLive(t *testing.T) {
 	s, _ := deferredActivationFixture(t, false, false)
 	args := deferredActivationRequest()
