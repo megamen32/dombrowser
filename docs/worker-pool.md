@@ -4,7 +4,7 @@
 
 For a dedicated owner, also set `DOMBROWSER_BEZBROWSER_CONFIG` to the private `config/server.json` of that owner's loopback BezBrowser server. Never share this backend or worker across owners: `browser_status` is server-wide. Use a distinct worker bearer per owner. The server and extension device keys must match.
 
-Open an ephemeral public URL via DOMBrowser `browser_open`. For BezBrowser use a second MCP client posting to the same `/mcp` with the same bearer and `X-DOMBrowser-Session` set to the returned `session_id`. Initialize and list tools on that connection. Keep the header off native DOMBrowser calls including `browser_close`. A closed, foreign, named-site or persistent session cannot select this route. The worker forwards the backend catalog without copying tool implementations.
+Open an ephemeral public URL via DOMBrowser `browser_open`. For BezBrowser use a second MCP client posting to the same `/mcp` with the same bearer and `X-DOMBrowser-Session` set to the returned `session_id`. Initialize and list tools on that connection. Keep the header off native DOMBrowser calls including `browser_tabs` with `action: close_session`. A closed, foreign, named-site or persistent session cannot select this route. The worker forwards the backend catalog without copying tool implementations.
 
 For automatic updates set `DOMBROWSER_BEZBROWSER_EXTENSION=/absolute/worker-prefix/current/extension`. Use the BezBrowser installer to activate releases under that prefix. Each Chromium launch resolves `current` again and validates the selected release. A missing or invalid release fails closed. Keep old release directories until their sessions drain. A rollback is picked up on the next launch too. This follows the installer, not unreviewed Git commits.
 
