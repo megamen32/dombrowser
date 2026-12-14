@@ -115,7 +115,7 @@ export async function createGoBackend({
   }
   const activationPending=()=>Object.assign(Error('Browser activation is still pending; retain the prepared state'),{status:503,code:'handoff_activation_pending'});
   function activationReceipt(id,item,value){
-   if(value?.session_id!==id||value.closed===true||value.usable===false||!['prepared','activating','activated','aborted'].includes(value.activation_state))throw activationPending();
+   if(value?.session_id!==id||value.closed===true||value.usable===false||!['prepared','activating','activated'].includes(value.activation_state))throw activationPending();
    item.activation.state=value.activation_state;
    return {session_id:id,activation_state:value.activation_state};
   }
@@ -137,6 +137,9 @@ export async function createGoBackend({
    catch{
     try{result=await request('activation-status',{session_id:id,activation_token:activation.token});}
     catch{throw activationPending();}
+   }
+   if(result?.session_id===id&&result.activation_state==='aborted'&&result.closed===true){
+    activation.state='aborted';return {session_id:id,activation_state:'aborted',closed:true};
    }
    const receipt=activationReceipt(id,item,result);
    if(receipt.activation_state!=='activated')throw activationPending();

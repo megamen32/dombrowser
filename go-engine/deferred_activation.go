@@ -23,18 +23,19 @@ const DeferredActivationVersion = 1
 // Navigation is dispatched at most once. An uncertain dispatch keeps this copy
 // and is reconciled by observing its native commit, never by replay or discard.
 type PreparedActivation struct {
-	tab            *Tab
-	commitMu       sync.Mutex
-	dispatched     bool
-	committed      cdp.LoaderID
-	url            string
-	state          string
-	frame          cdp.FrameID
-	loader         cdp.LoaderID
-	expectedLoader cdp.LoaderID
-	document       frameDocument
-	sessionState   *SessionStorageState
-	sessionJSON    []byte
+	tab              *Tab
+	commitMu         sync.Mutex
+	dispatched       bool
+	committed        cdp.LoaderID
+	url              string
+	state            string
+	frame            cdp.FrameID
+	loader           cdp.LoaderID
+	expectedLoader   cdp.LoaderID
+	navigationFailed bool
+	document         frameDocument
+	sessionState     *SessionStorageState
+	sessionJSON      []byte
 }
 
 func (s *Session) PrepareActivation(url string, persistent *StorageState, sessionState *SessionStorageState) (*PreparedActivation, error) {
@@ -199,6 +200,10 @@ func (p *PreparedActivation) VerifiedSessionStorage() (*SessionStorageState, err
 	return &copy, nil
 }
 
+func failedBeforeCommit(failed, committed, originalBlank, matchingErrorPage bool) bool {
+	return failed && !committed && (originalBlank || matchingErrorPage)
+}
+
 func (p *PreparedActivation) statusLocked() (string, error) {
 	switch p.state {
 	case "prepared":
@@ -208,7 +213,7 @@ func (p *PreparedActivation) statusLocked() (string, error) {
 		// still prove that this exact native destination is present and usable.
 		_, err := p.nativeTreeLocked()
 		return p.state, err
-	case "aborting", "aborted":
+	case "aborting", "aborted", "navigation-failed":
 		return p.state, nil
 	case "activating":
 		tree, err := p.nativeTreeLocked()
@@ -219,6 +224,10 @@ func (p *PreparedActivation) statusLocked() (string, error) {
 		p.commitMu.Lock()
 		committed := p.committed
 		p.commitMu.Unlock()
+		if failedBeforeCommit(p.navigationFailed, committed != "", f.LoaderID == p.loader && f.URL == "about:blank", f.UnreachableURL != "" && f.LoaderID != "" && f.LoaderID == p.expectedLoader) {
+			p.state = "navigation-failed"
+			return p.state, nil
+		}
 		// Keep the first actual application commit across its own immediate
 		// redirect. An attempted request or ACK alone remains insufficient.
 		if committed != "" && (p.expectedLoader == "" || committed == p.expectedLoader) {
@@ -275,6 +284,11 @@ func (p *PreparedActivation) Activate() (string, error) {
 		return p.state, err
 	}
 	if result.ErrorText != "" {
+		if result.FrameID == p.frame && result.ErrorText != "net::ERR_ABORTED" {
+			p.navigationFailed = true
+			p.expectedLoader = result.LoaderID
+			return p.statusLocked()
+		}
 		return p.state, fmt.Errorf("application navigation failed: %s", result.ErrorText)
 	}
 	if result.FrameID != p.frame {
@@ -290,12 +304,12 @@ func (p *PreparedActivation) Abort() (string, error) {
 		s.mu.Unlock()
 		return "aborted", nil
 	}
-	if p.state != "prepared" && p.state != "aborting" {
+	if p.state != "prepared" && p.state != "aborting" && p.state != "navigation-failed" {
 		state := p.state
 		s.mu.Unlock()
 		return state, errors.New("application activation was dispatched and cannot be aborted")
 	}
-	// The undispatched context is still ours to close even if its tab is gone.
+	// An inert or conclusively failed context is ours even if its tab is gone.
 	p.state = "aborting"
 	s.mu.Unlock()
 	err := s.Close()

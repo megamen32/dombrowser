@@ -291,6 +291,9 @@ async function activateRetiredForward(data){
  for(;;){
   try{
    const active=await (await api('/activate-handoff',{revision:record.revision,storageScope,sourceRetired:true})).json();
+   if(matchesForwardRecord(active,record)&&active.phase==='client'&&active.handoffStatus==='aborted'&&active.handoffActivationState==='aborted'){
+    clearForward();location.reload();return null;
+   }
    if(!matchesForwardRecord(active,record)||active.phase!=='transferred'||active.handoffStatus!=='completed'||active.handoffActivationState!=='activated'||!active.viewer_url)throw Object.assign(Error('Запуск серверной сессии ещё не подтверждён'),{code:'handoff_activation_pending'});
    return active;
   }catch(error){
@@ -452,6 +455,7 @@ async function transfer(mode){
   if(sourceTabs.some(tab=>tab.element.isConnected))throw Error('Исходная страница ещё не завершена');
   rememberForward(data,'retired');
   const activated=deferredActivationVersion===1?await activateRetiredForward(data):data;
+  if(!activated)return;
   // Persistent Local backup survives every uncertain activation outcome.
   try{await releaseLocalScope()}catch{}
   clearForward();location.replace(activated.viewer_url);
@@ -956,12 +960,13 @@ async function start(){
   }
   let data=committedRecovery?.receipt?await committedAPI('/transfer-status',committedIdentity(committedRecovery)):committedRecovery?await committedAPI('/handoff',{...committedRecovery.baseline,committedStorageTransferVersion:1,openOperationId:committedRecovery.operationId,storageScope:committedRecovery.scope}):recovery?await recoverForward(recovery):await (await api('/hello',returnSourceSessionId?{returnSourceSessionId}:{})).json();
   if(recovery){
-   if(data.phase==='client'&&data.handoffStatus==='aborted'&&matchesForwardRecord(data,recovery)&&recovery.stage!=='retired'){
+   if(data.phase==='client'&&data.handoffStatus==='aborted'&&matchesForwardRecord(data,recovery)&&(recovery.stage!=='retired'||data.handoffActivationState==='aborted')){
     clearForward();data=await (await api('/hello')).json();
    }else{
     if(!matchesForwardRecord(data,recovery)||!['handoff-prepared','transferred'].includes(data.phase))throw Error('Не удалось подтвердить сохранённое переключение');
     if(recovery.stage==='retired'){
      const activated=await activateRetiredForward(data);
+     if(!activated)return;
      await confirmRetirements(true);clearForward();location.replace(activated.viewer_url);return;
     }
     if(!['opening','prepared','unverified'].includes(data.handoffActivationState))throw Error('Запуск серверной сессии ещё не подтверждён; сохранённые данные остаются на месте');

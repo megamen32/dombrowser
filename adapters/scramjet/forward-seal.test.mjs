@@ -28,6 +28,7 @@ function harness(options={}){
   if(path==='/activate-handoff'){
     activationAttempts++;assert.equal(removed,true,'no native application navigation may precede actual Local realm retirement');
     assert.equal(payload.sourceRetired,true);
+    if(options.navigationFailed){serverPhase='client';activationState='aborted';return response({...receipt(),viewer_url:undefined});}
     if(activationState!=='activated'){activationState='activated';nativeNavigations++;}
     if(options.activationUnavailable||options.loseActivationOnce&&activationAttempts===1)throw Object.assign(Error('Activation receipt unavailable'),{status:503,code:'handoff_activation_pending'});
     return response(receipt());
@@ -59,7 +60,7 @@ function harness(options={}){
   Date:{now:()=>{now+=options.clockStep??60000;return now;}},setTimeout:(fn,ms)=>setTimeout(fn,Math.min(ms,5)),clearTimeout,inFlight:0,
    sessionStorage:{getItem:key=>forwardLedger.get(key)??null,setItem(key,value){const parsed=JSON.parse(value);ledgerEvents.push({stage:parsed.stage,removed});if(options.ledgerQuota===parsed.stage)throw Object.assign(Error('Forward ledger quota exceeded'),{name:'QuotaExceededError'});forwardLedger.set(key,value);},removeItem:key=>forwardLedger.delete(key)},
   setPhase(p){context.phase=p;},selectTab(){},say(message){context.message=message;},
-  releaseLocalScope:async()=>{assert.equal(activationState,'activated','persistent Local backup survives uncertain activation');cleared=true;},location:{replace(){navigated=true;}}
+  releaseLocalScope:async()=>{assert.equal(activationState,'activated','persistent Local backup survives uncertain activation');cleared=true;},location:{replace(){navigated=true;},reload(){context.phase='reloading';}}
  };
  vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);
  return {run:()=>context.runTransfer('dom'),result:()=>({operationId,version,epoch,removed,cleared,navigated,sourceAtRemoval,stageVersion,serverPhase,asyncComplete,syncComplete,syncHello,asyncHello,activationAttempts,nativeNavigations,aborts,ledgerEvents,forwardRecord:forwardLedger.get('fixture-forward-record'),message:context.message,phase:context.phase,inert:context.root.inert})};
@@ -125,6 +126,11 @@ test('unchanged source after asynchronous receipt recovery repeats the final sea
  assert.equal(r.syncComplete,2);assert.equal(r.asyncHello,1);
  assert.equal(r.nativeNavigations,1);assert.equal(r.removed,true);assert.equal(r.navigated,true);
  assert.equal(r.sourceAtRemoval,r.stageVersion);
+});
+
+test('a confirmed failed navigation reloads Local without retiring the backup',async()=>{
+ const h=harness({navigationFailed:true});await h.run();const r=h.result();
+ assert.equal(r.phase,'reloading');assert.equal(r.cleared,false);assert.equal(r.forwardRecord,undefined);assert.equal(r.activationAttempts,1);
 });
 
 test('uncertain activation keeps the retired source backup and never attempts destination cancellation',async()=>{

@@ -78,6 +78,9 @@ func (s *stage) clientActivationHTTP(w http.ResponseWriter, st *session, a clien
 		problem(w, 400, errors.New("unknown application activation operation"))
 		return
 	}
+	if err == nil && (p.state == "navigation-failed" || p.state == "aborting") {
+		err = s.finishActivationAbort(a.SessionID, st)
+	}
 	result := map[string]any{"session_id": a.SessionID, "activation_state": p.state}
 	if p.state == "aborted" {
 		result["closed"] = true

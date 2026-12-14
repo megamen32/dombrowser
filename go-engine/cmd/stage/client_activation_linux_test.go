@@ -21,6 +21,7 @@ import (
 )
 
 type activationAckGate struct {
+	blockNavigation atomic.Bool
 	calls           atomic.Int32
 	dropped         atomic.Bool
 	heldACK         atomic.Bool
@@ -134,7 +135,10 @@ func (g *activationAckGate) serve(w http.ResponseWriter, r *http.Request) {
 			} `json:"params"`
 		}
 		if json.Unmarshal(data, &command) == nil && command.Method == "Page.navigate" && command.Params.URL == engine.FixtureURL {
-			if g.calls.Add(1) == 1 {
+			if g.blockNavigation.Load() {
+				data = []byte(strings.Replace(string(data), engine.FixtureURL, engine.FixtureURL+"/blocked", 1))
+				g.calls.Add(1)
+			} else if g.calls.Add(1) == 1 {
 				g.mu.Lock()
 				g.awaiting[command.SID+"/"+string(command.ID)] = true
 				g.applicationSID = command.SID
@@ -252,6 +256,23 @@ func awaitNativeActivation(t *testing.T, s *stage, opened deferredOpenReply) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+func TestClientDeferredActivationBlockedLive(t *testing.T) {
+	s, gate := deferredActivationFixture(t, true, false)
+	gate.blockNavigation.Store(true)
+	opened := openDeferredFixture(t, s, deferredActivationRequest())
+	args := map[string]any{"session_id": opened.ID, "activation_token": opened.Token}
+	for _, op := range []string{"activate", "activation-status"} {
+		r := clientCall(s, op, args, clientTestSecret)
+		var result struct {
+			State  string `json:"activation_state"`
+			Closed bool   `json:"closed"`
+		}
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.State != "aborted" || !result.Closed || gate.calls.Load() != 1 {
+			t.Fatalf("%s: expected confirmed disposal, got %d %s", op, r.Code, r.Body.String())
+		}
+	}
+}
+
 func TestClientDeferredActivationNativeLive(t *testing.T) {
 	for _, mode := range []string{"ordinary", "lost_native_ack", "first_script_redirect"} {
 		t.Run(mode, func(t *testing.T) {
