@@ -1,5 +1,13 @@
 # Optional browser worker pool
 
+## Dedicated Go worker with BezBrowser (opt-in)
+
+Set `DOM_MIRROR_MAX_SESSIONS=1`, point `DOMBROWSER_BEZBROWSER_EXTENSION` at an absolute unpacked BezBrowser release directory and pass an extension-capable Chrome for Testing executable to `-chrome`. Provision `bootstrap.json` privately with the matching device key and a reachable `wss://` bridge on port 443. Loopback WebSocket is only for the isolated fixture proxy. The public proxy still rejects private addresses. Use one separate BezBrowser backend and credentials per owner; do not expose a shared backend's tool catalog or profiles to tenants.
+
+Each session uses a fresh default profile and stops Chrome on close. Scale by adding workers. Verify a single connected profile with BezBrowser `browser_status` and match its tab before assigning the backend's authenticated `/mcp` to that owner. Extension startup alone does not establish connectivity. The existing DOMBrowser gateway does not perform this assignment. Drain before switching the extension directory and matching BezBrowser server release; the next launch loads the new code without rebuilding Go.
+
+For isolated QA, set `BEZBROWSER_ROOT` to a separate installed BezBrowser checkout, `BEZBROWSER_CHROME` to Chrome for Testing and `REWRITE_BUNDLE` to generated `rewrite.js`. Run `node test-fixtures/server-browser/bezbrowser-worker.mjs` from the repository root. This checks site WebMCP invocation, Go readback, profile replacement and broken extension handling.
+
 The default is still standalone: no gateway, no Kubernetes, no additional service, no new credential. Existing IDs and limits stay unchanged unless the worker/admission environment is set.
 
 ## Modes

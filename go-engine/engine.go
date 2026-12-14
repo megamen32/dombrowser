@@ -27,6 +27,7 @@ const timeout = 15 * time.Second
 var ErrClosed = errors.New("browser engine or session is closed")
 
 type Engine struct {
+	bezBrowser            string
 	traceMu               sync.Mutex
 	committedTrace        *committedTrace
 	mu                    sync.Mutex
@@ -179,14 +180,6 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 			return nil, err
 		}
 	}
-	if err := e.launchLocked(); err != nil {
-		return nil, err
-	}
-	defer e.scheduleIdleLocked()
-	ctx, cancel := context.WithTimeout(e.root, timeout)
-	defer cancel()
-	browser := chromedp.FromContext(e.root).Browser
-	dispose := true
 	proxyURL := proxy
 	if public {
 		if e.webProxy == nil {
@@ -196,13 +189,31 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 			proxyURL = e.webProxy.addr
 		}
 	}
-	r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
-		DisposeOnDetach: &dispose, ProxyServer: proxyURL, ProxyBypassList: "<-loopback>",
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create browser context: %w", err)
+	if err := e.launchLocked(proxyURL); err != nil {
+		return nil, err
 	}
-	s := &Session{engine: e, id: r.BrowserContextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, helperCleanup: e.helperCleanup, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
+	defer e.scheduleIdleLocked()
+	ctx, cancel := context.WithTimeout(e.root, timeout)
+	defer cancel()
+	browser := chromedp.FromContext(e.root).Browser
+	var contextID cdp.BrowserContextID
+	if e.bezBrowser != "" {
+		contexts, err := cdp.Call(ctx, browser, target.GetBrowserContexts, cdp.Empty{})
+		if err != nil || contexts.DefaultBrowserContextID == "" {
+			return nil, errors.New("missing dedicated Chrome profile")
+		}
+		contextID = contexts.DefaultBrowserContextID
+	} else {
+		dispose := true
+		r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
+			DisposeOnDetach: &dispose, ProxyServer: proxyURL, ProxyBypassList: "<-loopback>",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create browser context: %w", err)
+		}
+		contextID = r.BrowserContextID
+	}
+	s := &Session{engine: e, id: contextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, helperCleanup: e.helperCleanup, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
 	if environment != nil {
 		s.environment = sanitizeEnvironment(*environment)
 	}
@@ -210,7 +221,7 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 	s.pages.addSession(s)
 	if state != nil {
 		s.mu.Lock()
-		err = s.importStorageLocked(*state)
+		err := s.importStorageLocked(*state)
 		s.mu.Unlock()
 		if err != nil {
 			// Close may wait for CDP. Keep the failed context accounted for,
@@ -541,6 +552,12 @@ func (s *Session) Close() error {
 	e := s.engine
 	e.mu.Lock()
 	_, accounted := e.sessions[s]
+	if accounted && e.bezBrowser != "" {
+		e.stopBrowserLocked()
+		e.mu.Unlock()
+		s.committedNetwork.close()
+		return nil
+	}
 	e.mu.Unlock()
 	if !accounted {
 		return nil

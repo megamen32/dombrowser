@@ -936,6 +936,9 @@ func main() {
 	}
 	// Signal shutdown stops new HTTP work first. Keep CDP alive until optional
 	// profiles have been checkpointed, then close the engine explicitly.
+	if extension := os.Getenv("DOMBROWSER_BEZBROWSER_EXTENSION"); extension != "" {
+		opts = append(opts, engine.WithBezBrowser(extension))
+	}
 	e, err := engine.New(context.Background(), *chrome, read(*fixture), admission.SessionLimit, maxTabs, opts...)
 	if err != nil {
 		log.Fatal(err)
