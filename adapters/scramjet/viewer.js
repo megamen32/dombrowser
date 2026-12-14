@@ -336,7 +336,7 @@ async function runCommittedTransfer(operationId,sourceContext){
  let record=await committedJournal.read(operationId);
  if(!record||record.owner!==instance||record.scope!==storageScope)throw Error('Не удалось подтвердить журнал передачи данных');
  const retired=()=>sourceContext?sourceContext.frames.every(tab=>tab.element.isConnected===false):['finalizing','finalized','activated','acknowledged'].includes(record.phase);
- const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,
+ const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,newOperationId:issueOperationId,operationId,owner:instance,scope:storageScope,
   source:{retired,retire(){
    if(!sourceContext)throw Object.assign(Error('Окончание исходной страницы ещё не подтверждено'),{code:'committed_transfer_pending'});
    storageBridge.assertTransferableNow(storageScope,controller.frames,{committedStorageTransferVersion:1});
@@ -370,11 +370,17 @@ async function runCommittedTransfer(operationId,sourceContext){
  try{localStorage.removeItem(committedTailKey(operationId));sessionStorage.removeItem(committedTabKey(storageScope));}catch{}
  location.replace(activated.viewer_url);
 }
+async function issueOperationId(){
+ const {operationId}=await (await api('/operation-id')).json();
+ if(!/^op-\d{13}-[a-f0-9-]{36}$/.test(operationId))throw Error('Сервер не подтвердил идентификатор передачи');
+ return operationId;
+}
 async function transferCommitted(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return;}
- let baseline;
+ let baseline,operationId;
  try{
+  operationId=await issueOperationId();
   await storageBridge.assertTransferable(storageScope,controller.frames,{committedStorageTransferVersion:1});
   const state=await storageBridge.collect(storageScope);
   await controller.persistCookies();
@@ -382,7 +388,7 @@ async function transferCommitted(mode){
    environment:{userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone},
    recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
  }catch(error){say(error.code==='unsupported_runtime_state'?'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.':error.message,true);return;}
- const operationId=`op-${Date.now()}-${crypto.randomUUID()}`,witness=crypto.randomUUID(),sourceContext={frames:tabs.slice(),active,finalURL:baseline.url};
+ const witness=crypto.randomUUID(),sourceContext={frames:tabs.slice(),active,finalURL:baseline.url};
  try{
   const pointer={version:1,operationId,owner:instance,scope:storageScope,witness};
   sessionStorage.setItem(committedTabKey(storageScope),witness);sessionStorage.setItem(committedRecoveryKey,JSON.stringify(pointer));
@@ -390,7 +396,7 @@ async function transferCommitted(mode){
   committedNetworkOwner.beginTerminal(tail=>{const value=JSON.stringify({...pointer,tail});localStorage.setItem(committedTailKey(operationId),value);if(localStorage.getItem(committedTailKey(operationId))!==value)throw Error('Terminal journal readback failed');});
   sourceContext.domFence=committedDOMFenceFactory({frames:sourceContext.frames,owner:committedNetworkOwner});
   transferMode=mode;root.inert=true;root.style.pointerEvents='none';startPage?.hide();setPhase('transferring','Сохраняю данные сайта…');
-  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,tabWitness:witness,
+  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,newOperationId:issueOperationId,operationId,owner:instance,scope:storageScope,tabWitness:witness,
    source:{retired:()=>false,retire(){throw Error('Source retirement is not available during preparation');}},captureFinal:()=>{throw Error('Final capture is not available during preparation');}});
   await committedStep(async()=>{
    const existing=await committedJournal.read(operationId);
@@ -408,7 +414,7 @@ async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
  let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false,sourceRetired=false;
- const operationId=deferredActivationVersion===1?`op-${Date.now()}-${crypto.randomUUID()}`:'';
+ let operationId='';
  const activityKey=Symbol('storage activity');
  const sourceTabs=tabs.slice(),sourceActive=active;
  const changed=()=>Object.assign(Error('Данные сайта изменились во время передачи. Исходная страница сохранена.'),{code:'source_changed'});
@@ -528,6 +534,7 @@ async function transfer(mode){
   await storageBridge.assertTransferable(storageScope,controller.frames);
   startPage?.hide();transferMode=mode;root.inert=true;root.style.pointerEvents='none';
   setPhase('draining','Завершаю запросы перед передачей…');
+  if(deferredActivationVersion===1)operationId=await issueOperationId();
   const until=Date.now()+30000;
   while(inFlight>0&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));
   if(inFlight>0)throw Error('Сайт ещё завершает запросы. Исходная страница сохранена.');
@@ -885,7 +892,7 @@ async function prepareCommittedReturn(data){
  }
  const destinationScope=existing?.scope||data.destinationScope||crypto.randomUUID();
  if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId});}
- committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,operationId:data.openOperationId,owner:instance,scope:destinationScope});
+ committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,newOperationId:issueOperationId,operationId:data.openOperationId,owner:instance,scope:destinationScope});
  const record=await committedReturnCoordinator.prepare(data);
  sessionStorage.setItem(returnTabKey(data.openOperationId),record.scope);
  if(sessionStorage.getItem(returnTabKey(data.openOperationId))!==record.scope)throw Error('Не удалось сохранить область возвращённой вкладки');

@@ -197,7 +197,7 @@ export async function settleRetiredDatabases(factory, {scope, names, sourceRetir
 // transaction completes. The coordinator deliberately has no delete/cleanup
 // operation: its caller retains both copies through verified live activation.
 export function createCommittedTransfer({journal, api, source, captureFinal, operationId, owner, scope, tabWitness,
-  newOperationId = () => `op-${Date.now()}-${crypto.randomUUID()}`}) {
+  newOperationId}) {
   if (!operationPattern.test(operationId) || !scopePattern.test(owner) || !scopePattern.test(scope)) throw bindingError();
   let busy = false;
   const exclusive = action => async (...args) => {
@@ -271,10 +271,10 @@ export function createCommittedTransfer({journal, api, source, captureFinal, ope
       if (record.phase === 'retired') {
         // A failure here retains the baseline and native storage. It never
         // creates a "best effort" final snapshot from unresolved intentions.
+        const finalOperationId = await newOperationId();
+        if (!operationPattern.test(finalOperationId) || finalOperationId === operationId) throw bindingError();
         const final = await captureFinal();
         if (!source.retired()) throw pending('Source retirement proof changed');
-        const finalOperationId = newOperationId();
-        if (!operationPattern.test(finalOperationId) || finalOperationId === operationId) throw bindingError();
         const finalBody = {...copy(final), ...identity(record), finalOperationId, sourceRetired: true};
         record = await save({...record, phase: 'finalizing', finalBody});
       }

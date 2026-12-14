@@ -179,7 +179,7 @@ function harness({failWrite, failAPI, failCapture, alive = true} = {}) {
     '/ack-transfer': receipt('acknowledged',{finalOperationId,finalPayloadDigest:'b'.repeat(64),finalGeneration:1,alive,destinationDocumentId:'native-document',viewer_url:'/view#confirmed'}),
   };
   const make = () => createCommittedTransfer({
-    journal, operationId, owner, scope, newOperationId: () => finalOperationId,
+    journal, operationId, owner, scope, newOperationId: async () => finalOperationId,
     api: async (path, body) => { calls.push({path, body: structuredClone(body)}); if (failAPI?.(path, body)) throw new Error('ack lost'); return structuredClone(responses[path]); },
     source: {retired: () => !connected, retire() { removed++; connected = false; }},
     captureFinal: async () => { captured++; if (failCapture) throw new Error('tail unresolved'); return {storageVersion: 2, cookies: [], origins: [], sessionStorageTransferVersion: 1, sessionStorage: {version: 1, origins: []}, url: 'https://example.test/final'}; }
