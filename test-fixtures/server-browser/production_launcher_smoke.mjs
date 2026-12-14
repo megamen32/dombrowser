@@ -80,7 +80,7 @@ try{
   report.expected_source_commit=arg['source-commit'];report.release_manifest_sha256=hash(manifestBytes);report.runner_sha256=hash(readFileSync(fileURLToPath(import.meta.url)));report.tab_strip_helper_sha256=hash(readFileSync(new URL('./tab_strip_probe.mjs',import.meta.url)));
   const st=lstatSync(arg.credential);assert.ok(st.isFile()&&(st.mode&0o077)===0);secret=readFileSync(arg.credential,'utf8').trim();assert.match(secret,/^[\x21-\x7e]{32,4096}$/);secrets.add(secret);
   const {chromium}=createRequire(join(resolve(arg.release),'engine/package.json'))('playwright-core');
-  phase='sandboxed_viewer';browser=await chromium.launch({executablePath:arg.browser,headless:true,chromiumSandbox:true});
+  phase='sandboxed_viewer';browser=await chromium.launch({executablePath:arg.browser,headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
   const context=await browser.newContext({viewport:{width:1280,height:1000}});page=await context.newPage();watch(page);
   await page.addInitScript(()=>{if(window===window.top)globalThis.__launcherProbeCleanEntry={url:location.href,localEntries:localStorage.length,sessionEntries:sessionStorage.length};});
   assert.deepEqual(await context.cookies(primary),[]);
@@ -118,6 +118,23 @@ try{
     const previous=page;page=await context.newPage();watch(page);await page.goto(fixture.url,{waitUntil:'domcontentloaded',timeout:30000});
     const fixtureRecord=(name,evidence)=>record(name,Object.fromEntries(Object.entries(evidence).map(([key,value])=>['session_id','active_tab','opener','popup','closed_tab'].includes(key)?[key+'_sha256',hash(value)]:[key,value])));
     await probeTabStrip({page,sessionId:fixture.session_id,readFrame:frame,readStatus:status,until,record:fixtureRecord,timed:(name,start,evidence)=>{timing(name,start);Object.assign(report.timings.at(-1),evidence);},at});
+    phase='owned_webmcp_readback';
+    const input=page.frameLocator('#surface iframe').locator('#search');
+    await input.waitFor({timeout:15000});
+    const tools=await page.evaluate(async()=>{
+      const api=document.modelContext,tools=await api.getTools();
+      const invoke=async(name,args)=>{
+        const result=await api.executeTool(tools.find(t=>t.name===name),JSON.stringify(args));
+        return typeof result==='string'?JSON.parse(result):result;
+      };
+      const tabId=(await invoke('browser_tabs',{})).find(t=>t.active).tabId;
+      const target={tabId,selector:'#search'};
+      if(!(await invoke('browser_snapshot',{tabId})).nodes.some(n=>n.selector===target.selector))throw Error('Missing fixture input');
+      if(!(await invoke('browser_click',target)).ok||!(await invoke('browser_type',{...target,text:'AirlockQA',clear:true})).ok)throw Error('WebMCP input failed');
+      return tools.map(t=>t.name).sort();
+    });
+    await until(async()=>await input.inputValue({timeout:1000})==='AirlockQA','WebMCP input not mirrored',5000);
+    record('webmcp_input_visible_in_dom',{tools});
     await page.close();page=previous;
   }
   report.status='passed';
