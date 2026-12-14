@@ -149,6 +149,10 @@ test('lost commit response keeps the staged revision and exact state for automat
  assert.equal(failed.status,503);assert.equal(failed.body.code,'return_pending');
  const retry=await f.post('/hello',{},f.returnToken);
  assert.equal(retry.body.returnRevision,hello.body.returnRevision);assert.deepEqual(retry.body.bootstrap,hello.body.bootstrap);
+ const before=f.calls.length;
+ const lease=await f.post('/renew-return',{revision:retry.body.returnRevision,storageScope:retry.body.storageScope},f.returnToken);
+ assert.equal(lease.status,200);assert.equal(lease.body.renewed,true);
+ assert.equal(f.calls.length,before,'renewing the retained copy must not dispatch another native operation');
  assert.equal((await f.post('/complete-return',{revision:retry.body.returnRevision,storageScope:retry.body.storageScope},f.returnToken)).status,200);
  assert.equal(f.calls.filter(c=>c.op==='prepare-return').length,1);
 });
