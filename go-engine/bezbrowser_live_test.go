@@ -13,7 +13,19 @@ func TestBezBrowserWorkerLive(t *testing.T) {
 	if chrome == "" || ext == "" {
 		t.Skip("requires an isolated BezBrowser QA instance")
 	}
-	e, err := New(context.Background(), chrome, []byte(fixture), 1, 2, WithPublicWeb(), WithResourceRewrite(generatedRewriter(t), ""), WithBezBrowser(ext))
+	dir := t.TempDir()
+	current := filepath.Join(dir, "current")
+	activate := func(path string) {
+		t.Helper()
+		if err := os.Symlink(path, current+".next"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(current+".next", current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activate(ext)
+	e, err := New(context.Background(), chrome, []byte(fixture), 1, 2, WithPublicWeb(), WithResourceRewrite(generatedRewriter(t), ""), WithBezBrowser(current))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,10 +34,19 @@ func TestBezBrowserWorkerLive(t *testing.T) {
 	e.webProxy.addr = os.Getenv("BEZBROWSER_TEST_PROXY")
 	var previous string
 	for i := 0; i < 2; i++ {
+		if i == 1 {
+			activate(ext + "-next")
+		}
 		s, err := e.OpenPublic()
 		if err != nil {
 			t.Fatal(err)
 		}
+		loaded, err := os.ReadFile(chrome + ".loaded")
+		want, resolveErr := filepath.EvalSymlinks(current)
+		if err != nil || resolveErr != nil || string(loaded) != want {
+			t.Fatalf("Chrome did not pin active release: %s, expected %s", loaded, want)
+		}
+		activate(dir + "/missing")
 		tab, err := s.NewTab()
 		if err != nil {
 			t.Fatal(err)
@@ -53,6 +74,9 @@ func TestBezBrowserWorkerLive(t *testing.T) {
 		if e.BrowserRunning() {
 			t.Fatal("extension profile survived session close")
 		}
+	}
+	if _, err := e.OpenPublic(); !os.IsNotExist(err) || e.BrowserRunning() {
+		t.Fatalf("missing release: %v", err)
 	}
 	// Remove only a disposable copy. Chrome may start even with a broken extension.
 	broken := t.TempDir()
