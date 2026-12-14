@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestStorageReturnDocumentChangeLive(t *testing.T) {
+	s, tab := controlledFrameTab(t)
+	awaitReturnFixtureIdle(t, s)
+	if _, err := tab.Evaluate(`document.dispatchEvent(new Event('change', {bubbles:true}))`); err != nil {
+		t.Fatal(err)
+	}
+	boundary, err := s.QuiesceStorage()
+	if boundary != nil {
+		defer boundary.Resume()
+	}
+	if err != nil {
+		t.Fatal("document notification blocked return", err)
+	}
+}
+
 func TestStorageReturnPreservesClosedShadowEditLive(t *testing.T) {
 	testStorageReturnEditedControl(t, true)
 }

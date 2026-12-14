@@ -11,7 +11,7 @@ const scopedKey=prefix+encodeURIComponent(JSON.stringify([origin,null]))+'|draft
 
 test('local handoff guard preserves unsupported native state without detaching its frame',{timeout:45000},async t=>{
   const server=http.createServer(async(req,res)=>{
-    const files={'/storage-bridge.js':new URL('./storage-bridge.js',import.meta.url),'/storage-transfer.js':new URL('../../engine/storage-transfer.js',import.meta.url)};
+    const files={'/storage-bridge.js':new URL('./storage-bridge.js',import.meta.url),'/committed-transfer.mjs':new URL('./committed-transfer.mjs',import.meta.url),'/storage-transfer.js':new URL('../../engine/storage-transfer.js',import.meta.url)};
     if(files[req.url]){res.writeHead(200,{'Content-Type':'text/javascript'}).end(await readFile(files[req.url]));return}
     res.writeHead(200,{'Content-Type':'text/html'}).end('<!doctype html><title>Safe source fixture</title><form><input id="text" value="initial"><input id="check" type="checkbox"><input id="file" type="file"><textarea id="notes">original</textarea><select id="pick"><option>first</option><option>second</option></select></form><div id="editor"></div>');
   });
