@@ -718,7 +718,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
    return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(req.method!=='POST'||!['/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
   if(!localEnabled)return json(res,403,{error:'Local browser mode is disabled',code:'mode_disabled'});
   const s=auth(req);
   const instance=req.headers['x-client-instance'];
@@ -763,6 +763,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(path==='/cancel-return')return await cancelReturn(req,res,s);
    if(path==='/renew-return')return await renewReturn(req,res,s);
   if(!currentClient(req,res,s))return;
+  if(path==='/operation-id')return json(res,200,{operationId:`op-${Date.now()}-${randomUUID()}`});
   if(path==='/transport'){if(s.phase==='client'){s.bootstrap=undefined;s.retiredStorageScopes=[];}return transport(req,res,s);}
   return await handoff(req,res,s);
  }catch(e){if(res.destroyed||res.writableEnded)return;if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}

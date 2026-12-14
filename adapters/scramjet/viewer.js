@@ -370,11 +370,17 @@ async function runCommittedTransfer(operationId,sourceContext){
  try{localStorage.removeItem(committedTailKey(operationId));sessionStorage.removeItem(committedTabKey(storageScope));}catch{}
  location.replace(activated.viewer_url);
 }
+async function issueOperationId(){
+ const {operationId}=await (await api('/operation-id')).json();
+ if(!/^op-\d{13}-[a-f0-9-]{36}$/.test(operationId))throw Error('Сервер не подтвердил идентификатор передачи');
+ return operationId;
+}
 async function transferCommitted(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return;}
- let baseline;
+ let baseline,operationId;
  try{
+  operationId=await issueOperationId();
   await storageBridge.assertTransferable(storageScope,controller.frames,{committedStorageTransferVersion:1});
   const state=await storageBridge.collect(storageScope);
   await controller.persistCookies();
@@ -382,7 +388,7 @@ async function transferCommitted(mode){
    environment:{userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone},
    recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
  }catch(error){say(error.code==='unsupported_runtime_state'?'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.':error.message,true);return;}
- const operationId=`op-${Date.now()}-${crypto.randomUUID()}`,witness=crypto.randomUUID(),sourceContext={frames:tabs.slice(),active,finalURL:baseline.url};
+ const witness=crypto.randomUUID(),sourceContext={frames:tabs.slice(),active,finalURL:baseline.url};
  try{
   const pointer={version:1,operationId,owner:instance,scope:storageScope,witness};
   sessionStorage.setItem(committedTabKey(storageScope),witness);sessionStorage.setItem(committedRecoveryKey,JSON.stringify(pointer));
@@ -408,7 +414,7 @@ async function transfer(mode){
  if(phase!=='client'||!canHandoff)return;
  if(tabs.length!==1){say('Перед передачей оставь одну активную вкладку.',true);return}
  let sent=false,prepared=null,sourceState,sealedStamp,mayFinish=false,sourceRetired=false;
- const operationId=deferredActivationVersion===1?`op-${Date.now()}-${crypto.randomUUID()}`:'';
+ let operationId='';
  const activityKey=Symbol('storage activity');
  const sourceTabs=tabs.slice(),sourceActive=active;
  const changed=()=>Object.assign(Error('Данные сайта изменились во время передачи. Исходная страница сохранена.'),{code:'source_changed'});
@@ -528,6 +534,7 @@ async function transfer(mode){
   await storageBridge.assertTransferable(storageScope,controller.frames);
   startPage?.hide();transferMode=mode;root.inert=true;root.style.pointerEvents='none';
   setPhase('draining','Завершаю запросы перед передачей…');
+  if(deferredActivationVersion===1)operationId=await issueOperationId();
   const until=Date.now()+30000;
   while(inFlight>0&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,50));
   if(inFlight>0)throw Error('Сайт ещё завершает запросы. Исходная страница сохранена.');

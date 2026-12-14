@@ -257,7 +257,7 @@ export function createGateway(config,{registry=createRegistry(config)}={}){
     target=front?{kind:'client',route:front}:{kind:host===hosts.mcp?'mcp':engineSecret!==undefined?undefined:'client',route};
    }else if(host===hosts.client&&req.method==='GET'&&['/','/viewer.js','/storage-transfer.js','/storage-bridge.js','/cookie-bridge.mjs','/committed-transfer.mjs','/committed-network.mjs','/committed-return.mjs','/sw.js','/scramjet/scramjet.js','/scramjet/scramjet.wasm','/controller/controller.api.js','/controller/controller.sw.js','/controller/controller.inject.js'].includes(pathname)){
     target={kind:'client'};
-   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(pathname)){
+   }else if(host===hosts.client&&req.method==='POST'&&['/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(pathname)){
     requireMode(allowedModes,'scramjet');
     const route=clientRoute(req.headers.authorization);
     if(!route)return err(res,401,'Invalid client routing capability');target={kind:'client',route};

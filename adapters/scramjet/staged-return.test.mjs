@@ -10,6 +10,21 @@ import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
+test('only the current Local client receives fresh server-clock operation IDs',async t=>{
+ const {post}=await fixture(t,{issueID:true});
+ const before=Date.now();
+ const a=await post('/operation-id',{}),b=await post('/operation-id',{});
+ assert.equal(a.status,200);assert.equal(b.status,200);
+ assert.notEqual(a.body.operationId,b.body.operationId);
+ for(const {body} of [a,b]){
+  assert.match(body.operationId,/^op-\d{13}-[a-f0-9-]{36}$/);
+  const timestamp=Number(body.operationId.split('-')[1]);
+  assert.ok(timestamp>=before&&timestamp<=Date.now());
+ }
+ assert.equal((await post('/operation-id',{},'invalid')).status,401);
+ assert.notEqual((await post('/operation-id',{},undefined,false,randomUUID())).status,200);
+});
+
 async function fixture(t,options={}){
  const dir=await mkdtemp(join(tmpdir(),'dombrowser-staged-http-'));
  const secret='staged-http-private-token-'.repeat(3),tokenFile=join(dir,'engine.token');
@@ -100,6 +115,7 @@ async function fixture(t,options={}){
   return {status:res.status,body:await res.json()};
  }
  const initial=await post('/hello',{});assert.equal(initial.status,200);
+ if(options.issueID)return {post};
  const request={openOperationId:options.openOperationId||randomUUID(),url:'https://www.iana.org/domains/reserved',cookies:{},storage:[],mode:'dom',storageVersion:2,storageScope:initial.body.storageScope,origins:[],...tabState};
  if(options.legacy){delete request.storageVersion;delete request.storageScope;delete request.origins;}
  const handoff=await post('/handoff',request);
