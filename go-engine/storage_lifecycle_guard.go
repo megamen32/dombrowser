@@ -37,7 +37,9 @@ const lifecyclePrelude = `
  function __dombrowserMarkFormEdit(event){
   try{
    const target=apply(eventTargetGetter,event,[]);
-   const owner=target===win?apply(docGetter,win,[]):(apply(ownerDocumentGetter,target,[])||target);
+   // Document notifications have no editable target. Keep shadow hosts conservative.
+   if(target===win||target===apply(docGetter,win,[]))return;
+   const owner=apply(ownerDocumentGetter,target,[])||target;
    apply(weakAdd,editedDocuments,[owner]);
   }catch{formUncertain=true}
  }
