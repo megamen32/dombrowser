@@ -322,6 +322,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
       '-subj', '/CN=demo.invalid', '-addext', 'subjectAltName=DNS:demo.invalid', '-days', '1'], {timeout: 15000});
     const codec = await readFile(join(root, 'engine/storage-transfer.js'), 'utf8');
     const html = network => '<!doctype html><meta charset="utf-8"><title>Transparent storage fixture</title><h1>Transparent storage fixture</h1>' +
+      '<input id="airlock" aria-label="Airlock test">' +
       '<button id="seed">Seed native storage</button><button id="mutate">Mutate current local state</button><pre id="network">' + JSON.stringify(network) + '</pre><pre id="snapshot"></pre><pre id="session-snapshot"></pre><pre id="first-session"></pre><output id="failure"></output>' +
       '<script type="module">' + codec + '\n(' + fixtureApplication.toString() + ')();</script>';
     let responseCount = 0;
@@ -369,7 +370,7 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
       DOM_MIRROR_RESOURCE_ORIGIN: mirrorURL, DOM_MIRROR_UPSTREAM_PROXY: 'http://127.0.0.1:' + egress.port, NODE_EXTRA_CA_CERTS: certificate}, adapterRoot, 'adapter', report.children, privateLogs);
     await waitFor(async () => { assert.equal(adapter.exitCode, null, 'isolated adapter child exited'); try { return (await fetch(clientURL)).ok; } catch { return false; } }, 'isolated viewer startup failed');
     const launch = await mint(join(directory, 'control.sock'), fixtureURL);
-    browser = await chromium.launch({executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', headless: true, chromiumSandbox: true});
+    browser = await chromium.launch({executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', headless: true, chromiumSandbox: true, args:['--enable-features=WebMCPTesting']});
     context = await browser.newContext({viewport: {width: 1100, height: 800}});
     await context.route('**/complete-return', async route => {
       try { await checkSessionBeforeAck(route); await route.continue(); }
@@ -644,6 +645,30 @@ test('transparent first-party Go and original Scramjet UI preserve persistent an
       await page.waitForFunction(() => window.DOMBrowserTransport && document.querySelector('#mode-scramjet') && !document.querySelector('#mode-scramjet').disabled, {timeout: 30000});
       assert.equal((await capacity()).sessions, 1); assert.ok(await chromeDescendants(go.pid) > 0);
       const cycle = {mode, scenario, originalGoAlive: true}; report.cycles.push(cycle);
+      if (scenario === 'drift') {
+        const input = page.frameLocator('#surface iframe').locator('#airlock');
+        await input.waitFor({timeout:15000});
+        const invoke = (name,args={}) => page.evaluate(async ({name,args}) => {
+          const api=document.modelContext,tool=(await api.getTools()).find(t=>t.name===name);
+          if(!tool)throw Error('Missing WebMCP tool '+name);
+          const result=await api.executeTool(tool,JSON.stringify(args));
+          return typeof result==='string'?JSON.parse(result):result;
+        },{name,args});
+        const tabId=(await invoke('browser_tabs')).find(tab=>tab.active).tabId;
+        const target={tabId,selector:'#airlock'};
+        assert.ok((await invoke('browser_snapshot',{tabId})).nodes.some(n=>n.selector===target.selector));
+        assert.equal((await invoke('browser_click',target)).ok,true);
+        for(const text of ['AirlockQA','']) {
+          assert.equal((await invoke('browser_type',{...target,text,clear:true})).ok,true);
+          await waitFor(async()=>await input.inputValue()===text,'WebMCP input did not reach DOM viewer',5000);
+          assert.equal(await evaluateOwnedGoFixture(go.pid,fixtureURL,'document.querySelector("#airlock").value'),text);
+        }
+        cycle.webMCPReadback=true;
+        // Edited documents are deliberately non-transferable, even after clearing the field.
+        await input.evaluate(el=>el.dataset.beforeNavigation='1');
+        assert.equal((await invoke('browser_navigate',{tabId,url:fixtureURL})).ok,true);
+        await page.frameLocator('#surface iframe').locator('#airlock:not([data-before-navigation])').waitFor({timeout:15000});
+      }
       const nativeTab = JSON.parse(await evaluateOwnedGoFixture(go.pid, fixtureURL, `JSON.stringify({entries:Array.from({length:sessionStorage.length},(_,i)=>sessionStorage.key(i)).sort().map(name=>({name,value:sessionStorage.getItem(name)})),first:JSON.parse(document.querySelector('#first-session').textContent)})`));
       assert.deepEqual(nativeTab.entries, expectedSession, 'native Go tab must retain the transferred session state');
       assert.deepEqual(nativeTab.first, expectedSession, 'first Go site script must see restored tab state');
