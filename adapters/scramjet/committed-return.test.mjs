@@ -13,12 +13,13 @@ function fixture(){
  const final={...baseline,transferPhase:'final-ready',transferRevision:3,finalOperationId:finalId,finalPayloadDigest:hash(raw('native-terminal')),finalGeneration:1,payloadJSON:raw('native-terminal')};
  const api=async(path,args)=>{
   calls.push({path,args:structuredClone(args)});
+  if(path==='/operation-id'){assert.equal(args.returnSourceSessionId,baseline.returnSourceSessionId);return {operationId:finalId};}
   if(path==='/retire-return'){assert.ok(saved.baseline.receipt.payloadJSON);assert.equal(saved.finalOperationId,finalId);return {...baseline,transferPhase:'committed',transferRevision:2,finalOperationId:finalId};}
   if(path==='/final-return'){finalized=true;return final;}
   if(path==='/ack-final-return'){assert.ok(finalized);return {...final,sourceClosed:true,destinationScope:scope,payloadJSON:undefined};}
   if(path==='/ack-transfer'){if(failAck)throw Error('ACK unavailable');return {...final,sourceClosed:true,destinationScope:scope,transferPhase:'acknowledged',transferRevision:4,alive:true,payloadJSON:undefined};}
  };
- const make=()=>createCommittedReturn({journal,api,operationId,owner,scope,newOperationId:async()=>finalId});
+ const make=()=>createCommittedReturn({journal,api,operationId,owner,scope});
  return {make,calls,writes,get saved(){return saved},fail(){failAck=true},recover(){failAck=false}};
 }
 test('reverse final bytes preserve native escaping and reject an unbound JSON edit',async()=>{
@@ -30,7 +31,7 @@ test('reverse carrier disposal follows durable final restore/readback and never 
  await assert.rejects(t.closeSource(),{code:'committed_transfer_pending'});
  let restored=0;await t.restore(async value=>{assert.equal(value.origins[0].localStorage[0].value,'native-terminal');restored++;});
  await t.closeSource();assert.equal(restored,1);
- assert.deepEqual(f.calls.map(c=>c.path),['/retire-return','/final-return','/ack-final-return']);
+ assert.deepEqual(f.calls.map(c=>c.path),['/operation-id','/retire-return','/final-return','/ack-final-return']);
  assert.equal(f.calls.at(-1).args.destinationProof.destination_scope,scope);
 });
 test('failed final readback keeps native storage carrier and both durable payloads',async()=>{

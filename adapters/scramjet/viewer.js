@@ -336,7 +336,7 @@ async function runCommittedTransfer(operationId,sourceContext){
  let record=await committedJournal.read(operationId);
  if(!record||record.owner!==instance||record.scope!==storageScope)throw Error('Не удалось подтвердить журнал передачи данных');
  const retired=()=>sourceContext?sourceContext.frames.every(tab=>tab.element.isConnected===false):['finalizing','finalized','activated','acknowledged'].includes(record.phase);
- const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,newOperationId:issueOperationId,operationId,owner:instance,scope:storageScope,
+ const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,
   source:{retired,retire(){
    if(!sourceContext)throw Object.assign(Error('Окончание исходной страницы ещё не подтверждено'),{code:'committed_transfer_pending'});
    storageBridge.assertTransferableNow(storageScope,controller.frames,{committedStorageTransferVersion:1});
@@ -396,7 +396,7 @@ async function transferCommitted(mode){
   committedNetworkOwner.beginTerminal(tail=>{const value=JSON.stringify({...pointer,tail});localStorage.setItem(committedTailKey(operationId),value);if(localStorage.getItem(committedTailKey(operationId))!==value)throw Error('Terminal journal readback failed');});
   sourceContext.domFence=committedDOMFenceFactory({frames:sourceContext.frames,owner:committedNetworkOwner});
   transferMode=mode;root.inert=true;root.style.pointerEvents='none';startPage?.hide();setPhase('transferring','Сохраняю данные сайта…');
-  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,newOperationId:issueOperationId,operationId,owner:instance,scope:storageScope,tabWitness:witness,
+  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,tabWitness:witness,
    source:{retired:()=>false,retire(){throw Error('Source retirement is not available during preparation');}},captureFinal:()=>{throw Error('Final capture is not available during preparation');}});
   await committedStep(async()=>{
    const existing=await committedJournal.read(operationId);
@@ -892,7 +892,7 @@ async function prepareCommittedReturn(data){
  }
  const destinationScope=existing?.scope||data.destinationScope||crypto.randomUUID();
  if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId});}
- committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,newOperationId:issueOperationId,operationId:data.openOperationId,owner:instance,scope:destinationScope});
+ committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,operationId:data.openOperationId,owner:instance,scope:destinationScope});
  const record=await committedReturnCoordinator.prepare(data);
  sessionStorage.setItem(returnTabKey(data.openOperationId),record.scope);
  if(sessionStorage.getItem(returnTabKey(data.openOperationId))!==record.scope)throw Error('Не удалось сохранить область возвращённой вкладки');
