@@ -140,6 +140,26 @@ func TestStorageReturnLifecycleFinalValidationLive(t *testing.T) {
 	}
 }
 
+func TestStorageReturnRemovedObjectListenerLive(t *testing.T) {
+	s, tab := controlledFrameTab(t)
+	awaitReturnFixtureIdle(t, s)
+	lifecycleRecorderBaseline(t, s)
+	value, err := tab.Evaluate(`(()=>{
+ const listener={handleEvent(){}};
+ let reads=0;
+ const options={get capture(){if(this!==options)throw Error('wrong receiver');return ++reads>1}};
+ window.addEventListener('pagehide',listener,options);
+ window.removeEventListener('pagehide',listener,false);
+ window.addEventListener('pagehide',listener,true);
+ window.removeEventListener('pagehide',listener,{capture:true});
+ return reads===1;
+})()`)
+	if err != nil || value != "true" {
+		t.Fatal("capture must be read exactly once by the browser", value, err)
+	}
+	lifecycleRecorderBaseline(t, s)
+}
+
 func TestStorageReturnLifecycleUnsafeRegistrationLive(t *testing.T) {
 	s, tab := controlledFrameTab(t)
 	awaitReturnFixtureIdle(t, s)
