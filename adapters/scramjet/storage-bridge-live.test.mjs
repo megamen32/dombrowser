@@ -172,6 +172,7 @@ async function createFixture({workerVersion, sessionStorageTransferVersion} = {}
     ['/scramjet/scramjet.js', ['text/javascript', await transformCookie('/scramjet/scramjet.js', patchedCore)]],
     ['/scramjet/scramjet.wasm', ['application/wasm', await readFile(new URL('node_modules/@mercuryworkshop/scramjet/dist/scramjet.wasm', directory))]],
     ['/storage-bridge.js', ['text/javascript', await readFile(new URL('storage-bridge.js', directory))]],
+    ['/committed-transfer.mjs', ['text/javascript', await readFile(new URL('committed-transfer.mjs', directory))]],
     ['/storage-transfer.js', ['text/javascript', await readFile(new URL('../../engine/storage-transfer.js', directory))]],
     ['/sw.js', ['text/javascript', await readFile(new URL('sw.js', directory))]]
   ]);
@@ -282,7 +283,8 @@ test('Scramjet storage transform is guarded against repeat and unknown assets', 
 async function withNativeCodec(run) {
   const assets = new Map([
     ['/storage-transfer.js', await readFile(new URL('../../engine/storage-transfer.js', directory))],
-    ['/storage-bridge.js', await readFile(new URL('storage-bridge.js', directory))]
+    ['/storage-bridge.js', await readFile(new URL('storage-bridge.js', directory))],
+    ['/committed-transfer.mjs', await readFile(new URL('committed-transfer.mjs', directory))]
   ]);
   const server = http.createServer((request, response) => {
     if (request.url === '/') return response.writeHead(200, {'Content-Type': 'text/html'}).end('<!doctype html><title>Native storage fixture</title>');
