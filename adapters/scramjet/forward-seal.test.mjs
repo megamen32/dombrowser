@@ -21,6 +21,7 @@ function harness(options={}){
  const tab={element:{isConnected:true,remove(){sourceAtRemoval=version;removed=true;this.isConnected=false}}};
  const response=data=>({json:async()=>data});
  const api=async(path,payload)=>{
+  if(path==='/operation-id')return {json:async()=>({operationId:'op-1696890000000-55555555-5555-4555-8555-555555555555'})};
   if(path==='/handoff'){if(options.assertTimestampedOperation){assert.match(payload.openOperationId,/^op-[0-9]{13}-[a-f0-9-]{36}$/);assert.ok(Number(payload.openOperationId.split('-')[1])<=now);}operationId=payload.openOperationId;if(options.assertOperationAdmission){const saved=JSON.parse(forwardLedger.get('fixture-forward-record'));assert.equal(saved.version,2);assert.equal(saved.operationId,payload.openOperationId);assert.equal(saved.operationId,operationId);assert.equal(saved.stage,'source');}stageVersion=Number(payload.origins[0].localStorage[0].value);serverPhase='handoff-prepared';if(options.mutateThenRevert){write();version--;}if(options.mutateSession)tabValue++;if(options.loseOpenAck)throw Error('Open ACK lost');return response(receipt());}
   if(path==='/complete-handoff'){asyncComplete++;serverPhase='transferred';await new Promise(resolve=>setTimeout(()=>{if(options.writeDuringAck)write();resolve();},5));return response(receipt());}
   if(path==='/hello'||path==='/recover-handoff'){asyncHello++;if(options.asyncHelloMutation)write();return response(receipt());}
@@ -158,7 +159,7 @@ test('a lost first open response recovers the same persistent operation before e
 
 test('timestamped open identity is saved before admission and survives the sealed activation',async()=>{
  const h=harness({assertOperationAdmission:true,assertTimestampedOperation:true});await h.run();const r=h.result();
- assert.match(r.operationId,/^op-[0-9]{13}-[a-f0-9-]{36}$/);assert.equal(r.nativeNavigations,1);assert.equal(r.removed,true);assert.equal(r.navigated,true);
+ assert.equal(r.operationId,'op-1696890000000-55555555-5555-4555-8555-555555555555');assert.equal(r.nativeNavigations,1);assert.equal(r.removed,true);assert.equal(r.navigated,true);
 });
 
 for(const [disabled,allowedModes] of [['scramjet',['dom','pixels']],['dom',['scramjet','pixels']]]){

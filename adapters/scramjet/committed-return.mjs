@@ -21,7 +21,7 @@ export function committedReturnIdentity(receipt){
  return {committedStorageTransferVersion:1,returnSourceSessionId:receipt.returnSourceSessionId,openOperationId:receipt.openOperationId,
   sourceStorageScope:receipt.sourceStorageScope,nativeJournalId:receipt.nativeJournalId,commitToken:receipt.commitToken,baselineDigest:receipt.baselineDigest};
 }
-export function createCommittedReturn({journal,api,operationId,owner,scope:destinationScope,newOperationId=()=>`op-${Date.now()}-${crypto.randomUUID()}`}){
+export function createCommittedReturn({journal,api,operationId,owner,scope:destinationScope,newOperationId}){
  if(!operation.test(operationId)||!scope.test(owner)||!scope.test(destinationScope))throw conflict();
  async function load(){const r=await journal.read(operationId);if(!r||r.owner!==owner||r.scope!==destinationScope||r.direction!=='to-local')throw conflict();return r;}
  const save=async r=>await journal.write(clone(r))||r;
@@ -47,7 +47,7 @@ export function createCommittedReturn({journal,api,operationId,owner,scope:desti
    let r=await load();
    if(r.phase==='preparing')r=await save({...r,phase:'prepared'});
    if(r.phase==='prepared'){
-    const finalOperationId=r.receipt.finalOperationId||newOperationId();if(!operation.test(finalOperationId)||finalOperationId===operationId)throw conflict();
+    const finalOperationId=r.receipt.finalOperationId||await newOperationId();if(!operation.test(finalOperationId)||finalOperationId===operationId)throw conflict();
     r=await save({...r,phase:'commit-pending',finalOperationId});
    }
    if(r.phase!=='commit-pending')return r;

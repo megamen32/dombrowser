@@ -18,7 +18,7 @@ function fixture(){
   if(path==='/ack-final-return'){assert.ok(finalized);return {...final,sourceClosed:true,destinationScope:scope,payloadJSON:undefined};}
   if(path==='/ack-transfer'){if(failAck)throw Error('ACK unavailable');return {...final,sourceClosed:true,destinationScope:scope,transferPhase:'acknowledged',transferRevision:4,alive:true,payloadJSON:undefined};}
  };
- const make=()=>createCommittedReturn({journal,api,operationId,owner,scope,newOperationId:()=>finalId});
+ const make=()=>createCommittedReturn({journal,api,operationId,owner,scope,newOperationId:async()=>finalId});
  return {make,calls,writes,get saved(){return saved},fail(){failAck=true},recover(){failAck=false}};
 }
 test('reverse final bytes preserve native escaping and reject an unbound JSON edit',async()=>{

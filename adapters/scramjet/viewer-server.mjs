@@ -459,10 +459,12 @@ function bindOpenReceipt(s,result){
   s.phase='handoff-prepared';
  }
 }
-async function recoverHandoff(req,res,s){
+const recoveringOpens=new Set();
+async function recoverHandoff(req,res){
  const token=clientToken(req),instance=req.headers['x-client-instance'];
  if(!goBackend||!token)return json(res,401,{error:'Client recovery is not authorized'});
  const data=await body(req,8192),{openOperationId,revision,storageScope,stage}=data;
+ const s=auth(req);
  if(!validOpenOperationId(openOperationId)||revision!==openOperationId||
    typeof storageScope!=='string'||!/^[a-f0-9-]{36}$/.test(storageScope)||!['source','retiring','retired'].includes(stage)||
    data.openPayloadDigest!==undefined&&!/^[a-f0-9]{64}$/.test(data.openPayloadDigest)||data.openExpiresAt!==undefined&&!Number.isSafeInteger(data.openExpiresAt)||
@@ -474,6 +476,15 @@ async function recoverHandoff(req,res,s){
   if(s.storageScope!==storageScope||s.forward&&s.forward.scope===storageScope&&s.forward.status!=='aborted'&&s.forward.operationId!==openOperationId)return json(res,409,{error:'Handoff source changed',code:'handoff_scope'});
   if(s.handoff)return json(res,409,{error:'Browser transfer is already in progress',code:'handoff_busy'});
  }else if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
+ // A restarted adapter has no session object to lock until native lookup returns.
+ if(recoveringOpens.has(token)||recoveringOpens.size>=maxSessions)return json(res,409,{error:'Browser recovery is busy',code:'handoff_busy'});
+ recoveringOpens.add(token);
+ if(s)s.handoff=true;
+ try{return await bindRecoveredOpen(res,s,token,instance,data,url);}
+ finally{if(s)s.handoff=false;recoveringOpens.delete(token);}
+}
+async function bindRecoveredOpen(res,s,token,instance,data,url){
+ const {openOperationId,storageScope,stage}=data;
  const identity={open_operation_id:openOperationId,source_instance:instance,storage_scope:storageScope,owner_capability_digest:createHash('sha256').update(token).digest('hex')};
  let result;
  try{result=await goBackend.recoverOpen(identity,{expectedDigest:data.openPayloadDigest,expectedExpires:data.openExpiresAt});}
@@ -482,10 +493,9 @@ async function recoverHandoff(req,res,s){
   // An existing admitted Local capability may seal an absent operation against
   // a delayed original request. An unknown capability may never mint this proof.
   if(error.status!==404||stage==='retired')return json(res,503,{error:'Browser preparation recovery is still pending',code:'handoff_open_pending'});
-  if(!s.forward||s.forward.operationId!==openOperationId)s.forward=newForward(s,openOperationId,url);s.phase='handoff-prepared';s.handoff=true;
+  if(!s.forward||s.forward.operationId!==openOperationId)s.forward=newForward(s,openOperationId,url);s.phase='handoff-prepared';
   try{result=await goBackend.abortOpen(identity);}
   catch{return json(res,503,{error:'Browser preparation cancellation is still pending',code:'handoff_open_pending'});}
-  finally{s.handoff=false}
  }
  if(result.url&&result.url!==url)return json(res,s?409:401,{error:'Persistent handoff URL changed',code:'handoff_revision'});
  if(!s){
@@ -708,12 +718,12 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
    return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(req.method!=='POST'||!['/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
   if(!localEnabled)return json(res,403,{error:'Local browser mode is disabled',code:'mode_disabled'});
   const s=auth(req);
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
-   if(path==='/recover-handoff')return await recoverHandoff(req,res,s);
+   if(path==='/recover-handoff')return await recoverHandoff(req,res);
    if(path==='/transfer-status'){const data=await body(req,16384);return data.returnSourceSessionId?await committedReturnRoute(req,res,s,'status',data):await committedRoute(req,res,s,'status',data);}
    if(path==='/hello'&&(!s||s.committedReturn)){const data=await body(req,16384);if(s?.committedReturn||data.returnSourceSessionId)return await recoverCommittedReturnClient(req,res,s,data);}
    if(!s){if(path==='/handoff')return await recoverCommittedOpen(req,res);return json(res,401,{error:'Client link expired or invalid'});}
@@ -753,6 +763,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(path==='/cancel-return')return await cancelReturn(req,res,s);
    if(path==='/renew-return')return await renewReturn(req,res,s);
   if(!currentClient(req,res,s))return;
+  if(path==='/operation-id')return json(res,200,{operationId:`op-${Date.now()}-${randomUUID()}`});
   if(path==='/transport'){if(s.phase==='client'){s.bootstrap=undefined;s.retiredStorageScopes=[];}return transport(req,res,s);}
   return await handoff(req,res,s);
  }catch(e){if(res.destroyed||res.writableEnded)return;if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}

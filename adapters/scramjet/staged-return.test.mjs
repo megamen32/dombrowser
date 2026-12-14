@@ -10,6 +10,21 @@ import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
+test('only the current Local client receives fresh server-clock operation IDs',async t=>{
+ const {post}=await fixture(t,{issueID:true});
+ const before=Date.now();
+ const a=await post('/operation-id',{}),b=await post('/operation-id',{});
+ assert.equal(a.status,200);assert.equal(b.status,200);
+ assert.notEqual(a.body.operationId,b.body.operationId);
+ for(const {body} of [a,b]){
+  assert.match(body.operationId,/^op-\d{13}-[a-f0-9-]{36}$/);
+  const timestamp=Number(body.operationId.split('-')[1]);
+  assert.ok(timestamp>=before&&timestamp<=Date.now());
+ }
+ assert.equal((await post('/operation-id',{},'invalid')).status,401);
+ assert.notEqual((await post('/operation-id',{},undefined,false,randomUUID())).status,200);
+});
+
 async function fixture(t,options={}){
  const dir=await mkdtemp(join(tmpdir(),'dombrowser-staged-http-'));
  const secret='staged-http-private-token-'.repeat(3),tokenFile=join(dir,'engine.token');
@@ -31,6 +46,7 @@ async function fixture(t,options={}){
    return reply(200,operationReceipt(operations.get(body.open_operation_id)));
   }
   if(op==='open-status'){
+   if(control.holdStatus){const hold=control.holdStatus;delete control.holdStatus;await hold();}
    const record=operations.get(body.open_operation_id);if(!record)return reply(404,{error:'unknown open operation'});
    const value=operationReceipt(record);if(control.wrongDigest)value.open_payload_digest='f'.repeat(64);
    return reply(200,value);
@@ -99,6 +115,7 @@ async function fixture(t,options={}){
   return {status:res.status,body:await res.json()};
  }
  const initial=await post('/hello',{});assert.equal(initial.status,200);
+ if(options.issueID)return {post};
  const request={openOperationId:options.openOperationId||randomUUID(),url:'https://www.iana.org/domains/reserved',cookies:{},storage:[],mode:'dom',storageVersion:2,storageScope:initial.body.storageScope,origins:[],...tabState};
  if(options.legacy){delete request.storageVersion;delete request.storageScope;delete request.origins;}
  const handoff=await post('/handoff',request);
@@ -149,6 +166,10 @@ test('lost commit response keeps the staged revision and exact state for automat
  assert.equal(failed.status,503);assert.equal(failed.body.code,'return_pending');
  const retry=await f.post('/hello',{},f.returnToken);
  assert.equal(retry.body.returnRevision,hello.body.returnRevision);assert.deepEqual(retry.body.bootstrap,hello.body.bootstrap);
+ const before=f.calls.length;
+ const lease=await f.post('/renew-return',{revision:retry.body.returnRevision,storageScope:retry.body.storageScope},f.returnToken);
+ assert.equal(lease.status,200);assert.equal(lease.body.renewed,true);
+ assert.equal(f.calls.length,before,'renewing the retained copy must not dispatch another native operation');
  assert.equal((await f.post('/complete-return',{revision:retry.body.returnRevision,storageScope:retry.body.storageScope},f.returnToken)).status,200);
  assert.equal(f.calls.filter(c=>c.op==='prepare-return').length,1);
 });
@@ -318,6 +339,21 @@ test('forward handoff abort closes only the staged copy and preserves the exact 
  assert.equal(next.status,200);assert.notEqual(next.body.handoffRevision,prepared.handoffRevision);assert.equal(f.control.alive,true);
  assert.equal((await f.post('/abort-handoff',ack)).status,409,'stale abort must not close a newer staged copy');
  assert.equal(f.control.alive,true);
+});
+
+for(const restart of [false,true])test(`recovery owns the receipt until binding (restart=${restart})`,async t=>{
+ const f=await fixture(t,{forward:true}),record={openOperationId:f.request.openOperationId,revision:f.request.openOperationId,storageScope:f.initial.body.storageScope,stage:'source',url:f.request.url};
+ if(restart)await f.restart();
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();
+ f.control.holdStatus=()=>{entered.resolve();return release.promise};
+ const first=f.post('/recover-handoff',record);
+ await Promise.race([entered.promise,first.then(()=>{throw Error('status was not requested')})]);
+ try{
+  const second=await f.post('/recover-handoff',record);
+  assert.equal(second.status,409);assert.equal(second.body.code,'handoff_busy');
+  if(!restart)assert.equal((await f.post('/abort-handoff',record)).body.code,'handoff_busy');
+ }finally{release.resolve();assert.equal((await first).status,200);}
+ assert.equal((await f.post('/abort-handoff',record)).status,200);
 });
 
 test('forward handoff keeps the same prepared transaction after an uncertain abort',async t=>{
