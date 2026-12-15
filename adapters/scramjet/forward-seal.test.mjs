@@ -62,6 +62,8 @@ function harness(options={}){
   setPhase(p){context.phase=p;},selectTab(){},say(message){context.message=message;},
   releaseLocalScope:async()=>{assert.equal(activationState,'activated','persistent Local backup survives uncertain activation');cleared=true;},location:{replace(){navigated=true;},reload(){context.phase='reloading';}}
  };
+ context.committedReturnCoordinator=null;
+ context.nativeLink=url=>url;
  vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);
  return {run:()=>context.runTransfer('dom'),result:()=>({operationId,version,epoch,removed,cleared,navigated,sourceAtRemoval,stageVersion,serverPhase,asyncComplete,syncComplete,syncHello,asyncHello,activationAttempts,nativeNavigations,aborts,ledgerEvents,forwardRecord:forwardLedger.get('fixture-forward-record'),message:context.message,phase:context.phase,inert:context.root.inert})};
 }
