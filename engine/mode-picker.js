@@ -24,6 +24,14 @@
  const multi=button('settings-multiple-tabs','Несколько вкладок','<span class="mode-label"><span>Несколько вкладок</span><small>Разрешить открытие ссылок в новых вкладках</small></span><span class="settings-switch" aria-hidden="true"></span>');
  multi.hidden=true;multi.setAttribute('role','menuitemcheckbox');
  settings.append(view,multi,tabs,auto);
+ const positions=new Map([['below','Под страницей'],['bottom','Внизу страницы'],['top','Наверху страницы']]);
+ const placement=document.createElement('div');placement.setAttribute('role','group');placement.setAttribute('aria-label','Адресная строка');
+ placement.innerHTML='<div class="mode-heading">Адресная строка</div>';
+ for(const [key,label] of positions){
+  const option=button('position-'+key,label,'<span class="mode-label">'+label+'</span><span class="mode-check" aria-hidden="true">✓</span>');
+  option.setAttribute('role','menuitemradio');option.onclick=()=>{change({position:key});close(true)};placement.append(option);
+ }
+ settings.append(placement);
  const up=button('settings-back','Назад в настройки','<span aria-hidden="true">‹</span><span class="mode-label">Настройки</span>');up.setAttribute('role','menuitem');modes.append(up);
  menu.append(heading,settings,modes);
  const hideButton=button('chrome-hide','Скрыть интерфейс','<span class="mode-label">Скрыть интерфейс</span>'+svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
@@ -45,10 +53,10 @@
  const tabEdge=serverTabs?button('tabs-reveal','Показать вкладки',''):null;
  if(tabEdge){tabEdge.hidden=true;tabEdge.setAttribute('aria-controls','tabbar');body.append(tabEdge);}
  const storageKey='dombrowser:chrome:v1';
- let prefs={tabs:true,fade:true,collapsed:false,x:1,y:1};
+ let prefs=normalized({});
  function normalized(p){
   const coord=(n,d)=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):d;
-  return {tabs:p?.tabs!==false,fade:p?.fade!==false,collapsed:p?.collapsed===true,x:coord(p?.x,1),y:coord(p?.y,1)};
+  return {position:positions.has(p?.position)?p.position:'below',tabs:p?.tabs!==false,fade:p?.fade!==false,collapsed:p?.collapsed===true,x:coord(p?.x,1),y:coord(p?.y,1)};
  }
  try{prefs=normalized(JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{}
  function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
@@ -106,6 +114,8 @@
   }},10000);
  }
  function apply(){
+  body.dataset.addressPosition=prefs.position;
+  for(const key of positions.keys())document.getElementById('position-'+key).setAttribute('aria-checked',String(key===prefs.position));
   body.toggleAttribute('data-tabs-hidden',!prefs.tabs);
   body.toggleAttribute('data-chrome-collapsed',prefs.collapsed);
   tabs.setAttribute('aria-checked',String(prefs.tabs));auto.setAttribute('aria-checked',String(prefs.fade));
@@ -149,7 +159,7 @@
  toggle.onkeydown=e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();open()}};
  view.onclick=()=>page(true);up.onclick=()=>page(false);
  tabs.onclick=()=>{const show=!prefs.tabs;change({tabs:show});if(show)revealTabs();else hideTabStrip()};auto.onclick=()=>change({fade:!prefs.fade});
- hideTabs.onclick=e=>{change({tabs:false});hideTabStrip();if(e.detail===0)(prefs.collapsed?restore:document.querySelector('#address'))?.focus()};
+ hideTabs.onclick=e=>{change({tabs:false});if(e.detail===0)(prefs.collapsed?restore:document.querySelector('#address'))?.focus();hideTabStrip()};
  hideButton.onclick=()=>{close();change({collapsed:true});hideTabStrip();restore.focus()};
  items.forEach(item=>item.addEventListener('click',()=>{if(!item.disabled)close(true)},true));
  menu.addEventListener('keydown',e=>{

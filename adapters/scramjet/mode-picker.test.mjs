@@ -29,7 +29,8 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    assert.equal(await page.locator('#forward').isVisible(),false);
    await toggle.click();
    assert.equal(await menu.isVisible(),true);
-   assert.equal(await menu.getByRole('menuitemradio').count(),0);
+   assert.equal(await menu.locator('[data-mode]:visible').count(),0);
+   assert.equal(await menu.getByRole('group',{name:'Адресная строка'}).getByRole('menuitemradio').count(),3);
    await page.locator('#settings-view-mode').click();
    assert.equal(await menu.getByRole('menuitemradio').count(),3);
    assert.equal(await menu.locator('#mode-scramjet').getAttribute('aria-checked'),'true');
@@ -47,6 +48,7 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    // Timer follows UI activity, not remote page mutations.
    await page.mouse.move(80,80);await page.clock.fastForward(10300);
    assert.equal(await page.locator('body').getAttribute('data-chrome-idle'),'');
+   assert.equal(await nav.evaluate(el=>getComputedStyle(el).opacity),'1');
    await page.mouse.move(460,615);
    await page.waitForFunction(()=>!document.body.hasAttribute('data-chrome-idle'));
    await toggle.click();await page.locator('#settings-tabs').click();
@@ -54,9 +56,9 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    await page.locator('#settings-tabs').click();
    assert.equal(await bar.isVisible(),true);
    await page.keyboard.press('Escape');
-   await page.locator('#tabs-hide').click();
+   await page.locator('#tabs-hide').press('Enter');
    assert.equal(await bar.isVisible(),false);
-   await page.locator('#chrome-hide').click();
+   await toggle.click();await page.locator('#chrome-hide').click();
    assert.equal(await nav.isVisible(),false);assert.equal(await restore.isVisible(),true);
    const start=await restore.boundingBox();
    assert.ok(start.x+start.width>890&&start.y+start.height>620);

@@ -163,7 +163,7 @@ async function transport(req,res,s){
 function chromePreferences(p){
  if(!p||typeof p!=='object')return undefined;
  const coord=n=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):1;
- return {tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
+ return {position:['bottom','top'].includes(p.position)?p.position:'below',tabs:p.tabs!==false,fade:p.fade!==false,collapsed:false,x:coord(p.x),y:coord(p.y)};
 }
 function convertedReturn(url,storage,transfer){
  const result=fromStorageState(url,storage,transfer);

@@ -7,7 +7,7 @@ import {configuredModes,checkedModes,requireMode} from './mode-policy.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const escapeScript=s=>s.replace(/<\/script/gi,'<\\/script');
 // All hosts consume this same generated viewer.
-function modeShell(html,bodyAttrs){
+export function modeShell(html,bodyAttrs){
  return html.replace('<body>','<body '+bodyAttrs+' data-three-modes>')
   .replace(/(<button[^>]+id="mode-(?:scramjet|dom)"[^>]+) hidden>/g,'$1>')
   .replace('title="DOM / экран" aria-label="Переключить DOM и изображение"','title="Экран" aria-label="Экран"');
@@ -55,12 +55,12 @@ export function buildLiveViewer(threeModes=false,options){
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
-  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','widget.js'].map(read).join('\n;\n');
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','widget.js'].map(read).join('\n;\n');
   const css=read('viewer-style.css');
   const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
   const js=asset('js',script),style=asset('css',css);
   writeFileSync(join(dir,js),script);writeFileSync(join(dir,style),css);
-  const html=policyShell(read('widget.html'),['scramjet','dom','pixels']).replace('<style>/* VIEWER_STYLE */</style>','<link rel="stylesheet" href="/static/'+style+'">')
+  const html=policyShell(modeShell(read('widget.html'),'data-server-viewer'),['dom','pixels']).replace('<style>/* VIEWER_STYLE */</style>','<link rel="stylesheet" href="/static/'+style+'">')
    .replace('<script>/* RRWEB_BUNDLE */</script>','<script src="/static/'+js+'"></script>')
    .replace('<script>/* DOM_INPUT_SYNC */</script>','').replace('<script>/* DOM_LIVE_HOST */</script>','').replace('<script>/* DOM_MIRROR_VIEW */</script>','');
   writeFileSync(join(dir,'viewer.html'),html);
