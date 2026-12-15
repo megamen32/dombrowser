@@ -15,7 +15,8 @@ try{token=decodeURIComponent(location.hash.slice(1))}catch{}
 const suppliedToken=token;
 try{
  const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');
- if(!token&&typeof saved?.token==='string'){token=saved.token;rememberedURL=typeof saved.url==='string'?saved.url:'';}
+ if(!token&&typeof saved?.token==='string')token=saved.token;
+ if(token&&token===saved?.token&&typeof saved.url==='string')rememberedURL=saved.url;
  if(token)sessionStorage.setItem(sessionKey,JSON.stringify({token,url:rememberedURL}));
 }catch{}
 history.replaceState(null,'',location.pathname+location.search);
@@ -597,8 +598,48 @@ async function transfer(mode){
 localButton.onclick=()=>{};
 domButton.onclick=()=>void transfer('dom');
 display.onclick=()=>void transfer('pixels');
+function localNodes(snapshot){
+ const nodes=snapshot.nodes.map(({role,name,disabled})=>({role:role==='a'?'link':role,name,clickable:!disabled&&['a','button','link','summary'].includes(role)}));
+ for(const name of snapshot.text.split(/\n/).filter(Boolean))nodes.push({role:'StaticText',name,clickable:false});
+ return nodes;
+}
+async function serveLocalTools(browser){
+ const refs=new WeakMap(),targets=new Map();
+ while(phase==='client'){
+  let command;
+  try{command=await(await api('/local-tool')).json()}catch(error){
+   if(error.status===401||error.status===409)return;
+   await new Promise(resolve=>setTimeout(resolve,1500));continue;
+  }
+  if(!command.id)continue;
+  if(phase!=='client'||committedReturnCoordinator)return;
+  const reply={id:command.id};
+  try{
+   const doc=active.element.contentDocument,url=currentURL().href;
+   if(!doc?.body||doc.readyState==='loading')throw Error();
+   if(command.name==='browser_snapshot'){
+    const snapshot=browser.snapshot(doc);targets.clear();
+    reply.url=url;reply.title=snapshot.title;
+    reply.nodes=localNodes(snapshot).map(({role,name,clickable},i)=>{
+     if(!clickable)return {role,name};
+     const selector=snapshot.nodes[i].selector,el=doc.querySelector(selector);
+     if(!el)return {role,name};
+     const old=refs.get(el),ref=old?.name===name&&old.url===url?old.ref:crypto.randomUUID();
+     refs.set(el,{ref,name,url});
+     targets.set(ref,{el,selector,url,name});return {role,name,ref};
+    });
+   }else if(command.name==='browser_click'){
+    const t=targets.get(command.ref);
+    if(!t||url!==t.url||doc.querySelector(t.selector)!==t.el||!browser.snapshot(doc).nodes.some(n=>n.selector===t.selector&&n.name===t.name&&!n.disabled))throw Error();
+    targets.clear();await browser.localAction(doc,'click',{selector:t.selector});
+   }else throw Error();
+  }catch{reply.failed=true}
+  try{await api('/local-tool',{reply})}catch{ /* Never retry an action after a lost reply. */ }
+ }
+}
 function installWebMCP(){
  const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
+ if(api&&returnSourceSessionId)void serveLocalTools(api);
  if(!api||!context)return;
  const ready=()=>{if(phase!=='client')throw Error('Client does not own this browser session')};
  const find=id=>{ready();const tab=tabs.find(t=>Number(t.id)===id);if(!tab)throw Error('Unknown tab');return tab};
@@ -914,7 +955,7 @@ async function prepareCommittedReturn(data){
   throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
  if(data.transferPhase==='acknowledged'&&!existing){
   if(!validScope(data.destinationScope)||sessionStorage.getItem(returnTabKey(data.openOperationId))!==data.destinationScope)throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
-  return {...data,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
+  return {...data,url:rememberedURL||data.url,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
  }
  const destinationScope=existing?.scope||data.destinationScope||crypto.randomUUID();
  if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId});}

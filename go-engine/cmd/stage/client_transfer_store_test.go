@@ -290,6 +290,10 @@ func TestTransferStoreLocalFinalAckRequiresSourceDisposal(t *testing.T) {
 	if _, err = f.store.Acknowledge(owner, 1, r.FinalDigest, proof); err != nil {
 		t.Fatal(err)
 	}
+	f.reopen()
+	if got, e := f.store.ReturnForSource(r.Source.SessionID, r.Binding); e != nil || got.Phase != "acknowledged" || got.PayloadRetained {
+		t.Fatal("cannot resume acknowledged Local tab", e)
+	}
 }
 
 func TestTransferStorePrivateSingleWriterAndCorruption(t *testing.T) {

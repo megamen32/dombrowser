@@ -744,7 +744,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
    return res.end(await clientAsset(path,file));
   }
-  if(req.method!=='POST'||!['/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
+  if(req.method!=='POST'||!['/local-tool','/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
   if(!localEnabled)return json(res,403,{error:'Local browser mode is disabled',code:'mode_disabled'});
   const s=auth(req);
   if(path==='/hello')res.setHeader('X-DB-Socket-Origin',new URL(mirror).origin);
@@ -790,6 +790,16 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(path==='/cancel-return')return await cancelReturn(req,res,s);
    if(path==='/renew-return')return await renewReturn(req,res,s);
   if(!currentClient(req,res,s))return;
+  if(path==='/local-tool'){
+   const {reply}=await body(req,512*1024);
+   const current=()=>auth(req)===s&&s.instance===instance&&s.phase==='client'&&!s.handoff&&s.committedReturn?.nativeReceipt?.transfer_phase==='acknowledged';
+   if(!current()||!goBackend)return json(res,409,{error:'Local owner unavailable'});
+   let command;
+   try{command=await goBackend.localTool(s.serverId,createHash('sha256').update(s.token).digest('hex'),reply)}
+   catch{return json(res,409,{error:'Local tool unavailable'})}
+   if(!current())return json(res,409,{error:'Local owner changed'});
+   return json(res,200,command);
+  }
   if(path==='/operation-id')return json(res,200,{operationId:`op-${Date.now()}-${randomUUID()}`});
   if(path==='/transport'){if(s.phase==='client'){s.bootstrap=undefined;s.retiredStorageScopes=[];}return transport(req,res,s);}
   return await handoff(req,res,s);

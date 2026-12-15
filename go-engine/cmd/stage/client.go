@@ -54,6 +54,7 @@ func (st *session) canTransferProfile(c viewClaims) bool {
 }
 
 type clientRequest struct {
+	LocalReply                      *localReply                 `json:"local_reply,omitempty"`
 	ControlView                     string                      `json:"control_view"`
 	LocalProfile                    string                      `json:"local_profile"`
 	CommittedStorageTransferVersion int                         `json:"committedStorageTransferVersion"`
@@ -254,6 +255,15 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
+	if op == "local-tool" {
+		cmd, err := s.localExchange(r.Context(), a.SessionID, a.OwnerCapabilityDigest, a.LocalReply)
+		if err != nil {
+			problem(w, 409, err)
+		} else {
+			writeJSON(w, cmd)
+		}
+		return true
+	}
 	if op == "adopt-control" {
 		c, ok := s.claims(a.ControlView)
 		if !ok || c.client || c.Mode != "control" || !s.modes.enabled("scramjet") {

@@ -266,6 +266,9 @@ func (s *stage) prepareCommittedReturnHTTP(w http.ResponseWriter, st *session, a
 	}
 	payload := transferJSON(map[string]any{"url": p.URL, "return_token": p.Token, "storageState": p.State, "sessionStorage": p.SessionStorage, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
 	source := transferNativeCopy{SessionID: a.SessionID, InstanceID: s.transferInstance, OperationID: st.openOperationID}
+	if st.localEligible {
+		source.Profile, source.StartURL = st.profile, st.startURL
+	}
 	r, err := s.transfers.Prepare(owner.ID, "to-local", owner.Binding, payload, source)
 	if err != nil {
 		err = errors.Join(err, st.cancelReturn(p))

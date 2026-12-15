@@ -46,6 +46,8 @@ type transferOwner struct {
 	Binding              transferBinding
 }
 type transferNativeCopy struct {
+	Profile         string `json:"profile,omitempty"`
+	StartURL        string `json:"start_url,omitempty"`
 	OperationID     string `json:"operation_id,omitempty"`
 	SessionID       string `json:"session_id,omitempty"`
 	ActivationToken string `json:"activation_token,omitempty"`
@@ -938,7 +940,7 @@ func (s *transferStore) ReturnForSource(id string, binding transferBinding) (tra
 	}
 	var found *transferRecord
 	for _, r := range s.catalog.Records {
-		if r.Direction == "to-local" && r.Source.SessionID == id && transferBindingEqual(r.Binding, binding) && r.Phase != "aborted" && r.Phase != "acknowledged" {
+		if r.Direction == "to-local" && r.Source.SessionID == id && transferBindingEqual(r.Binding, binding) && r.Phase != "aborted" {
 			if found != nil {
 				return transferRecord{}, transferFailure(409, "source has ambiguous return operations")
 			}

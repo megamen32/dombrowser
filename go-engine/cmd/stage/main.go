@@ -68,6 +68,8 @@ type stage struct {
 	engine              *engine.Engine
 	sessions            map[string]*session
 	localProfiles       map[string]localProfileLease
+	localCalls          map[string]*localCall
+	localWake           chan struct{}
 	openCleanup         map[string]*session // unpublished failed contexts; still charged in pending
 	pending             int
 	pendingMCP          int
@@ -970,6 +972,9 @@ func main() {
 		st.pool.transferJournalID = transfers.JournalID()
 	}
 	st.profiles = newProfileStore(os.Getenv)
+	if transfers != nil {
+		st.localProfiles = recoveredProfiles(transfers.catalog.Records, time.Now())
+	}
 	if *sitesPath == "" {
 		*sitesPath = filepath.Join(filepath.Dir(*fixture), "sites.json")
 	}

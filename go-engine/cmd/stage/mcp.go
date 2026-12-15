@@ -446,6 +446,11 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	if name == "browser_wait" {
 		return s.waitTool(ctx, a)
 	}
+	if a.boundSite == "" && a.SessionID != "" && (name == "browser_snapshot" || name == "browser_click") {
+		if v, err := s.localTool(ctx, name, a); v != nil || err != nil {
+			return v, err
+		}
+	}
 	st, err := s.lockMCP(a.SessionID)
 	if err != nil {
 		return nil, err
