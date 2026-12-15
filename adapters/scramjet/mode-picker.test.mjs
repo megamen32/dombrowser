@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {buildClientViewer,buildLiveViewer} from '../../engine/viewer-bundle.mjs';
 
-test('shared settings, nested modes, idle transparency, collapsible draggable chrome and tab visibility',{timeout:45000},async()=>{
+test('shared settings, nested modes, edge auto-hide, collapsible draggable chrome and tab visibility',{timeout:45000},async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
  try{
   const page=await browser.newPage({viewport:{width:920,height:650}});
@@ -49,6 +49,7 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    await page.mouse.move(80,80);await page.clock.fastForward(10300);
    assert.equal(await page.locator('body').getAttribute('data-chrome-idle'),'');
    assert.equal(await nav.isVisible(),false);
+   assert.equal(await page.locator('.foot').isVisible(),false);
    assert.equal((await page.locator('#surface').boundingBox()).height,650);
    await page.mouse.move(460,648);
    await page.waitForFunction(()=>!document.body.hasAttribute('data-chrome-idle'));
