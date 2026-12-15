@@ -57,7 +57,7 @@ export async function resolvePublic(host,lookupFn=lookup,allowPrivate=process.en
 }
 // Opens a raw TCP stream to the destination, directly or as an HTTP CONNECT
 // tunnel through the upstream egress.
-function dialTunnel(addr,port){
+export function dialTunnel(addr,port){
   const via=upstream();
   return new Promise((resolve,reject)=>{
     const direct=!(addr.upstream&&via);

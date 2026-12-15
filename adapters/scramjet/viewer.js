@@ -186,14 +186,28 @@ document.querySelector('#tab-close').onclick=()=>{if(phase==='client')closeTab()
 const encode=bytes=>{let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s)};
 const decode=s=>JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0))));
 const headers={'Content-Type':'application/json','Authorization':'Client '+token,'X-Client-Instance':instance};
+let socketOrigin;
+const localSockets=new Set();
 async function api(path,data={},signal){
  const r=await fetch(path,{method:'POST',headers,body:JSON.stringify(data),signal,cache:'no-store'});
+ if(path==='/hello'&&r.ok)socketOrigin=r.headers.get('X-DB-Socket-Origin');
  if(!r.ok){if(r.status===401&&!returnSourceSessionId&&!readForwardRecord()&&!readCommittedPointer())try{const saved=JSON.parse(sessionStorage.getItem(sessionKey)||'null');if(saved?.token===token)sessionStorage.removeItem(sessionKey)}catch{}const message=await r.json().catch(()=>({}));throw Object.assign(Error(message.error||'HTTP '+r.status),{status:r.status,code:message.code,...(validScope(message.retiredStorageScope)?{retiredStorageScope:message.retiredStorageScope}:{})})}
  return r;
 }
 const transport={ready:true,async init(){},
- connect(_url,_protocols,_headers,_open,_message,_close,onerror){
-  queueMicrotask(()=>onerror('WebSocket пока не поддерживается клиентским режимом'));return [()=>{},()=>{}];
+ connect(url,protocols,siteHeaders,open,message,close,onerror){
+  if(phase!=='client'||!socketOrigin||!['ws:','wss:'].includes(url.protocol)){
+   queueMicrotask(()=>onerror('WebSocket unavailable for this session'));return [()=>{},()=>{}];
+  }
+  const ws=new WebSocket(socketOrigin.replace(/^http/,'ws')+'/view-api/ws',['local-v1','client.'+token,'instance.'+instance]);
+  localSockets.add(ws);ws.binaryType='arraybuffer';let connected=false;
+  ws.onopen=()=>ws.send(JSON.stringify({url:url.href,protocols,headers:siteHeaders}));
+  ws.onmessage=event=>{
+   if(connected)return message(event.data);
+   const hello=JSON.parse(event.data);connected=true;open(hello.protocol,'');
+  };
+  ws.onclose=event=>{localSockets.delete(ws);if(!connected)onerror('WebSocket handshake failed');else close(event.code,event.reason)};
+  return [data=>ws.send(data),(code,reason)=>ws.close(code,reason)];
  },
  async request(url,method,body,requestHeaders,signal){
   if(phase!=='client'&&!committedNetworkOwner?.permitsTransport)throw Error('Клиент больше не управляет страницей');
@@ -418,6 +432,7 @@ async function transferCommitted(mode){
  }
 }
 async function transfer(mode){
+ if(localSockets.size){say('Завершите активное соединение перед переключением режима.',true);return;}
  if(committedReturnCoordinator){say('Завершается восстановление страницы. Повторите переключение через несколько секунд.',true);return;}
  if(!modeAllowed(mode)||!modeAllowed('scramjet')){say('Этот режим отключён в приложении.',true);return;}
  if(committedStorageTransferVersion===1)return transferCommitted(mode);

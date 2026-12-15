@@ -5,11 +5,12 @@ import {encodeViewerFrame} from './viewer-wire.mjs';
 
 export const VIEW_PROTOCOL='dombrowser-v1';
 function reject(socket,status){socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');}
-export function attachViewerSocket(server,{claimsOf,validate,observe,acquire,release,publicBase,host,now}){
+export function attachViewerSocket(server,{claimsOf,validate,observe,acquire,release,publicBase,host,now,localSocket}){
   const wss=new WebSocketServer({noServer:true,maxPayload:1024,perMessageDeflate:false,
     handleProtocols:protocols=>protocols.has(VIEW_PROTOCOL)?VIEW_PROTOCOL:false});
   const expected=publicBase?new URL(publicBase).origin:null;
   server.on('upgrade',(req,socket,head)=>{
+    if(localSocket&&req.headers['sec-websocket-protocol']?.startsWith('local-v1,'))return localSocket(req,socket,head);
     socket.on('error',()=>socket.destroy());
     if(req.url!=='/view-api/ws'||(host&&req.headers.host!==host))return reject(socket,'404 Not Found');
     try{

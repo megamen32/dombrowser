@@ -8,6 +8,7 @@ import {randomBytes,randomUUID,createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {socketBridge} from './socket.mjs';
 import {publicProxy,closePublicProxy,parseWebURL,resolvePublic} from '../../engine/public-proxy.mjs';
 import {buildClientViewer} from '../../engine/viewer-bundle.mjs';
 import {recentSites} from '../../engine/home.mjs';
@@ -643,6 +644,7 @@ async function handoffGo(req,res,s){
  }finally{s.handoff=false}
 }
 async function handoff(req,res,s){
+ if(s.sockets?.size)return json(res,409,{error:'Close active WebSockets before handoff',code:'handoff_requests'});
  if(!goBackend)return json(res,403,{error:'Local handoff requires a deferred Go backend',code:'handoff_backend_unavailable'});
  if(!handoffEnabled)return json(res,503,{error:'Server handoff is not enabled yet'});
  if(goBackend)return handoffGo(req,res,s);
@@ -738,6 +740,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(req.method!=='POST'||!['/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
   if(!localEnabled)return json(res,403,{error:'Local browser mode is disabled',code:'mode_disabled'});
   const s=auth(req);
+  if(path==='/hello')res.setHeader('X-DB-Socket-Origin',new URL(mirror).origin);
   const instance=req.headers['x-client-instance'];
   if(typeof instance!=='string'||!/^[a-f0-9-]{36}$/.test(instance))return json(res,400,{error:'Invalid client instance'});
    if(path==='/recover-handoff')return await recoverHandoff(req,res);
@@ -830,7 +833,9 @@ await mkdir(new URL('.', 'file://'+controlPath).pathname,{recursive:true,mode:0o
 await unlink(controlPath).catch(e=>{if(e.code!=='ENOENT')throw e});
 await new Promise((resolve,reject)=>control.once('error',reject).listen(controlPath,resolve));
 await chmod(controlPath,0o600);
-live?.attach(server,serverOnly?clientHost:mirrorHost);
+const localSocket=localEnabled&&socketBridge({origin:new URL(base).origin,host:mirrorHost,sessions});
+if(live)live.attach(server,serverOnly?clientHost:mirrorHost,localSocket);
+else if(localSocket)server.on('upgrade',localSocket);
 await new Promise((resolve,reject)=>server.once('error',reject).listen(port,bindAddress,resolve));
 console.log(serverOnly?'Server browser viewer listening on loopback; separate resource origin configured':'Client-first viewer listening on loopback; separate mirror origin configured');
 let stopping=false;

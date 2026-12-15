@@ -474,10 +474,11 @@ export async function createGoBackend({
     return proxy(req,res,pathname+query,raw);
    }catch(e){if(!res.headersSent)json(res,[400,403,503].includes(e.status)?e.status:409,{error:String(e.message).slice(0,300),...(['unsupported_client_storage','mode_disabled','invalid_mode'].includes(e.code)?{code:e.code}:{})});else res.end();return true;}
   },
-  attach(server,host){
+  attach(server,host,localSocket){
    const expected=publicBase?new URL(publicBase).origin:null;
    const reject=(socket,status)=>socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
    server.on('upgrade',async(req,socket,head)=>{
+    if(localSocket&&req.headers['sec-websocket-protocol']?.startsWith('local-v1,'))return localSocket(req,socket,head);
     socket.on('error',()=>socket.destroy());
     if(req.url!=='/view-api/ws'||(host&&req.headers.host!==host))return reject(socket,'404 Not Found');
     try{

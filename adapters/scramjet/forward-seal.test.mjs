@@ -62,6 +62,7 @@ function harness(options={}){
   setPhase(p){context.phase=p;},selectTab(){},say(message){context.message=message;},
   releaseLocalScope:async()=>{assert.equal(activationState,'activated','persistent Local backup survives uncertain activation');cleared=true;},location:{replace(){navigated=true;},reload(){context.phase='reloading';}}
  };
+ context.localSockets=new Set();
  context.committedReturnCoordinator=null;
  context.nativeLink=url=>url;
  vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);

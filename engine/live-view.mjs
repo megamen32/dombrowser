@@ -88,7 +88,7 @@ export function createLiveView({secret,owner,publicBase=process.env.DOM_MIRROR_P
       return true;
     }
   }
-  const attach=(server,host)=>attachViewerSocket(server,{
+  const attach=(server,host,localSocket)=>attachViewerSocket(server,{localSocket,
     claimsOf:token=>verifyViewToken(key,token,now()),validate:id=>validateSession(owner,id),
     observe:(id,signal,send)=>observeMirror(owner,id,undefined,signal,send),
     acquire:()=>{if(streams>=MAX_STREAMS)return false;streams++;return true;},release:()=>{streams--;},publicBase,host,now

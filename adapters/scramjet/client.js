@@ -7,9 +7,14 @@ let controller,frame,phase='initializing',inFlight=0,fixtureOrigin;
 const show=s=>{output.textContent=s;document.body.dataset.phase=phase};
 const transport={
  ready:true,async init(){},
- connect(_url,_protocols,_headers,_open,_message,_close,onerror){
-  queueMicrotask(()=>onerror('WebSockets are outside this experiment'));
-  return [()=>{},()=>{}];
+ connect(url,protocols,_headers,open,message,close,onerror){
+  if(phase!=='client'||url.origin!==fixtureOrigin.replace(/^http/,'ws')){
+   queueMicrotask(()=>onerror('Invalid fixture origin'));return [()=>{},()=>{}];
+  }
+  const ws=new WebSocket(url,protocols);ws.binaryType='arraybuffer';inFlight++;
+  ws.onopen=()=>open(ws.protocol,ws.extensions);ws.onmessage=e=>message(e.data);
+  ws.onerror=()=>onerror('Fixture connection failed');ws.onclose=e=>{inFlight--;close(e.code,e.reason)};
+  return [data=>ws.send(data),(code,reason)=>ws.close(code,reason)];
  },
  async request(url,method,body,headers,signal){
   if(phase!=='client')throw Error('Client no longer owns browser');
