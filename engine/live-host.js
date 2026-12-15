@@ -44,7 +44,8 @@
  }
  async function request(path,body,signal){
   const usedToken=token;
-  const r=await fetch(path,{method:'POST',headers:viewHeaders(),body:JSON.stringify(body),signal,cache:'no-store'});
+  const send=path==='/view-api/hello'&&!signal?launchRequest:fetch;
+  const r=await send(path,{method:'POST',headers:viewHeaders(),body:JSON.stringify(body),signal,cache:'no-store'});
   if([401,404,410].includes(r.status)){
    if(usedToken===token)unavailable('Сеанс завершён или ссылка просмотра истекла. Начни новый сеанс.');
    throw Error('Ссылка просмотра недействительна или истекла');
@@ -57,12 +58,12 @@
   for(let attempt=0;;attempt++){
    let response;
    try{response=await fetch(path,options);}
-   catch(e){if(e.name!=='TypeError'||options.signal.aborted||attempt>=2)throw e;}
+   catch(e){if(e.name!=='TypeError'||options.signal?.aborted||attempt>=2)throw e;}
    const delay=retryDelay(response?.status??503,attempt);
    if(!delay)return response;
-   showLauncher('Подключаемся к браузеру…');
+   if(path!=='/view-api/hello')showLauncher('Подключаемся к браузеру…');
    await new Promise(resolve=>setTimeout(resolve,delay));
-   options.signal.throwIfAborted();
+   options.signal?.throwIfAborted();
   }
  }
  async function ensureGrant(signal,renew=false){

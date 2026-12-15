@@ -80,6 +80,11 @@ test('Airlock shortcut navigates only on user click, never during warmup',async(
  const f=fixture({savedGrant:'saved-private'});await tick();assert.equal(f.calls.filter(q=>q.path==='/view-api/rpc').length,0);
  f.home.querySelector('.home-grid').children[0].onclick();await tick();assert.equal(f.calls.at(-1).body.arguments.url,'https://airlockrun.ru/');
 });
+test('network change during mirror attach retries only the same View',async()=>{
+ const f=fixture({savedView:'existing-view',publicLaunch:false,respond:(_,n)=>{if(n===1)throw TypeError('Failed to fetch');}});await tick();
+ assert.deepEqual(f.calls.map(q=>[q.path,q.headers.Authorization]),Array(2).fill(['/view-api/hello','View existing-view']));
+ assert.equal(f.notifications.at(-1).params.structuredContent.session_id,'native-one');
+});
 test('View capability refresh remains independent of the launcher',async()=>{
  const f=fixture({savedView:'existing-view'});await tick();assert.equal(f.calls.length,1);assert.equal(f.calls[0].path,'/view-api/hello');assert.equal(f.calls[0].headers.Authorization,'View existing-view');assert.equal(f.notifications.at(-1).params.structuredContent.session_id,'native-one');
 });
