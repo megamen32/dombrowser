@@ -156,7 +156,7 @@ export async function createGoBackend({
    // Retain the exact disposal receipt so a lost public ACK is idempotent.
    return {session_id:id,activation_state:'aborted',closed:true};
   }
- function request(action,payload={},timeout=30000,preparedRaw,nativeInstanceId=''){
+ function request(action,payload={},timeout=30000,preparedRaw,nativeInstanceId='',signal){
   if(stopped)return Promise.reject(engineError());
   if(['open','finalize-transfer','prepare-return','retire-return','final-return','ack-final-return','commit-return','renew-return','cancel-return'].includes(action))requireMode(effectiveModes,'scramjet');
   if(['open','finalize-transfer','open-server'].includes(action))nativeMode(effectiveModes,payload.mode);
@@ -169,7 +169,7 @@ export async function createGoBackend({
    let done=false,q;
    const finish=(error,value)=>{if(done)return;done=true;clearTimeout(deadline);if(error)reject(error);else resolve(value);};
    const deadline=setTimeout(()=>{q?.destroy();finish(engineError());},timeout);deadline.unref?.();
-   q=client.request(backend,{path:'/internal/client/'+action,method:'POST',agent,
+   q=client.request(backend,{path:'/internal/client/'+action,method:'POST',agent,signal,
     headers:{Authorization:'Engine '+secret,'Content-Type':'application/json','Content-Length':raw.length,...(nativeInstanceId?{'X-DOMBrowser-Worker-Instance':nativeInstanceId}:{})}},res=>{
     const chunks=[];let size=0;
     res.on('data',part=>{size+=part.length;if(size>responseLimit){res.destroy();q.destroy();finish(engineError());}else chunks.push(part);});
@@ -607,7 +607,7 @@ export async function createGoBackend({
  }):null;
  return {
   live,resourceOrigin,committed,committedReturn,prepareServerLaunch,openServer,recoverServerOpen,abortServerOpen,launcher,
-  localTool(session_id,owner_capability_digest,local_reply){return request('local-tool',{session_id,owner_capability_digest,local_reply});},
+  localTool(session_id,owner_capability_digest,local_reply,signal){return request('local-tool',{session_id,owner_capability_digest,local_reply},30000,undefined,'',signal);},
   async adoptControl(control_view){
    const value=await request('adopt-control',{control_view});
    const {session_id:id,local_profile:localProfile,expires}=value;

@@ -254,6 +254,10 @@ async function recoverCommittedReturnClient(req,res,s,data){
  if(s&&s.instance!==instance&&s.inFlight)return json(res,409,{error:'Previous return client is still busy',code:'return_busy'});
  try{
   const value=await goBackend.committedReturn.recover(id);
+  if(value.transfer_phase==='acknowledged'&&data.destinationScope!==value.destination_scope){
+   return json(res,200,committedReturnReceipt({serverId:id,committedReturn:{nativeReceipt:value},phase:'client'}));
+  }
+  s?.toolPoll?.abort();
   s=adoptCommittedReturn(id,value,s);s.instance=instance;
   return json(res,200,committedReturnReceipt(s));
  }catch(error){return json(res,503,{error:'Committed return recovery is pending; retained data is unchanged',code:error.code||'committed_transfer_pending'});}
@@ -794,9 +798,12 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    const {reply}=await body(req,512*1024);
    const current=()=>auth(req)===s&&s.instance===instance&&s.phase==='client'&&!s.handoff&&s.committedReturn?.nativeReceipt?.transfer_phase==='acknowledged';
    if(!current()||!goBackend)return json(res,409,{error:'Local owner unavailable'});
+   const poll=new AbortController();
+   if(!reply){s.toolPoll?.abort();s.toolPoll=poll;res.once('close',()=>poll.abort())}
    let command;
-   try{command=await goBackend.localTool(s.serverId,createHash('sha256').update(s.token).digest('hex'),reply)}
+   try{command=await goBackend.localTool(s.serverId,createHash('sha256').update(s.token).digest('hex'),reply,poll.signal)}
    catch{return json(res,409,{error:'Local tool unavailable'})}
+   finally{if(s.toolPoll===poll)delete s.toolPoll}
    if(!current())return json(res,409,{error:'Local owner changed'});
    return json(res,200,command);
   }

@@ -955,10 +955,12 @@ async function prepareCommittedReturn(data){
   throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
  if(data.transferPhase==='acknowledged'&&!existing){
   if(!validScope(data.destinationScope)||sessionStorage.getItem(returnTabKey(data.openOperationId))!==data.destinationScope)throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
-  return {...data,url:rememberedURL||data.url,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
+  const resumed=await(await api('/hello',{returnSourceSessionId,destinationScope:data.destinationScope})).json();
+  if(resumed.openOperationId!==data.openOperationId||resumed.destinationScope!==data.destinationScope||resumed.transferPhase!=='acknowledged')throw Error('Сменился владелец страницы');
+  return {...resumed,url:rememberedURL||resumed.url,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
  }
  const destinationScope=existing?.scope||data.destinationScope||crypto.randomUUID();
- if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId});}
+ if(existing){instance=existing.owner;headers['X-Client-Instance']=instance;await api('/hello',{returnSourceSessionId,destinationScope});}
  committedReturnCoordinator=committedReturnRuntime.createCommittedReturn({journal:committedJournal,api:returnAPI,operationId:data.openOperationId,owner:instance,scope:destinationScope});
  const record=await committedReturnCoordinator.prepare(data);
  sessionStorage.setItem(returnTabKey(data.openOperationId),record.scope);
