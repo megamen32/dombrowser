@@ -17,6 +17,18 @@ import (
 
 func (t *Tab) MicrophoneRequests() uint64 { return t.microphoneRequests.Load() }
 
+func (t *Tab) PaintLayout(raw json.RawMessage) (json.RawMessage, error) {
+	var rendered json.RawMessage
+	err := t.withTab(func() error {
+		return t.run(chromedp.Func(func(ctx context.Context, c *chromedp.Target) error {
+			var err error
+			rendered, err = evalPageJSON(ctx, c, `(()=>{const nodes=`+string(raw)+`;document.body.style.cssText='margin:0;overflow:hidden;background:white';document.body.replaceChildren(...nodes.map(({text,style})=>{const el=document.createElement('div');el.style.cssText=style;el.textContent=text;return el}));return Array.from(document.body.children,el=>({text:el.textContent,style:el.style.cssText}))})()`)
+			return err
+		}))
+	})
+	return rendered, err
+}
+
 type TabInfo struct {
 	URL        string `json:"url"`
 	Title      string `json:"title"`

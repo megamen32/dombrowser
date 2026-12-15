@@ -45,6 +45,7 @@ type returnReceipt struct {
 	expires time.Time
 }
 type localProfileLease struct {
+	renderer                          string
 	profile, start, operation, source string
 	until                             time.Time
 }
@@ -54,6 +55,7 @@ func (st *session) canTransferProfile(c viewClaims) bool {
 }
 
 type clientRequest struct {
+	LiveFrame                       *liveFrame                  `json:"live_frame,omitempty"`
 	LocalReply                      *localReply                 `json:"local_reply,omitempty"`
 	ControlView                     string                      `json:"control_view"`
 	LocalProfile                    string                      `json:"local_profile"`
@@ -255,6 +257,10 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
+	if op == "live-view" {
+		s.liveView(w, a)
+		return true
+	}
 	if op == "resume-profile" {
 		lease, err := s.detachLocalProfile(a.SessionID, a.OwnerCapabilityDigest)
 		if err != nil {

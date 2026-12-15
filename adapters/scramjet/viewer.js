@@ -207,7 +207,7 @@ const transport={ready:true,async init(){},
    if(connected)return message(event.data);
    const hello=JSON.parse(event.data);connected=true;open(hello.protocol,'');
   };
-  ws.onclose=event=>{localSockets.delete(ws);if(!connected)onerror('WebSocket handshake failed');else close(event.code,event.reason)};
+  ws.onclose=event=>{localSockets.delete(ws);if(!localSockets.size&&liveStop)restoreLiveSource();if(!connected)onerror('WebSocket handshake failed');else close(event.code,event.reason)};
   return [data=>ws.send(data),(code,reason)=>ws.close(code,reason)];
  },
  async request(url,method,body,requestHeaders,signal){
@@ -433,7 +433,7 @@ async function transferCommitted(mode){
  }
 }
 async function transfer(mode){
- if(localSockets.size){say('Завершите активное соединение перед переключением режима.',true);return;}
+ if(localSockets.size){await presentLive(mode);return;}
  if(committedReturnCoordinator){say('Завершается восстановление страницы. Повторите переключение через несколько секунд.',true);return;}
  if(!modeAllowed(mode)||!modeAllowed('scramjet')){say('Этот режим отключён в приложении.',true);return;}
  if(committedStorageTransferVersion===1)return transferCommitted(mode);
@@ -595,7 +595,25 @@ async function transfer(mode){
   clearForward();resume(unsupportedMessage(e));
  }
 }
-localButton.onclick=()=>{};
+localButton.onclick=()=>{if(liveStop)restoreLiveSource()};
+let liveStop;
+function liveMode(mode){
+ for(const b of [localButton,domButton,display]){b.setAttribute('aria-pressed',String(b.dataset.mode===mode));b.setAttribute('aria-busy','false')}
+}
+function restoreLiveSource(){
+ liveStop?.();liveStop=null;liveMode('scramjet');say('Клиент управляет браузером');
+}
+async function presentLive(mode){
+ if(phase!=='client'||!active||!modeAllowed(mode)||committedReturnCoordinator)return;
+ if(!returnSourceSessionId){say('Активное соединение остаётся на устройстве.',true);return}
+ const {presentationRoute,startPresentation}=await import('/live-presentation.mjs');
+ if(presentationRoute(mode,localSockets.size)!=='mirror'||phase!=='client')return;
+ restoreLiveSource();
+ (mode==='dom'?domButton:display).setAttribute('aria-busy','true');
+ liveStop=startPresentation({source:active.element,root,mode,request:api,
+  ready(){liveMode(mode);say('Звонок на устройстве · '+(mode==='dom'?'DOM':'Экран'))},
+  failed(){restoreLiveSource();say('Не удалось отобразить страницу. Звонок остался на устройстве.',true)}});
+}
 domButton.onclick=()=>void transfer('dom');
 display.onclick=()=>void transfer('pixels');
 function localNodes(snapshot){

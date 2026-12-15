@@ -46,6 +46,7 @@ const live=goBackend?.live||(legacyNative?(await import('../../engine/live-view.
 const root=new URL('.',import.meta.url);
 const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
+ ['/live-presentation.mjs',['live-presentation.mjs','text/javascript; charset=utf-8']],
  ['/storage-transfer.js',['../../engine/storage-transfer.js','text/javascript; charset=utf-8']],
  ['/storage-bridge.js',['storage-bridge.js','text/javascript; charset=utf-8']],
  ['/committed-transfer.mjs',['committed-transfer.mjs','text/javascript; charset=utf-8']],
@@ -722,6 +723,13 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    return json(res,404,{error:'Unknown mirror route'});
   }
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
+  if(localEnabled&&goBackend&&path==='/live-view'&&req.method==='POST'){
+   const s=auth(req),data=await body(req,1024*1024);
+   if(!s||s.phase!=='client'||!s.sockets?.size||s.handoff||s.painting||s.instance!==req.headers['x-client-instance']||s.committedReturn?.nativeReceipt?.transfer_phase!=='acknowledged')return json(res,409,{error:'Live source unavailable'});
+   s.painting=true;
+   try{return json(res,200,await goBackend.liveView(s.serverId,createHash('sha256').update(s.token).digest('hex'),data))}
+   finally{s.painting=false}
+  }
   if(!serverOnly&&goBackend&&localEnabled&&path==='/view-api/return-client'&&req.method==='POST'){
    const control=/^View ([\w.-]+)$/.exec(req.headers.authorization||'')?.[1];
    if(!control||req.headers.origin!==new URL(base).origin)return json(res,403,{error:'Control viewer required'});
