@@ -29,7 +29,10 @@ test('console records one click, its rejection and a subsequent dialog without c
   await p.click('#mode-toggle');await p.click('#settings-debug');
   await p.keyboard.press('Escape');
   await p.frameLocator('#surface iframe').locator('svg').click();
-  await p.frameLocator('#surface iframe').locator('body').evaluate(el=>el.insertAdjacentHTML('beforeend','<div role="dialog">private-name</div>'));
+  const frame=p.frameLocator('#surface iframe');
+  await frame.locator('body').evaluate(el=>el.insertAdjacentHTML('beforeend',`<style>@keyframes enter {from{transform:translateY(100%)}to{transform:none}}</style>
+   <div role="dialog" style="position:fixed;bottom:0;animation:enter .1s both">private-name</div>`));
+  await frame.getByRole('dialog').click({trial:true});
   await p.click('#mode-toggle');await p.click('#open-console');
   await p.context().grantPermissions(['clipboard-read','clipboard-write']);
   await p.click('#copy-console');
