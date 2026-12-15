@@ -102,26 +102,27 @@ type Session struct {
 func (s *Session) Public() bool { return s.public }
 
 type Tab struct {
-	committedCreated bool
-	session          *Session
-	rewriter         *resourceRewriter
-	helperOwner      *helperOwner
-	bootstrap        *popupBootstrap
-	activity         tabActivity
-	sessionStorage   *tabSessionStorage
-	lifecycleOnce    sync.Once
-	lifecycle        *tabLifecycle
-	frames           *frameRegistry
-	assetCapture     *resourceCapture
-	ctx              context.Context
-	cancel           func()
-	mirror           history
-	lastRefresh      time.Time
-	recorderQueue    *recorderQueue
-	nativeMedia      map[int64]nativeMediaReady
-	resourceToken    string
-	assetSlots       chan struct{}
-	width, height    int64
+	microphoneRequests atomic.Uint64
+	committedCreated   bool
+	session            *Session
+	rewriter           *resourceRewriter
+	helperOwner        *helperOwner
+	bootstrap          *popupBootstrap
+	activity           tabActivity
+	sessionStorage     *tabSessionStorage
+	lifecycleOnce      sync.Once
+	lifecycle          *tabLifecycle
+	frames             *frameRegistry
+	assetCapture       *resourceCapture
+	ctx                context.Context
+	cancel             func()
+	mirror             history
+	lastRefresh        time.Time
+	recorderQueue      *recorderQueue
+	nativeMedia        map[int64]nativeMediaReady
+	resourceToken      string
+	assetSlots         chan struct{}
+	width, height      int64
 }
 
 type Snapshot struct {

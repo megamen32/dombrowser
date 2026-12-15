@@ -176,7 +176,7 @@ export async function createGoBackend({
     res.once('error',()=>finish(engineError()));res.once('aborted',()=>finish(engineError()));
     res.once('end',()=>{
      const responseBody=Buffer.concat(chunks).toString('utf8');
-     if(action==='prepare-return'&&res.statusCode===409&&responseBody.includes('browser execution changed during storage transfer'))return finish(Object.assign(engineError(409),{code:'startup_busy'}));
+     if(action==='prepare-return'&&res.statusCode===409&&(responseBody.includes('browser execution changed during storage transfer')||payload.committedStorageTransferVersion===1&&/page requests are still active|the page still has active writes/.test(responseBody)))return finish(Object.assign(engineError(409),{code:'startup_busy'}));
      if(process.env.DOM_CST_DEBUG==='1'&&(committedActions.has(action)||payload.committedStorageTransferVersion===1))try{
       const value=JSON.parse(responseBody),diagnostic={component:'committed-private',action,status:res.statusCode};
       for(const field of ['code','transfer_phase','transfer_revision','final_generation','pending','native_copy_available','storage_verified','activation_state','alive','source_retired','source_closed','closed'])if(value[field]!==undefined)diagnostic[field]=value[field];

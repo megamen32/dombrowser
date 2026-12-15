@@ -301,6 +301,8 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 	case *runtime.EventBindingCalled:
 		if p.Name == mirrorBinding {
 			t.acceptRecorderBinding(ref, p)
+		} else if p.Name == "__domBrowserDevice" && ref == h.main && p.Payload == "microphone" {
+			t.microphoneRequests.Add(1)
 		} else if p.Name == viewerFocusBinding && ref == h.main && (p.Payload == "0" || p.Payload == "1") {
 			t.session.nativeTabFocus(t, p.Payload == "1")
 		}
@@ -403,6 +405,9 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 	}
 	script := lifecycleSource(recorder)
 	if t.session.public && t.session.sessionStorageVersion != 0 {
+		if _, err := cdp.Call(ctx, c, runtime.AddBinding, runtime.AddBindingParams{Name: "__domBrowserDevice"}); err != nil {
+			return err
+		}
 		// A service worker can keep writing after the page is frozen and cannot move to Local.
 		script = "delete Navigator.prototype.serviceWorker;\n" + responseDrain + "\n" + script
 	}

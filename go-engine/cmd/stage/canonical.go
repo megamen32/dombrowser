@@ -161,26 +161,27 @@ type canonicalPixels struct {
 	Full     bool              `json:"full"`
 }
 type canonicalFrame struct {
-	AllowedModes     []string          `json:"allowedModes"`
-	SessionID        string            `json:"session_id"`
-	Generation       uint64            `json:"generation"`
-	URL              string            `json:"url"`
-	Cursor           int               `json:"cursor"`
-	Reset            bool              `json:"reset"`
-	More             bool              `json:"more"`
-	Events           []json.RawMessage `json:"events"`
-	EventsGzip       string            `json:"events_gz,omitempty"`
-	ActiveTab        string            `json:"active_tab"`
-	TabPolicy        string            `json:"tab_policy,omitempty"`
-	Tabs             []viewTab         `json:"tabs"`
-	Viewport         viewPort          `json:"viewport"`
-	Pixels           canonicalPixels   `json:"pixels"`
-	DisplayRevision  uint64            `json:"display_revision"`
-	ResourceOrigin   string            `json:"resourceOrigin,omitempty"`
-	Fallback         bool              `json:"fallback,omitempty"`
-	FallbackReason   string            `json:"fallback_reason,omitempty"`
-	NativeMedia      bool              `json:"native_media,omitempty"`
-	ResourceRevision uint64            `json:"resourceRevision,omitempty"`
+	AllowedModes       []string          `json:"allowedModes"`
+	SessionID          string            `json:"session_id"`
+	Generation         uint64            `json:"generation"`
+	URL                string            `json:"url"`
+	Cursor             int               `json:"cursor"`
+	Reset              bool              `json:"reset"`
+	More               bool              `json:"more"`
+	Events             []json.RawMessage `json:"events"`
+	EventsGzip         string            `json:"events_gz,omitempty"`
+	ActiveTab          string            `json:"active_tab"`
+	TabPolicy          string            `json:"tab_policy,omitempty"`
+	Tabs               []viewTab         `json:"tabs"`
+	Viewport           viewPort          `json:"viewport"`
+	Pixels             canonicalPixels   `json:"pixels"`
+	DisplayRevision    uint64            `json:"display_revision"`
+	ResourceOrigin     string            `json:"resourceOrigin,omitempty"`
+	Fallback           bool              `json:"fallback,omitempty"`
+	FallbackReason     string            `json:"fallback_reason,omitempty"`
+	MicrophoneRequests uint64            `json:"microphone_requests,omitempty"`
+	NativeMedia        bool              `json:"native_media,omitempty"`
+	ResourceRevision   uint64            `json:"resourceRevision,omitempty"`
 }
 
 func (st *session) tabInfo() ([]viewTab, engine.TabInfo, error) {
@@ -256,6 +257,7 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 	f = canonicalFrame{AllowedModes: st.allowedModes(), SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
 	f.TabPolicy = st.browser.ViewerTabPolicy()
 	f.NativeMedia = s.engine.NativeMediaEnabled()
+	f.MicrophoneRequests = t.MicrophoneRequests()
 	f.ResourceRevision = t.ResourceRevision()
 	if f.Events == nil {
 		f.Events = []json.RawMessage{}

@@ -7,6 +7,7 @@
   if(threeModes){localButton.disabled=true;localButton.title='Scramjet: вернуть управление клиенту';}
   const modePolicy=globalThis.DOMBrowserModes,modeAllowed=mode=>modePolicy?.allows(mode)!==false;
   let returningClient=false;
+  const microphoneRequests=new Map();
   const startPage=threeModes?globalThis.DOMBrowserHome:null;
   let displayRequest=null,lastDisplayFrame=null,displayError='',pixelRefresh=0,domReady=false,domPresentation=null;
   let nativeMedia=false,mediaOrigin='';
@@ -754,8 +755,17 @@
       if(!pushMode){transportEpoch++;clearTimeout(timer);cursor=undefined;void poll(id);}
     }catch(e){if(displayRequest===request)finishDisplay(e.message||'Ошибка переключения режима');}
   }
+  function needsDevice(previous,current){return previous!==undefined&&current>previous;}
   function show(batch){
     modePolicy?.restrict(batch.allowedModes);
+    if(modeAllowed('scramjet')&&localTransport?.returnClient&&!displayRequest&&!returningClient&&!document.body.hasAttribute('data-readonly')){
+      const previous=microphoneRequests.get(batch.active_tab);
+      microphoneRequests.set(batch.active_tab,batch.microphone_requests||0);
+      if(needsDevice(previous,batch.microphone_requests)){
+        state.textContent='Для микрофона открываю страницу на устройстве…';
+        void returnToClient();return;
+      }
+    }
     if(!modeAllowed(batch.fallback?'pixels':'dom')){fail(Error('Сервер прислал отключённый режим просмотра'));return;}
     if(lastDisplayFrame&&lastDisplayFrame.revision>(batch.display_revision||0))return;
     nativeMedia=Boolean(batch.native_media);mediaOrigin=batch.resourceOrigin||'';

@@ -15,6 +15,8 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
+func (t *Tab) MicrophoneRequests() uint64 { return t.microphoneRequests.Load() }
+
 type TabInfo struct {
 	URL        string `json:"url"`
 	Title      string `json:"title"`

@@ -233,7 +233,14 @@ async function returnCommittedClient(id,data,idleMs){
  if(previous?.handoff)throw Object.assign(Error('Browser return is already in progress'),{code:'return_busy'});
  if(previous)previous.handoff=true;
  try{
-  const value=await goBackend.committedReturn.prepare(id,{idleMs});
+  let value;
+  for(let attempt=0;;attempt++){
+   try{value=await goBackend.committedReturn.prepare(id,{idleMs});break;}
+   catch(error){
+    if(idleMs||error.code!=='startup_busy'||attempt>=5)throw error;
+    await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));
+   }
+  }
   const s=adoptCommittedReturn(id,value,previous);
   s.recent=recentSites([...(s.recent||[]),...recentSites(data.recent)]);s.chrome=chromePreferences(data.chrome)||s.chrome;
   return {viewer_url:s.returnURL};
