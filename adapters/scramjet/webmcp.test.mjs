@@ -105,6 +105,7 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   const typed=await invoke(page,'browser_type',{tabId,selector:'#input',text:'local text',clear:true});assert.equal(typed.ok,true,JSON.stringify(typed));
   await page.frameLocator('#page').locator('#typed').filter({hasText:'local text'}).waitFor({timeout:8000});
   console.log('PASS native WebMCP: seven tools, Scramjet snapshot, click, type');
+  if(process.env.SCRAMJET_LOCAL_ACTIONS_ONLY==='1')return;
   await page.locator('#tabs-hide').click();
   assert.equal(await page.locator('#tabbar').isVisible(),false);
   await page.locator('#mode-toggle').click();

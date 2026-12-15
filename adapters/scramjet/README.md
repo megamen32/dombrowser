@@ -133,6 +133,8 @@ feature, not implemented by this adapter.
 
 Chrome 152 acceptance uses --enable-features=WebMCPTesting
 (`chrome://flags/#enable-webmcp-testing` for local manual testing).
+Run `SCRAMJET_LOCAL_ACTIONS_ONLY=1 node --test webmcp.test.mjs` for native
+Local actions without a server handoff backend.
 Run `npm run test:webmcp` to verify actual native registration and
 invocation on a loopback fixture in both executors.
 
