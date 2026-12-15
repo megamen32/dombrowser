@@ -60,7 +60,7 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   child=spawn(process.execPath,['viewer-server.mjs'],{env:{...process.env,PORT:String(port),CLIENT_FIRST_ORIGIN:origin,CLIENT_FIRST_MIRROR_ORIGIN:mirror,CLIENT_FIRST_SOCKET:socket,CLIENT_FIRST_HANDOFF:'1',DOM_MIRROR_PROFILE_DIR:join(dir,'profiles'),DOM_MIRROR_ALLOW_ADDRESSES:'127.0.0.1/32',DOM_MIRROR_RESOURCE_ORIGIN:mirror,DOM_MIRROR_RESOURCE_PROXY_V2:'1',DOM_MIRROR_FRAME_DOM:'1'},stdio:['ignore','pipe','pipe']});
   child.stdout.on('data',d=>diagnostics.push(String(d).slice(0,200)));child.stderr.on('data',d=>diagnostics.push(String(d).slice(0,200)));
   for(let i=0;i<100;i++){try{if((await fetch(origin)).ok)break}catch{}await delay(100)}
-  const url=await mint(socket);
+  const url=process.env.DOMBROWSER_PUBLIC_LAUNCH==='true'?origin+'/':await mint(socket);
   browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
   const userAgent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/'+browser.version().split('.')[0]+'.0.0.0 Safari/537.36 DOMBrowserFixture/1.0';
   const page=await browser.newPage({viewport:{width:1100,height:760},locale:'ru-RU',timezoneId:'Asia/Tokyo',userAgent});

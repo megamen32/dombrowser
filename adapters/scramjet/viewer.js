@@ -940,6 +940,15 @@ async function restoreCommittedReturn(){
 }
 async function start(){
  if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
+ if(!token&&!returnSourceSessionId){
+  const launch=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store'});
+  if(launch.ok){
+   const grant=await launch.json();
+   if(typeof grant.client_token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(grant.client_token)){
+    token=grant.client_token;headers.Authorization='Client '+token;rememberClientURL('');
+   }
+  }
+ }
  if(!token){setPhase('failed','Нет активной сессии');startPage?.show('Открой персональную ссылку запуска браузера');return;}
  const capability=await capabilityHash();
  await retainRuntimeLock('capability',capability);

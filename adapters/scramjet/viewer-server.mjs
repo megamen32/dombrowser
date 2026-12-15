@@ -22,7 +22,7 @@ import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.m
 const {fetch:upstreamFetch,ProxyAgent}=createRequire(new URL('../../engine/package.json',import.meta.url))('undici');
 
 const allowedModes=configuredModes(),localEnabled=allowedModes.includes('scramjet'),serverOnly=!localEnabled;
-const startURL=configuredStartURL(),publicLaunch=configuredPublicLaunch()&&serverOnly;
+const startURL=configuredStartURL(),publicLaunch=configuredPublicLaunch();
 const base=process.env.CLIENT_FIRST_ORIGIN;
 const mirror=process.env.CLIENT_FIRST_MIRROR_ORIGIN;
 if(!base||!mirror||base===mirror)throw Error('Separate client and mirror origins are required');
@@ -34,7 +34,7 @@ const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSess
 const liveOptions={owner,startURL,publicLaunch,launcherCheckURL:checkedLauncherURL,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
-const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:goBackend?.launcher});
+const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:serverOnly?goBackend?.launcher:null,local:localEnabled?()=>createLocalSession(''):null});
 // A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
 // entry points remain available through their existing all-modes application.
 const legacyNative=!goBackend&&allowedModes.some(mode=>mode!=='scramjet')?await import('../../engine/browser.mjs'):null;
@@ -701,7 +701,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    if(req.method!=='GET')return json(res,405,{error:'GET required'});
    return json(res,200,{...(goBackend?.launcher?.bootstrap()||{startURL,allowedModes:(goBackend?.allowedModes()||allowedModes).filter(mode=>mode!=='scramjet')}),publicLaunch});
   }
-  if(serverOnly&&path==='/view-api/launcher')return publicLauncher.handle(req,res);
+  if(path==='/view-api/launcher')return publicLauncher.handle(req,res);
   if(serverOnly&&path==='/view-api/start'){
    if(req.method!=='POST')return json(res,405,{error:'POST required'});
    try{
@@ -772,6 +772,13 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   return await handoff(req,res,s);
  }catch(e){if(res.destroyed||res.writableEnded)return;if(!res.headersSent)json(res,500,{error:'Client viewer failed'});else res.end()}
 });
+function createLocalSession(url){
+ sweep();
+ if(sessions.size>=maxSessions)throw Object.assign(Error('Client viewer session capacity reached'),{status:409,code:'capacity'});
+ const token=capability(32);
+ sessions.set(token,{token,url,phase:'new',storageScope:randomUUID(),expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
+ return {url:base+'/#'+token,expires_in:lifetime/1000};
+}
 async function mint(req,res){
  let openOperationId;
  try{
@@ -802,10 +809,7 @@ async function mint(req,res){
    if(!session){session={serverOnly:true,expires:opened.open_expires_at,recent:[],viewerURL:live.link(opened.session_id)};serverSessions.set(opened.session_id,session);}
    return json(res,200,{url:session.viewerURL,expires_in:Math.max(0,Math.floor((session.expires-Date.now())/1000)),server_only:true,session_id:opened.session_id,openOperationId,mode:opened.display_mode});
   }
-  if(sessions.size>=maxSessions)return json(res,409,{error:'Client viewer session capacity reached'});
-  const token=capability(32);
-  sessions.set(token,{token,url:url?.href||'',phase:'new',storageScope:randomUUID(),expires:Date.now()+lifetime,inFlight:0,writes:0,reads:new Set()});
-  json(res,200,{url:base+'/#'+token,expires_in:lifetime/1000});
+  json(res,200,createLocalSession(url?.href||''));
  }catch(e){json(res,[400,403,409,410,503].includes(e.status)?e.status:400,{error:e.code==='mode_disabled'?'Requested browser mode is disabled':openOperationId?'Server browser startup is not confirmed':'Cannot open this URL',...(e.code?{code:e.code}:{}),...(openOperationId?{openOperationId}:{})})}
 }
 const control=http.createServer((req,res)=>{if(req.url!=='/new')return json(res,404,{error:'Unknown control route'});return mint(req,res);});
