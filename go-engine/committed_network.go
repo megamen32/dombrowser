@@ -9,6 +9,7 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
@@ -132,6 +133,16 @@ func (n *committedNetwork) frameEvent(t *Tab, ref *frameTarget, event any) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	switch e := event.(type) {
+	case *network.EventLoadingFailed:
+		// Chromium can cancel a read before Fetch delivers a response pause.
+		if e.Canceled && e.RequestID != "" {
+			for _, r := range n.requests {
+				if r.owned && r.resolved && r.network == string(e.RequestID) && r.method == "GET" && !r.redirect {
+					r.complete = true
+					n.revision++
+				}
+			}
+		}
 	case *page.EventFrameAttached:
 		n.frames[e.FrameID] = true
 	case *page.EventFrameNavigated:
@@ -383,7 +394,7 @@ func (n *committedNetwork) barrier() (uint64, error) {
 		return 0, errors.New("native terminal request continuation is pending")
 	}
 	for _, r := range n.requests {
-		if r.owned || !r.resolved {
+		if (r.owned || !r.resolved) && (!r.complete || r.redirect) {
 			return 0, errors.New("native terminal request completion is pending")
 		}
 	}
