@@ -11,7 +11,7 @@ import (
 func recoveredProfiles(records map[string]transferRecord, now time.Time) map[string]localProfileLease {
 	leases := map[string]localProfileLease{}
 	for _, r := range records {
-		if r.Direction != "to-local" || !r.SourceClosed || r.Source.Profile == "" || r.Source.SessionID == "" {
+		if r.Direction != "to-local" || r.ProfileResumed || !r.SourceClosed || r.Source.Profile == "" || r.Source.SessionID == "" {
 			continue
 		}
 		until := time.UnixMilli(r.CommittedAt).Add(transferAdmissionLifetime)
@@ -32,6 +32,35 @@ type localCommand struct {
 	Name string `json:"name,omitempty"`
 	Ref  string `json:"ref,omitempty"`
 }
+
+// A new tab cannot import a previous tab's sessionStorage. Resume the last
+// saved profile instead, only after the Local adapter has fenced its owner.
+func (s *stage) detachLocalProfile(id, owner string) (localProfileLease, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.localProfiles[owner]
+	if !ok || id == "" || l.source != id || l.profile == "" || l.operation != "" || s.localCalls[owner] != nil || !time.Now().Before(l.until) || s.transfers == nil {
+		return localProfileLease{}, errLocalUnavailable
+	}
+	j := s.transfers
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.tickLocked(); err != nil {
+		return localProfileLease{}, err
+	}
+	for _, r := range j.catalog.Records {
+		if r.Direction == "to-local" && r.Source.SessionID == id && r.Source.Profile == l.profile && r.Binding.OwnerCapabilityDigest == owner && r.Phase == "acknowledged" && r.SourceClosed {
+			r.ProfileResumed = true
+			if _, err := j.saveLocked(r); err != nil {
+				return localProfileLease{}, err
+			}
+			delete(s.localProfiles, owner)
+			return l, nil
+		}
+	}
+	return localProfileLease{}, errLocalUnavailable
+}
+
 type localReply struct {
 	ID     string   `json:"id"`
 	URL    string   `json:"url"`

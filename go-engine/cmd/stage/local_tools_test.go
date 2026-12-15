@@ -19,6 +19,21 @@ func TestRecoveredProfiles(t *testing.T) {
 	}
 }
 
+func TestRecoverDetachedProfile(t *testing.T) {
+	now := time.Now()
+	lease := localProfileLease{profile: "pilot", source: "page", until: now.Add(time.Hour)}
+	s := &stage{localProfiles: map[string]localProfileLease{"owner": lease}}
+	if _, err := s.detachLocalProfile("page", "wrong"); err == nil {
+		t.Fatal("wrong owner")
+	}
+	if _, err := s.detachLocalProfile("other", "owner"); err == nil {
+		t.Fatal("wrong source")
+	}
+	if _, err := s.detachLocalProfile("page", "owner"); err == nil || len(s.localProfiles) != 1 {
+		t.Fatal("missing journal must retain Local")
+	}
+}
+
 func TestLocalSnapshot(t *testing.T) {
 	s := &stage{localProfiles: map[string]localProfileLease{"owner": {profile: "pilot", source: "local", until: time.Now().Add(time.Hour)}}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

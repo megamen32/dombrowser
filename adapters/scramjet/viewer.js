@@ -954,7 +954,12 @@ async function prepareCommittedReturn(data){
  if(existing&&['finalized','activated','acknowledged'].includes(existing.phase)&&sessionStorage.getItem(returnTabKey(data.openOperationId))!==existing.scope)
   throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
  if(data.transferPhase==='acknowledged'&&!existing){
-  if(!validScope(data.destinationScope)||sessionStorage.getItem(returnTabKey(data.openOperationId))!==data.destinationScope)throw Error('Эта возвращённая сессия принадлежит другой вкладке. Сохранённые данные не изменены.');
+  if(!validScope(data.destinationScope))throw Error('Нет подтверждения возврата страницы');
+  if(sessionStorage.getItem(returnTabKey(data.openOperationId))!==data.destinationScope){
+   const {viewer_url}=await(await api('/hello',{returnSourceSessionId,resumeProfile:true})).json();
+   if(!viewer_url?.startsWith(location.origin+'/view#'))throw Error('Не удалось возобновить профиль');
+   return {resumeViewer:viewer_url};
+  }
   const resumed=await(await api('/hello',{returnSourceSessionId,destinationScope:data.destinationScope})).json();
   if(resumed.openOperationId!==data.openOperationId||resumed.destinationScope!==data.destinationScope||resumed.transferPhase!=='acknowledged')throw Error('Сменился владелец страницы');
   return {...resumed,url:rememberedURL||resumed.url,transferDirection:undefined,phase:'client',storageScope:data.destinationScope};
@@ -1064,6 +1069,7 @@ async function start(){
  committedStorageTransferVersion=data.committedStorageTransferVersion||0;
  if(committedStorageTransferVersion===1){committedRuntime??=await import('/committed-transfer.mjs');committedJournal??=committedRuntime.createCommittedJournal(indexedDB);}
  if(data.transferDirection==='to-local')data=await prepareCommittedReturn(data);
+ if(data.resumeViewer){location.replace(nativeLink(data.resumeViewer));return}
  const committedReturn=data.transferDirection==='to-local';
  modePolicy?.restrict(data.allowedModes);
  if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
@@ -1138,5 +1144,5 @@ async function start(){
  }finally{await lease?.stop(false);}
 }
 setPhase('starting','Подключение…');startPage?.show('Подключение…');
-start().catch(e=>{setPhase('failed',e.message);say(e.message,true);startPage?.configure(null,false);startPage?.show('Сессия недоступна. Открой новую ссылку запуска.');});
+start().catch(e=>{setPhase('failed',e.message);say(e.message,true);startPage?.configure(null,false);startPage?.show(returnSourceSessionId?e.message:'Сессия недоступна. Открой новую ссылку запуска.');});
 })();

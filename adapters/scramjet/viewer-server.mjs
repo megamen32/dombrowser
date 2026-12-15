@@ -254,9 +254,20 @@ async function recoverCommittedReturnClient(req,res,s,data){
  if(s&&s.instance!==instance&&s.inFlight)return json(res,409,{error:'Previous return client is still busy',code:'return_busy'});
  try{
   const value=await goBackend.committedReturn.recover(id);
+  if(data.resumeProfile===true&&value.transfer_phase==='acknowledged'){
+   const live=sessions.get(token);
+   if(live&&(live.toolPoll||live.handoff||live.inFlight||live.forward||live.phase!=='client'||live.sockets?.size))return json(res,409,{error:'Страница открыта в другой вкладке. Продолжите там.'});
+   if(live){live.handoff=true;live.phase='recovering'}
+   let result;
+   try{result=await goBackend.resumeProfile(id,expected.owner_capability_digest)}
+   catch(error){if(live&&error.status===409){live.handoff=false;live.phase='client'}throw error}
+   sessions.delete(token);serverSessions.delete(id);
+   return json(res,200,{viewer_url:result.viewer_url});
+  }
   if(value.transfer_phase==='acknowledged'&&data.destinationScope!==value.destination_scope){
    return json(res,200,committedReturnReceipt({serverId:id,committedReturn:{nativeReceipt:value},phase:'client'}));
   }
+  if(s?.phase==='recovering')return json(res,409,{error:'Возобновление профиля уже начато'});
   s?.toolPoll?.abort();
   s=adoptCommittedReturn(id,value,s);s.instance=instance;
   return json(res,200,committedReturnReceipt(s));

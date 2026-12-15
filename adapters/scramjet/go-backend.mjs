@@ -608,6 +608,7 @@ export async function createGoBackend({
  return {
   live,resourceOrigin,committed,committedReturn,prepareServerLaunch,openServer,recoverServerOpen,abortServerOpen,launcher,
   localTool(session_id,owner_capability_digest,local_reply,signal){return request('local-tool',{session_id,owner_capability_digest,local_reply},30000,undefined,'',signal);},
+  resumeProfile(session_id,owner_capability_digest){return request('resume-profile',{session_id,owner_capability_digest});},
   async adoptControl(control_view){
    const value=await request('adopt-control',{control_view});
    const {session_id:id,local_profile:localProfile,expires}=value;

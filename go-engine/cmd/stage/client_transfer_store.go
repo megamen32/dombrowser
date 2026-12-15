@@ -75,6 +75,7 @@ type transferRecord struct {
 	BaselineDisposed     bool               `json:"baseline_disposed,omitempty"`
 	SourceRetired        bool               `json:"source_retired,omitempty"`
 	SourceClosed         bool               `json:"source_closed,omitempty"`
+	ProfileResumed       bool               `json:"profile_resumed,omitempty"`
 	DestinationActivated bool               `json:"destination_activated,omitempty"`
 	PrecommitExpiresAt   int64              `json:"precommit_expires_at"`
 	CommittedAt          int64              `json:"committed_at,omitempty"`
@@ -940,7 +941,7 @@ func (s *transferStore) ReturnForSource(id string, binding transferBinding) (tra
 	}
 	var found *transferRecord
 	for _, r := range s.catalog.Records {
-		if r.Direction == "to-local" && r.Source.SessionID == id && transferBindingEqual(r.Binding, binding) && r.Phase != "aborted" {
+		if r.Direction == "to-local" && r.Source.SessionID == id && transferBindingEqual(r.Binding, binding) && r.Phase != "aborted" && !r.ProfileResumed {
 			if found != nil {
 				return transferRecord{}, transferFailure(409, "source has ambiguous return operations")
 			}

@@ -255,6 +255,21 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
+	if op == "resume-profile" {
+		lease, err := s.detachLocalProfile(a.SessionID, a.OwnerCapabilityDigest)
+		if err != nil {
+			problem(w, 409, err)
+			return true
+		}
+		resume := true
+		id, _, err := s.openMCP(toolArgs{Profile: lease.profile, URL: lease.start, Service: "public", Resume: &resume})
+		if err != nil {
+			problem(w, 503, err)
+			return true
+		}
+		writeJSON(w, map[string]string{"viewer_url": s.viewerURL(id, "control")})
+		return true
+	}
 	if op == "local-tool" {
 		cmd, err := s.localExchange(r.Context(), a.SessionID, a.OwnerCapabilityDigest, a.LocalReply)
 		if err != nil {
