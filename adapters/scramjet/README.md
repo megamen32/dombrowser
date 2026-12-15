@@ -112,7 +112,9 @@ BezBrowser tool catalog: browser_tabs, browser_snapshot, browser_navigate,
 browser_click, browser_type, browser_scroll and browser_key.
 
 The pinned, generated `engine/vendor/bezbrowser-webmcp.js` comes from
-megamen32/bezbrowser commit 7515b1b7533dabb2104bc3fa4d265553eb9dc411.
+megamen32/bezbrowser commit b452311c61e35744eebeb6454679f9029b880eef.
+The generator selects compatible tools from the extension's tab registry and
+the viewer tab schema. Only declarations and the Local executor enter the page.
 From that checkout, regenerate the body after the provenance comment with
 `node --input-type=module -e 'import {buildPageBundle} from "./src/webmcp-page.mjs";process.stdout.write(buildPageBundle())'`.
 Update the header and pin together. The bundle embeds the extension's
