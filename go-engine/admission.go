@@ -39,7 +39,7 @@ func AdmissionConfigFromEnv(getenv func(string) string, worker bool) (AdmissionC
 		fallback, low, high int
 		target              *int
 	}{
-		{"DOM_MIRROR_MAX_SESSIONS", 16, 1, 1000, &cfg.SessionLimit},
+		{"DOM_MIRROR_MAX_SESSIONS", 5, 1, 1000, &cfg.SessionLimit},
 		{"DOM_MIRROR_MAX_SESSIONS_PER_OWNER", 5, 1, 1000, &cfg.OwnerLimit},
 		{"DOM_MIRROR_MAX_STREAMS", 16, 1, 2000, &cfg.StreamLimit},
 		{"CLIENT_FIRST_MAX_SESSIONS", 4, 1, 1000, &cfg.ClientLimit},
