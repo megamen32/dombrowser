@@ -7,7 +7,7 @@
  let allowed=names.filter(mode=>configured.includes(mode));
  const subscribers=new Set();
  function apply(){
-  for(const button of document.querySelectorAll('button[data-mode]'))if(!allowed.includes(button.dataset.mode)){button.hidden=true;button.disabled=true;}
+  for(const button of document.querySelectorAll('button[data-mode][aria-pressed]'))if(!allowed.includes(button.dataset.mode)){button.hidden=true;button.disabled=true;}
  }
  function restrict(value){
   if(value===undefined)return;

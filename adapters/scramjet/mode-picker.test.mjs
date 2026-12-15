@@ -48,8 +48,9 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    // Timer follows UI activity, not remote page mutations.
    await page.mouse.move(80,80);await page.clock.fastForward(10300);
    assert.equal(await page.locator('body').getAttribute('data-chrome-idle'),'');
-   assert.equal(await nav.evaluate(el=>getComputedStyle(el).opacity),'1');
-   await page.mouse.move(460,615);
+   assert.equal(await nav.isVisible(),false);
+   assert.equal((await page.locator('#surface').boundingBox()).height,650);
+   await page.mouse.move(460,648);
    await page.waitForFunction(()=>!document.body.hasAttribute('data-chrome-idle'));
    await toggle.click();await page.locator('#settings-tabs').click();
    assert.equal(await bar.isVisible(),false);
@@ -72,7 +73,9 @@ test('shared settings, nested modes, idle transparency, collapsible draggable ch
    await page.evaluate(()=>document.activeElement.blur());await page.clock.fastForward(11000);
    assert.equal(await page.locator('body').getAttribute('data-chrome-idle'),null);
    await page.evaluate(()=>document.querySelector('#display').setAttribute('aria-busy','true'));
-   await page.waitForFunction(()=>document.querySelector('#mode-toggle').disabled);
+   await page.waitForFunction(()=>document.querySelector('#settings-view-mode').disabled);
+   await toggle.click();assert.ok(await page.locator('#settings-tabs').isEnabled());
+   await page.keyboard.press('Escape');
    assert.equal(await toggle.getAttribute('aria-busy'),'true');
    assert.equal(await toggle.getAttribute('data-mode'),'dom');
    await page.evaluate(()=>{document.querySelector('#display').setAttribute('aria-busy','false');document.querySelector('#display').disabled=true});

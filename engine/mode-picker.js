@@ -19,7 +19,7 @@
  view.setAttribute('role','menuitem');view.setAttribute('aria-haspopup','menu');
  const tabs=button('settings-tabs','Показывать вкладки','<span class="mode-label">Показывать вкладки</span><span class="settings-switch" aria-hidden="true"></span>');
  tabs.setAttribute('role','menuitemcheckbox');
- const auto=button('settings-auto-fade','Автопрозрачность','<span class="mode-label"><span>Автопрозрачность</span><small>Через 10 секунд</small></span><span class="settings-switch" aria-hidden="true"></span>');
+ const auto=button('settings-auto-fade','Автоскрытие','<span class="mode-label"><span>Автоскрытие</span><small>Через 10 секунд</small></span><span class="settings-switch" aria-hidden="true"></span>');
  auto.setAttribute('role','menuitemcheckbox');
  const multi=button('settings-multiple-tabs','Несколько вкладок','<span class="mode-label"><span>Несколько вкладок</span><small>Разрешить открытие ссылок в новых вкладках</small></span><span class="settings-switch" aria-hidden="true"></span>');
  multi.hidden=true;multi.setAttribute('role','menuitemcheckbox');
@@ -37,6 +37,11 @@
  const hideButton=button('chrome-hide','Скрыть интерфейс','<span class="mode-label">Скрыть интерфейс</span>'+svg('<path d="M7 10l5 5 5-5M12 3v11M4 19h16"/>'));
  hideButton.setAttribute('role','menuitem');settings.append(hideButton);
  nav.insertBefore(picker,items[0]);picker.append(toggle,menu);
+ const edge=button('nav-reveal','Показать адресную строку','');
+ edge.hidden=true;edge.setAttribute('aria-controls','nav');body.append(edge);
+ function hideNav(){clearTimeout(timer);body.dataset.chromeIdle='';edge.hidden=false}
+ edge.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse')wake()});
+ edge.onclick=e=>{wake();if(e.detail===0)toggle.focus()};
  for(const item of items){
   const [name,description]=labels[item.dataset.mode];
   item.setAttribute('role','menuitemradio');item.setAttribute('aria-label',name);item.tabIndex=-1;
@@ -105,12 +110,12 @@
   restore.style.top=(margin+prefs.y*Math.max(0,innerHeight-h-2*margin))+'px';
  }
  function wake(){
-  delete body.dataset.chromeIdle;clearTimeout(timer);
+  delete body.dataset.chromeIdle;edge.hidden=true;clearTimeout(timer);
   if(!prefs.fade||busy||!menu.hidden||prefs.collapsed)return;
   timer=setTimeout(()=>{if(!busy&&menu.hidden&&prefs.fade&&!prefs.collapsed){
    const el=document.activeElement;
    if(el?.matches('#address,#tabs,#home-search')||tabbar.contains(el)){wake();return}
-   body.dataset.chromeIdle='';
+   hideNav();
   }},10000);
  }
  function apply(){
@@ -139,13 +144,12 @@
   const mode=(current||items.find(i=>!i.hidden)||items[0]).dataset.mode;
   toggle.dataset.mode=mode;toggle.classList.toggle('mode-active',!!current);
   toggle.title='Настройки · '+labels[mode][0];
-  toggle.setAttribute('aria-busy',String(busy));toggle.disabled=busy;
+  toggle.setAttribute('aria-busy',String(busy));view.disabled=busy;
   document.querySelector('#settings-current-mode').textContent=labels[mode][0];
   for(const item of items){
    item.setAttribute('aria-checked',String(item===current));
    item.querySelector('small').textContent=item.disabled&&!busy&&item!==current?'Сейчас недоступен':labels[item.dataset.mode][1];
   }
-  if(busy&&!menu.hidden)close();
   if(changed)wake();
  }
  function setNavigation(back,forward,hasPage=true){
