@@ -426,7 +426,9 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
     while (win && !seen.has(win)) {
       seen.add(win);
       if (seen.size > 128) throw new Error('Invalid storage controller ancestry');
-      const client = win[clientSymbol], parent = client ? nativeWindow(client, 'parent') : win.parent;
+      const client = win[clientSymbol];
+      if (!client && win.DOMBrowserCookieBridge) break;
+      const parent = client ? nativeWindow(client, 'parent') : win.parent;
       if (!parent || parent === win) break;
       const bridge = parent.DOMBrowserCookieBridge;
       if (bridge) {
@@ -601,6 +603,7 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
       seen.add(win);
       if (seen.size > 128) throw new Error('Invalid cookie controller ancestry');
       const client = win[clientSymbol];
+      if (!client && win.DOMBrowserCookieBridge) break;
       const parent = client ? nativeWindow(client, 'parent') : win.parent;
       if (!parent || parent === win) break;
       const bridge = parent.DOMBrowserCookieBridge;
