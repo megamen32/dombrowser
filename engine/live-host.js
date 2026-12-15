@@ -5,7 +5,8 @@
  const canonicalEntry=document.body.dataset.canonicalEntry||location.pathname;
  const bootstrap=globalThis.DOMBrowserBootstrap||{},viewKey='dombrowser:view-token',launcherKey='dombrowser:launcher-grant';
  const publicLaunch=bootstrap.publicLaunch===true;
- let fragment='';try{fragment=decodeURIComponent(location.hash.slice(1));}catch{}
+ const [raw,encodedHome]=location.hash.slice(1).split('&home=');
+ let fragment='';try{fragment=decodeURIComponent(raw);}catch{}
  const launcherFragment=fragment.startsWith('launcher=');
  let grant=launcherFragment?fragment.slice('launcher='.length):'',grantRetained=!launcherFragment;
  try{
@@ -17,6 +18,15 @@
   if(token){sessionStorage.setItem(viewKey,token);tokenRetained=sessionStorage.getItem(viewKey)===token;}
   else{token=sessionStorage.getItem(viewKey)||'';tokenRetained=true;}
  }catch{}
+ const homeKey='dombrowser:integration-home';
+ let homeURL='';
+ if(window.parent&&window.parent!==window&&token&&!launcherFragment){
+  try{
+   const url=new URL(fragment?decodeURIComponent((encodedHome||'').replace(/\+/g,' ')):sessionStorage.getItem(homeKey));
+   if(url.protocol==='https:'&&!url.username&&!url.password)homeURL=url.href;
+  }catch{}
+ }
+ if(fragment)try{if(homeURL)sessionStorage.setItem(homeKey,homeURL);else sessionStorage.removeItem(homeKey)}catch{tokenRetained=false}
  if(tokenRetained&&grantRetained)history.replaceState(null,'',canonicalEntry);
  let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false,launchVisible=false,launchPromise=null,entryMessage='',queuedURL='';
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
@@ -213,6 +223,7 @@
    if(!r.ok||!result.viewer_url)throw Error(result.error||'Не удалось передать управление');
    stop();return result;
   },
+  homeURL,
   start(){if(!started){started=true;void boot()}},
  });
  async function connect(){

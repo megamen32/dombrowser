@@ -1,5 +1,17 @@
 # Browser mode configuration
 
+## Embedded application home
+
+Use the application's HTTPS landing page as `browser_open.url`. To make Home
+return there in the current tab, set the iframe `src` to
+`viewer_url + '&home=' + encodeURIComponent(landingPage)`. The returned
+`viewer_url` already contains a private fragment; never log it. The optional
+home address belongs in that fragment, not in the query string. Use a public
+landing URL without credentials. A resumed session keeps its current page
+until the user presses Home. Reloading the frame retains its setting when
+session storage is available. Standalone viewers and frames without a valid
+home address keep the browser start page. No per-site browser code is needed.
+
 The Go-backed browser, its web adapter and the worker gateway use the same startup environment variables:
 
 | Variable | User-visible mode | Protocol value | Default when absent |

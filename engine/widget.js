@@ -807,7 +807,16 @@
   document.querySelector('#tab-new')?.addEventListener('click',()=>{if(session)action({action:'tab_new'});});
   document.querySelector('#tab-close')?.addEventListener('click',()=>{if(session&&activeTab)action({action:'tab_close',tab_id:activeTab});});
   document.querySelector('#nav').addEventListener('submit',e=>{e.preventDefault();if(session){let url=address.value;if(startPage?.visible()){try{url=startPage.address(url)}catch{return}if(!url)return;startPage.hide()}action({action:'navigate',url});}});
-  document.querySelector('#demo')?.addEventListener('click',()=>{if(startPage){startPage.show(session?'':'Открой действующую ссылку запуска браузера');return}if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});});
+  const homeButton=document.querySelector('#demo');
+  if(startPage&&homeButton){homeButton.title='Домой';homeButton.setAttribute('aria-label','Домой')}
+  homeButton?.addEventListener('click',()=>{
+    if(localTransport?.homeURL){
+      if(session&&!document.body.hasAttribute('data-readonly')){startPage?.hide();action({action:'navigate',url:localTransport.homeURL})}
+      return;
+    }
+    if(startPage){startPage.show(session?'':'Открой действующую ссылку запуска браузера');return}
+    if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});
+  });
   for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session){if(startPage?.visible()){startPage.hide();if(name==='back')return}action({action:name});}});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
