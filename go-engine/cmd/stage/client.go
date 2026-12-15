@@ -44,7 +44,18 @@ type returnReceipt struct {
 	token   string
 	expires time.Time
 }
+type localProfileLease struct {
+	profile, start, operation, source string
+	until                             time.Time
+}
+
+func (st *session) canTransferProfile(c viewClaims) bool {
+	return c.Mode == "control" && !c.client && st.mcpOwned && st.siteName == "public" && st.profileScope == "public" && st.profile != ""
+}
+
 type clientRequest struct {
+	ControlView                     string                      `json:"control_view"`
+	LocalProfile                    string                      `json:"local_profile"`
 	CommittedStorageTransferVersion int                         `json:"committedStorageTransferVersion"`
 	TransferID                      string                      `json:"transfer_id"`
 	TransferJournalID               string                      `json:"transfer_journal_id"`
@@ -130,6 +141,23 @@ func (st *session) clearExpiredReturn() {
 func (s *stage) lockClient(id string) (*session, error) {
 	return s.lockClientOwner(id, false)
 }
+func (s *stage) lockReturnSource(a clientRequest) (*session, error) {
+	if a.LocalProfile == "" {
+		return s.lockClient(a.SessionID)
+	}
+	s.mu.Lock()
+	st := s.sessions[a.SessionID]
+	s.mu.Unlock()
+	if st != nil {
+		st.mu.Lock()
+		if !st.closed && st.localEligible && sameToken(a.LocalProfile, st.localProfile) {
+			st.clearExpiredReturn()
+			return st, nil
+		}
+		st.mu.Unlock()
+	}
+	return nil, errors.New("invalid profile lease")
+}
 func (s *stage) lockAdapterClient(id string) (*session, error) {
 	return s.lockClientOwner(id, true)
 }
@@ -141,7 +169,7 @@ func (s *stage) lockClientOwner(id string, allowServer bool) (*session, error) {
 		return nil, errors.New("unknown client-first browser session")
 	}
 	st.mu.Lock()
-	if st.closed || !(st.handoff || allowServer && st.adapterOwned) || st.mcpOwned {
+	if st.closed || !(st.handoff || allowServer && st.adapterOwned) || st.mcpOwned && !st.localEligible {
 		st.mu.Unlock()
 		return nil, errors.New("unknown client-first browser session")
 	}
@@ -226,6 +254,32 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	op := strings.TrimPrefix(r.URL.Path, "/internal/client/")
+	if op == "adopt-control" {
+		c, ok := s.claims(a.ControlView)
+		if !ok || c.client || c.Mode != "control" || !s.modes.enabled("scramjet") {
+			problem(w, 403, errors.New("control view required"))
+			return true
+		}
+		s.mu.Lock()
+		st := s.sessions[c.Session]
+		s.mu.Unlock()
+		if st == nil {
+			problem(w, 404, errors.New("unknown profile"))
+			return true
+		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if st.closed || !st.localEligible || !st.canTransferProfile(c) || st.activationPending() {
+			problem(w, 403, errors.New("profile cannot transfer"))
+			return true
+		}
+		if st.localProfile == "" {
+			st.localProfile = token()
+		}
+		st.sessionStorageTransferVersion = engine.SessionStorageTransferVersion
+		writeJSON(w, map[string]any{"session_id": c.Session, "local_profile": st.localProfile, "expires": c.Exp})
+		return true
+	}
 	if op != "open" && op != "finalize-transfer" && a.SessionStorage != nil {
 		problem(w, 400, errors.New("unexpected sessionStorage payload"))
 		return true
@@ -378,7 +432,9 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 	}
 	var st *session
 	var err error
-	if op == "status" || op == "expire" {
+	if a.LocalProfile != "" && (op == "prepare-return" || op == "renew-return" || op == "commit-return" || op == "cancel-return" || op == "status") {
+		st, err = s.lockReturnSource(a)
+	} else if op == "status" || op == "expire" {
 		st, err = s.lockAdapterClient(a.SessionID)
 	} else {
 		st, err = s.lockClient(a.SessionID)
@@ -710,6 +766,12 @@ func (s *stage) finishReturnClose(id string, st *session, p *returnState) error 
 	// retry could observe neither while the first commit is completing.
 	s.pruneReturnsLocked()
 	s.returns[id] = returnReceipt{token: p.Token, expires: time.Now().Add(time.Minute)}
+	if st.localEligible && st.localProfile != "" {
+		if s.localProfiles == nil {
+			s.localProfiles = make(map[string]localProfileLease)
+		}
+		s.localProfiles[st.localProfile] = localProfileLease{profile: st.profile, start: st.startURL, until: time.Now().Add(12 * time.Hour)}
+	}
 	s.forgetSessionLocked(id, st)
 	return nil
 }

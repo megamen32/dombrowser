@@ -396,6 +396,16 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 		return id, st, err
 	}
 	s.mu.Lock()
+	for key, lease := range s.localProfiles {
+		if time.Now().After(lease.until) {
+			delete(s.localProfiles, key)
+			continue
+		}
+		if lease.profile == a.Profile && plan.Name == "public" {
+			s.mu.Unlock()
+			return "", nil, errors.New("profile is active in Local")
+		}
+	}
 	sessions := make(map[string]*session, len(s.sessions))
 	for id, st := range s.sessions {
 		sessions[id] = st
@@ -406,6 +416,10 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 		if st.closed || !st.mcpOwned || st.profile != a.Profile || st.profileScope != plan.Name {
 			st.mu.Unlock()
 			continue
+		}
+		if err := st.checkMCPTransfer(); err != nil {
+			st.mu.Unlock()
+			return "", nil, err
 		}
 		st.syncTabs()
 		if st.tabs[st.active] == nil {
@@ -496,6 +510,7 @@ func (s *stage) openMCP(a toolArgs) (string, *session, error) {
 		st.order = restoredOrder
 	}
 	st.profile, st.profileScope, st.siteName = a.Profile, plan.Name, plan.Name
+	st.localEligible = s.clientEnabled && plan.Public && plan.Name == "public" && !plan.Restricted
 	st.startURL = plan.Start
 	if err = s.saveSessionProfile(st); err != nil {
 		return failed(err)

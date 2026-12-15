@@ -398,6 +398,10 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 		}
 	}
 	script := lifecycleSource(recorder)
+	if t.session.public && t.session.sessionStorageVersion != 0 {
+		// A service worker can keep writing after the page is frozen and cannot move to Local.
+		script = "delete Navigator.prototype.serviceWorker;\n" + script
+	}
 	if _, err := cdp.Call(ctx, c, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: script}); err != nil {
 		return err
 	}

@@ -51,6 +51,18 @@ func (v *viewState) wake() {
 	}
 	v.changed = make(chan struct{})
 }
+func (s *stage) localResumeURL(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, lease := range s.localProfiles {
+		if lease.source == id && lease.operation == "" && time.Now().Before(lease.until) {
+			mac := hmac.New(sha256.New, s.clientViewKey[:])
+			mac.Write([]byte("dombrowser:committed-return:v1:capability\n" + id))
+			return s.publicBase + "/?return=" + id + "#" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		}
+	}
+	return ""
+}
 func (s *stage) viewToken(id, mode string) string {
 	return signViewToken(s.viewKey, id, mode)
 }
@@ -108,7 +120,7 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed || c.client != (st.handoff || st.adapterOwned) || st.activationPending() {
+	if st.closed || c.client != (st.handoff || st.adapterOwned) && !(st.localEligible && !c.client) || st.activationPending() {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}
@@ -422,6 +434,12 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 	}
 	st, err := s.lockView(c)
 	if err != nil {
+		if path == "/view-api/hello" && !c.client && c.Mode == "control" {
+			if url := s.localResumeURL(c.Session); url != "" {
+				writeJSON(w, map[string]any{"structuredContent": map[string]any{"return_url": url, "allowedModes": s.modes.allowedModes()}})
+				return true
+			}
+		}
 		http.Error(w, "session unavailable", 404)
 		return true
 	}
@@ -438,7 +456,7 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 			viewError(w, err)
 			return true
 		}
-		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u, "allowedModes": st.allowedModes(), "server_only": !st.handoff}})
+		writeJSON(w, map[string]any{"content": []any{}, "structuredContent": map[string]any{"session_id": c.Session, "mode": c.Mode, "url": u, "allowedModes": st.allowedModes(), "server_only": !st.handoff && !st.localEligible}})
 		return true
 	case "/view-api/rpc":
 		var req struct {

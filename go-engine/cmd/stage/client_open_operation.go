@@ -121,13 +121,28 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 		s.mu.Unlock()
 		return nil, 503, errors.New("open operation recovery capacity reached")
 	}
+	lease, profiled := s.localProfiles[a.LocalProfile]
+	if a.LocalProfile != "" {
+		if !profiled || time.Now().After(lease.until) || lease.operation != "" {
+			s.mu.Unlock()
+			return nil, 409, errors.New("profile transfer expired or busy")
+		}
+		lease.operation = a.OpenOperationID
+		s.localProfiles[a.LocalProfile] = lease
+	}
 	op := &clientOpenOperation{id: a.OpenOperationID, source: a.SourceInstance, scope: a.StorageScope, owner: a.OwnerCapabilityDigest, digest: encoded, url: a.URL, sessionVersion: a.SessionStorageTransferVersion, expires: expires}
 	if s.clientOpens == nil {
 		s.clientOpens = map[string]*clientOpenOperation{}
 	}
 	s.clientOpens[op.id] = op
 	s.mu.Unlock()
-	id, st, err := s.createWithCommittedActivationPolicy(false, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, true, a.CommittedStorageTransferVersion)
+	id, st, err := s.createWithCommittedActivationPolicy(profiled, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, true, a.CommittedStorageTransferVersion)
+	if err != nil && profiled {
+		s.mu.Lock()
+		lease.operation = ""
+		s.localProfiles[a.LocalProfile] = lease
+		s.mu.Unlock()
+	}
 	op.mu.Lock()
 	if err != nil {
 		op.failure = err.Error()
@@ -145,6 +160,12 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 	} else {
 		st.mu.Lock()
 		st.handoff = true
+		if profiled {
+			st.localEligible = true
+			st.localProfile = a.LocalProfile
+			st.siteName = "public"
+			st.startURL = lease.start
+		}
 		st.expires = op.expires
 		st.openOperationID = op.id
 		st.view.forcePixels = a.Mode == "pixels"

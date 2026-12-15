@@ -541,6 +541,7 @@ function bindCommittedReceipt(s,value){
  if(['final-prepared','activation-pending','activated','acknowledged'].includes(value.transfer_phase)){
   if(s.serverId&&s.serverId!==value.session_id)serverSessions.delete(s.serverId);
   s.serverId=pending.serverId=value.session_id;serverSessions.set(s.serverId,s);
+  s.returnURL=undefined;s.autoReturned=false;
   pending.viewerURL=s.viewerURL=live.link(value.session_id);pending.status='completed';s.phase='transferred';pending.finalSealed=true;
  }else if(value.transfer_phase==='prepared'){pending.status='prepared';s.phase='handoff-prepared';}
  else{pending.status='committed';s.phase='handoff-committed';}
@@ -631,7 +632,7 @@ async function handoffGo(req,res,s){
   else if(s.forward.committedStorageTransferVersion===1)throw Error('Committed operation cannot change protocols');
   admitted=true;s.phase='handoff-prepared';
   const opened=isCommitted?await goBackend.committed.open({url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer):
-   await openHandoff(owner,{url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
+   await openHandoff(owner,{url:url.href,localProfile:s.localProfile,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
   // Even a replay reads and hashes its body. A prepared receipt cannot bypass
   // the native same-nonce/different-payload collision check.
   if(isCommitted)bindCommittedReceipt(s,opened);else bindOpenReceipt(s,opened);
@@ -697,6 +698,18 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    return json(res,404,{error:'Unknown mirror route'});
   }
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
+  if(!serverOnly&&goBackend&&localEnabled&&path==='/view-api/return-client'&&req.method==='POST'){
+   const control=/^View ([\w.-]+)$/.exec(req.headers.authorization||'')?.[1];
+   if(!control||req.headers.origin!==new URL(base).origin)return json(res,403,{error:'Control viewer required'});
+   const data=await body(req,16384);
+   const {id,localProfile,expires}=await goBackend.adoptControl(control);
+   if(!serverSessions.has(id)){
+    if(sessions.size>=maxSessions)return json(res,409,{error:'Local capacity reached'});
+    serverSessions.set(id,{serverId:id,localProfile,expires:Math.min(expires*1000,Date.now()+lifetime),viewerURL:base+'/view#'+control,phase:'transferred',forward:{activationState:'activated'},storageScope:randomUUID(),reads:new Set(),writes:0,inFlight:0});
+   }
+   try{return json(res,200,await returnClient(id,data));}
+   catch(e){return json(res,409,{error:e.code==='startup_busy'?'Страница ещё запускается. Повторите переход.':'Состояние страницы пока нельзя перенести. Серверная вкладка сохранена.'});}
+  }
   if(serverOnly&&path==='/view-api/bootstrap'){
    if(req.method!=='GET')return json(res,405,{error:'GET required'});
    return json(res,200,{...(goBackend?.launcher?.bootstrap()||{startURL,allowedModes:(goBackend?.allowedModes()||allowedModes).filter(mode=>mode!=='scramjet')}),publicLaunch});
@@ -750,7 +763,7 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    }else s.phase='client';
    s.instance=instance;
    let committedCapability;
-   if(goBackend)try{const current=await goBackend.capacity();if(current.committedStorageTransferVersion===1&&typeof current.transferJournalId==='string'&&current.transferJournalId){committedCapability={committedStorageTransferVersion:1,transferJournalId:current.transferJournalId};s.committedNegotiated=true;}}catch{}
+   if(goBackend&&!s.localProfile)try{const current=await goBackend.capacity();if(current.committedStorageTransferVersion===1&&typeof current.transferJournalId==='string'&&current.transferJournalId){committedCapability={committedStorageTransferVersion:1,transferJournalId:current.transferJournalId};s.committedNegotiated=true;}}catch{}
    return json(res,200,{...committedCapability,allowedModes:goBackend?.allowedModes()||allowedModes,url:s.url,phase:s.phase,handoff:handoffEnabled,storageTransferVersion:2,...(goBackend?{sessionStorageTransferVersion:1,deferredActivationVersion:1}:{}),clientAssetVersion,storageScope:s.phase==='returning'?s.returnScope:s.storageScope,retiredStorageScopes:s.retiredStorageScopes||[],recent:s.recent||[],chrome:s.chrome,...(s.bootstrap?{bootstrap:s.bootstrap}:{}),...(s.phase==='returning'?{returnRevision:s.returnRevision}:{}),...(s.forward?.status==='aborted'&&s.forward.owner===instance&&s.forward.scope===s.storageScope?{handoffRevision:s.forward.revision,handoffOwner:s.forward.owner,handoffStatus:'aborted'}:{})});
   }
   if(path==='/commit-handoff')return await committedRoute(req,res,s,'commit');

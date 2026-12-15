@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -217,9 +218,17 @@ func (r *CommittedRetirement) FinalState() (StorageState, SessionStorageState, R
 	sort.Slice(scopes, func(i, j int) bool { return storageScopeIdentity(scopes[i]) < storageScopeIdentity(scopes[j]) })
 	for _, scope := range scopes {
 		var entries []StorageEntry
-		err = s.readRetiredScope(r.target, scope, func(ctx context.Context, c *chromedp.Target, _ runtime.ExecutionContextID) error {
-			var e error
-			entries, e = readNativeSessionStorage(ctx, c, scope.nativeKey)
+		err = s.readRetiredScope(r.target, scope, func(ctx context.Context, c *chromedp.Target, execution runtime.ExecutionContextID) error {
+			// visit has verified this exact storage partition, including restored scopes without a native key.
+			raw, e := storageEval(ctx, c, `Array.from({length:sessionStorage.length},(_,i)=>{const k=sessionStorage.key(i);return [k,sessionStorage.getItem(k)]})`, execution)
+			if e != nil {
+				return e
+			}
+			var pairs [][]json.RawMessage
+			if e = json.Unmarshal(raw, &pairs); e != nil {
+				return e
+			}
+			entries, e = decodeSessionEntries(pairs)
 			return e
 		})
 		if err != nil {

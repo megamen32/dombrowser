@@ -309,6 +309,14 @@ func textPage(txt string, offset, limit int) (string, int) {
 	}
 	return string(r[offset:min(offset+limit, len(r))]), len(r)
 }
+func (st *session) checkMCPTransfer() error {
+	st.clearExpiredReturn()
+	if st.returning != nil || st.activationPending() {
+		return errors.New("browser ownership is being transferred")
+	}
+	return nil
+}
+
 func (s *stage) lockMCP(id string) (*session, error) {
 	s.mu.Lock()
 	st := s.sessions[id]
@@ -320,6 +328,10 @@ func (s *stage) lockMCP(id string) (*session, error) {
 	if st.closed {
 		st.mu.Unlock()
 		return nil, errors.New("session closed")
+	}
+	if err := st.checkMCPTransfer(); err != nil {
+		st.mu.Unlock()
+		return nil, err
 	}
 	st.syncTabs()
 	st.touch()
@@ -389,6 +401,20 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 				return nil, errors.New("this MCP is bound to the registered site")
 			}
 			a.Service = a.boundSite
+		}
+		if a.Profile != "" && a.Resume != nil && *a.Resume && (a.Service == "" || a.Service == "public") && s.profiles != nil {
+			s.mu.Lock()
+			var source string
+			for _, lease := range s.localProfiles {
+				if lease.source != "" && lease.profile == a.Profile && lease.operation == "" && time.Now().Before(lease.until) {
+					source = lease.source
+					break
+				}
+			}
+			s.mu.Unlock()
+			if source != "" {
+				return result(map[string]any{"session_id": source, "viewer_url": s.viewerURL(source, "control"), "allowedModes": s.modes.allowedModes(), "display_mode": "scramjet"}, "Profile active in Local"), nil
+			}
 		}
 		id, st, err := s.openMCP(a)
 		if err != nil {

@@ -160,6 +160,8 @@ export async function createGoBackend({
   if(stopped)return Promise.reject(engineError());
   if(['open','finalize-transfer','prepare-return','retire-return','final-return','ack-final-return','commit-return','renew-return','cancel-return'].includes(action))requireMode(effectiveModes,'scramjet');
   if(['open','finalize-transfer','open-server'].includes(action))nativeMode(effectiveModes,payload.mode);
+  const lease=known.get(payload.session_id)?.localProfile;
+  if(lease&&['prepare-return','renew-return','commit-return','cancel-return','status','retire-return','final-return','ack-final-return','transfer-status'].includes(action))payload={...payload,local_profile:lease};
   const raw=preparedRaw??Buffer.from(JSON.stringify(payload));
   const responseLimit=committedActions.has(action)||payload.committedStorageTransferVersion===1?MAX_COMMITTED_RESPONSE:MAX_STATE;
   if(raw.length>MAX_STATE)return Promise.reject(Error('Browser state exceeds the handoff budget'));
@@ -174,6 +176,7 @@ export async function createGoBackend({
     res.once('error',()=>finish(engineError()));res.once('aborted',()=>finish(engineError()));
     res.once('end',()=>{
      const responseBody=Buffer.concat(chunks).toString('utf8');
+     if(action==='prepare-return'&&res.statusCode===409&&responseBody.includes('browser execution changed during storage transfer'))return finish(Object.assign(engineError(409),{code:'startup_busy'}));
      if(process.env.DOM_CST_DEBUG==='1'&&(committedActions.has(action)||payload.committedStorageTransferVersion===1))try{
       const value=JSON.parse(responseBody),diagnostic={component:'committed-private',action,status:res.statusCode};
       for(const field of ['code','transfer_phase','transfer_revision','final_generation','pending','native_copy_available','storage_verified','activation_state','alive','source_retired','source_closed','closed'])if(value[field]!==undefined)diagnostic[field]=value[field];
@@ -372,7 +375,7 @@ export async function createGoBackend({
   async function openHandoff(_owner,args,storageState,mode,environment,tabState){
    requireMode(effectiveModes,'scramjet');mode=nativeMode(effectiveModes,mode);
    const identity=openIdentity(args),transfer=sessionStorageTransferOf(tabState||{});
-   const payload={url:args.url,storageState,mode,environment,storageTransferVersion:2,deferredActivationVersion:1,...identity,...transfer};
+   const payload={url:args.url,storageState,mode,environment,storageTransferVersion:2,deferredActivationVersion:1,...identity,...transfer,...(args.localProfile?{local_profile:args.localProfile}:{})};
    const raw=Buffer.from(JSON.stringify(payload)),digest=createHash('sha256').update(raw).digest('hex');
    const previous=expectedOpen(identity);
    if(previous&&previous.digest!==digest)throw openConflict();
@@ -538,7 +541,11 @@ export async function createGoBackend({
     }
    }
    if(!item.pending){
-    const prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2,...(item.sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});
+    let prepared;
+    for(let attempt=0;!prepared;attempt++){
+     try{prepared=await request('prepare-return',{session_id:id,idleMs,storageTransferVersion:2,...(item.sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{})});}
+     catch(e){if(e.code!=='startup_busy'||attempt>=4)throw e;await new Promise(resolve=>setTimeout(resolve,400));}
+    }
    if(prepared.session_id!==id||typeof prepared.return_token!=='string'||!prepared.return_token)throw engineError();
    try{
     const transfer=sessionStorageTransferOf(prepared);
@@ -599,6 +606,13 @@ export async function createGoBackend({
  }):null;
  return {
   live,resourceOrigin,committed,committedReturn,prepareServerLaunch,openServer,recoverServerOpen,abortServerOpen,launcher,
+  async adoptControl(control_view){
+   const value=await request('adopt-control',{control_view});
+   const {session_id:id,local_profile:localProfile,expires}=value;
+   if(!id||!localProfile||!Number.isSafeInteger(expires)||expires<=now())throw engineError();
+   if(!known.has(id))known.set(id,{expires,localProfile,sessionStorageTransferVersion:1,activation:{state:'activated'}});
+   return {id,localProfile,expires};
+  },
   allowedModes:()=>[...effectiveModes],
   async serveResource(req,res,pathname){
    if(!/^\/p\/[A-Za-z0-9_~-]+\/[A-Za-z0-9_-]+$/.test(pathname))return false;

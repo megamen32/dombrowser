@@ -46,7 +46,7 @@ func (s *stage) clientCommittedReturnRoute(w http.ResponseWriter, a clientReques
 	}
 	unlock := s.lockTransferAction(owner.ID)
 	defer unlock()
-	st, _ := s.lockClient(a.SessionID)
+	st, _ := s.lockReturnSource(a)
 	if st != nil {
 		defer st.mu.Unlock()
 	}
@@ -178,6 +178,12 @@ func (s *stage) clientCommittedReturnHTTP(w http.ResponseWriter, st *session, a 
 		if err != nil {
 			break
 		}
+		if st.localEligible && st.profile != "" {
+			version, stored := profileStorageFormat(state)
+			if err = s.profiles.save(st.profile, st.profileScope, &savedProfile{Version: version, Scope: st.profileScope, StorageState: stored, Tabs: []string{p.URL}}); err != nil {
+				break
+			}
+		}
 		payload := transferJSON(map[string]any{"url": p.URL, "return_token": p.Token, "storageState": state, "sessionStorage": ss, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
 		r, err = s.transfers.Finalize(owner, c.finalID, payload, transferJSON(evidence))
 		if err == nil {
@@ -208,6 +214,12 @@ func (s *stage) clientCommittedReturnHTTP(w http.ResponseWriter, st *session, a 
 		st.closed = true
 		st.returning = nil
 		s.mu.Lock()
+		if st.localEligible {
+			if s.localProfiles == nil {
+				s.localProfiles = make(map[string]localProfileLease)
+			}
+			s.localProfiles[r.Binding.OwnerCapabilityDigest] = localProfileLease{profile: st.profile, start: st.startURL, source: a.SessionID, until: time.Now().Add(12 * time.Hour)}
+		}
 		s.forgetSessionLocked(a.SessionID, st)
 		s.mu.Unlock()
 		writeTransferReply(w, r, map[string]any{"closed": true})

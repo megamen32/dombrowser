@@ -49,6 +49,8 @@ type session struct {
 	activation                    *clientActivation
 	openOperationID               string
 	profile                       string
+	localProfile                  string
+	localEligible                 bool
 	profileScope                  string
 	profileDirty                  bool
 	profileCheckAt                time.Time
@@ -65,6 +67,7 @@ type stage struct {
 	mu                  sync.Mutex
 	engine              *engine.Engine
 	sessions            map[string]*session
+	localProfiles       map[string]localProfileLease
 	openCleanup         map[string]*session // unpublished failed contexts; still charged in pending
 	pending             int
 	pendingMCP          int
@@ -445,10 +448,16 @@ func (s *stage) createWithViewerPolicy(mcpOwned bool, url string, state *engine.
 	if viewerTabs {
 		b.EnableViewerTabPolicy()
 	}
+	if mcpOwned && public && len(origins) == 0 && s.clientEnabled && s.modes.enabled("scramjet") && s.transfers != nil {
+		committedVersion = committedStorageTransferVersion
+	}
 	if committedVersion != 0 {
 		if err := b.EnableCommittedStorageTransfer(committedVersion); err != nil {
 			return "", nil, closeFailed(b, err)
 		}
+	}
+	if mcpOwned && public && len(origins) == 0 && s.clientEnabled && s.modes.enabled("scramjet") {
+		sessionVersion = engine.SessionStorageTransferVersion
 	}
 	if sessionVersion == engine.SessionStorageTransferVersion {
 		if err := b.EnableSessionStorageTransfer(sessionVersion); err != nil {

@@ -99,7 +99,9 @@ func verifyCommittedTrace(body []byte, markers map[string]string) ([]committedAd
 		}
 		return v, nil
 	}
-	want := map[string]float64{"traced_final_flush_succeeded": 1, "traced_final_flush_failed": 0, "traced_flushes_failed": 0, "traced_chunks_discarded": 0, "traced_patches_discarded": 0, "traced_total_buffers": 1}
+	// Perfetto's service-wide discarded chunks include late writes to prior traces.
+	// Check this trace's buffer counters below, including chunks_discarded.
+	want := map[string]float64{"traced_final_flush_succeeded": 1, "traced_final_flush_failed": 0, "traced_flushes_failed": 0, "traced_total_buffers": 1}
 	for key, value := range want {
 		actual, err := stat(key)
 		if err != nil {

@@ -32,7 +32,7 @@ func (s *stage) clientCommittedTransferHTTP(w http.ResponseWriter, a clientReque
 	if sourceLookup {
 		prior, err := s.transfers.ReturnForSource(a.SessionID, owner.Binding)
 		if err != nil && transferStatusCode(err) == 404 {
-			st, lockErr := s.lockClient(a.SessionID)
+			st, lockErr := s.lockReturnSource(a)
 			if lockErr != nil {
 				problem(w, 503, errors.New("original native source is unavailable"))
 				return true
@@ -371,6 +371,11 @@ func (s *stage) prepareTransferFinal(owner transferOwner, r transferRecord) (tra
 		return r, nil, err
 	}
 	a.OpenOperationID = r.Destination.OperationID
+	s.mu.Lock()
+	if _, ok := s.localProfiles[r.Binding.OwnerCapabilityDigest]; ok {
+		a.LocalProfile = r.Binding.OwnerCapabilityDigest
+	}
+	s.mu.Unlock()
 	a.DeferredActivationVersion = engine.DeferredActivationVersion
 	a.CommittedStorageTransferVersion = committedStorageTransferVersion
 	if a.Mode == "" {
@@ -437,6 +442,7 @@ func (s *stage) activateCommittedTransfer(owner transferOwner, r transferRecord,
 			return r, nil, err
 		}
 	}
+	s.restoreLocalProfile(st)
 	st.touch()
 	st.expires = time.Now().Add(12 * time.Hour)
 	return r, map[string]any{"alive": true, "activation_state": "activated", "destination_document_id": document, "viewer_url": s.publicBase + "/view#" + signViewToken(s.clientViewKey, copy.SessionID, "control")}, nil

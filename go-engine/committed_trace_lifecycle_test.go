@@ -114,6 +114,13 @@ func TestCommittedTraceReadFailureClosesStream(t *testing.T) {
 	}
 }
 func TestCommittedTraceBusyReservationAndHistoricalRefusal(t *testing.T) {
+	for _, reason := range []string{"swap", "remove"} {
+		n := &committedNetwork{producers: map[string]*committedProducer{"old": {Frame: "frame"}}}
+		n.observeRenderer("session", "Page.frameDetached", []byte(`{"frameId":"frame","reason":"`+reason+`"}`))
+		if (validateCommittedProducerHistory(n.producers, nil) == nil) != (reason == "remove") {
+			t.Fatal(reason)
+		}
+	}
 	e := &Engine{}
 	n := &committedNetwork{session: &Session{root: context.Background(), engine: e}}
 	first, next := &committedTrace{n: n}, &committedTrace{n: n}

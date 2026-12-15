@@ -98,7 +98,7 @@ func (m *displayModes) fullPixels(forced, domReady bool) (bool, error) {
 
 func (st *session) allowedModes() []string {
 	allowed := st.modes.allowedModes()
-	if st.handoff {
+	if st.handoff || st.localEligible {
 		return allowed
 	}
 	out := []string{}

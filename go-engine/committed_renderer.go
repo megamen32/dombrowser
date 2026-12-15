@@ -17,8 +17,8 @@ import (
 const committedInventoryLimit = 16384
 
 type committedProducer struct {
-	Frame           string
-	Trusted, Closed bool
+	Frame                    string
+	Trusted, Closed, Removed bool
 }
 
 // Runs on the native transport before a subsequent command reply is delivered.
@@ -26,7 +26,7 @@ type committedProducer struct {
 // lifecycle retirement removes that route. Producer history is retained here.
 func (w *bootstrapTransport) observeCommittedRenderer(message *cdproto.Message) {
 	method := string(message.Method)
-	if method != "Network.requestWillBeSent" && method != "Runtime.executionContextCreated" && method != "Runtime.executionContextDestroyed" && method != "Runtime.executionContextsCleared" && method != "Target.detachedFromTarget" && method != "Inspector.targetCrashed" && method != "Target.targetCrashed" {
+	if method != "Page.frameDetached" && method != "Network.requestWillBeSent" && method != "Runtime.executionContextCreated" && method != "Runtime.executionContextDestroyed" && method != "Runtime.executionContextsCleared" && method != "Target.detachedFromTarget" && method != "Inspector.targetCrashed" && method != "Target.targetCrashed" {
 		return
 	}
 	sid := message.SessionID
@@ -69,6 +69,18 @@ func (n *committedNetwork) observeRenderer(sid target.SessionID, method string, 
 		return
 	}
 	switch method {
+	case "Page.frameDetached":
+		var e struct {
+			Frame  string `json:"frameId"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Reason == "remove" && e.Frame != "" {
+			for _, p := range n.producers {
+				if p.Frame == e.Frame {
+					p.Removed = true
+				}
+			}
+		}
 	case "Network.requestWillBeSent":
 		var e struct {
 			ID      string                       `json:"requestId"`
@@ -346,7 +358,7 @@ func (n *committedNetwork) traceBarrier(t *committedTrace) (uint64, error) {
 
 func validateCommittedProducerHistory(producers map[string]*committedProducer, current map[string]string) error {
 	for unique, p := range producers {
-		if !p.Trusted && current[unique] != p.Frame {
+		if !p.Trusted && !p.Removed && current[unique] != p.Frame {
 			return errors.New("historical native application realm has no covered terminal admission receipt")
 		}
 	}

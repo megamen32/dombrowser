@@ -20,12 +20,30 @@ func committedTraceTestPayload(t *testing.T) (map[string]any, map[string]string)
 	events = append(events, map[string]any{"name": "ResourceSendRequest", "args": map[string]any{"data": map[string]any{"frame": "frame", "requestId": "native-1", "url": "https://fixture.invalid/tail", "requestMethod": "GET"}}})
 	return map[string]any{"metadata": map[string]any{"trace_processor_stats": stats}, "traceEvents": events}, markers
 }
+func TestRetiredStoragePairs(t *testing.T) {
+	for _, text := range []string{`null`, `[[]]`, `[["key",null]]`, `[["key","value"]]`, `[]`} {
+		var pairs [][]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &pairs); err != nil {
+			t.Fatal(err)
+		}
+		_, err := decodeSessionEntries(pairs)
+		if (err == nil) != (text == `[["key","value"]]` || text == `[]`) {
+			t.Fatal(text, err)
+		}
+	}
+}
 func TestCommittedTraceRequiresAffirmativeReceipts(t *testing.T) {
 	cases := []struct {
 		name   string
 		change func(map[string]any)
 	}{
 		{"native_positive", func(map[string]any) {}},
+		{"prior_trace_discards", func(d map[string]any) {
+			d["metadata"].(map[string]any)["trace_processor_stats"].(map[string]any)["traced_chunks_discarded"] = 3.0
+		}},
+		{"current_buffer_discards", func(d map[string]any) {
+			d["metadata"].(map[string]any)["trace_processor_stats"].(map[string]any)["traced_buf"].([]any)[0].(map[string]any)["chunks_discarded"] = 1.0
+		}},
 		{"missing_final_flush", func(d map[string]any) {
 			delete(d["metadata"].(map[string]any)["trace_processor_stats"].(map[string]any), "traced_final_flush_succeeded")
 		}},
@@ -50,7 +68,7 @@ func TestCommittedTraceRequiresAffirmativeReceipts(t *testing.T) {
 			tc.change(d)
 			raw, _ := json.Marshal(d)
 			got, err := verifyCommittedTrace(raw, markers)
-			if tc.name == "native_positive" {
+			if tc.name == "native_positive" || tc.name == "prior_trace_discards" {
 				if err != nil || len(got) != 1 {
 					t.Fatalf("actual affirmative receipt rejected: %v %+v", err, got)
 				}

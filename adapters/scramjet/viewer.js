@@ -220,7 +220,13 @@ function go(raw){
  catch(e){say(e.message,true)}
 }
 document.querySelector('#nav').onsubmit=e=>{e.preventDefault();go(address.value)};
-document.querySelector('#demo').onclick=()=>{if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
+let embeddedHome='';
+if(window.parent!==window)try{
+ const url=new URL(sessionStorage.getItem('dombrowser:integration-home'));
+ if(url.protocol==='https:'&&!url.username&&!url.password)embeddedHome=url.href;
+}catch{}
+const nativeLink=url=>embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url;
+document.querySelector('#demo').onclick=()=>{if(embeddedHome)return go(embeddedHome);if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');
 for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{
@@ -371,7 +377,7 @@ async function runCommittedTransfer(operationId,sourceContext){
  await committedStep(()=>coordinator.acknowledgeAndRelease(async()=>{await releaseLocalScope();}));
  sessionStorage.removeItem(committedRecoveryKey);
  try{localStorage.removeItem(committedTailKey(operationId));sessionStorage.removeItem(committedTabKey(storageScope));}catch{}
- location.replace(activated.viewer_url);
+ location.replace(nativeLink(activated.viewer_url));
 }
 async function issueOperationId(){
  const {operationId}=await (await api('/operation-id')).json();
@@ -412,6 +418,7 @@ async function transferCommitted(mode){
  }
 }
 async function transfer(mode){
+ if(committedReturnCoordinator){say('Завершается восстановление страницы. Повторите переключение через несколько секунд.',true);return;}
  if(!modeAllowed(mode)||!modeAllowed('scramjet')){say('Этот режим отключён в приложении.',true);return;}
  if(committedStorageTransferVersion===1)return transferCommitted(mode);
  if(phase!=='client'||!canHandoff)return;
@@ -458,7 +465,7 @@ async function transfer(mode){
   if(!activated)return;
   // Persistent Local backup survives every uncertain activation outcome.
   try{await releaseLocalScope()}catch{}
-  clearForward();location.replace(activated.viewer_url);
+  clearForward();location.replace(nativeLink(activated.viewer_url));
  }
  async function capture(){
   const before=stamp();
@@ -773,7 +780,7 @@ async function abandonRestore(data){
  catch(error){await retireProvenRestore(data,error);throw error}
  if(!cancelled.viewer_url)throw Error('Не удалось восстановить исходную серверную сессию');
  await confirmRetirements(true,work?.pending===true);
- restoreWork.delete(data);location.replace(cancelled.viewer_url);return false;
+ restoreWork.delete(data);location.replace(nativeLink(cancelled.viewer_url));return false;
 }
 function returnLease(data){
  const until=Date.now()+120000;
@@ -936,6 +943,7 @@ async function restoreCommittedReturn(){
    await new Promise(resolve=>setTimeout(resolve,50));
   }
  },isCurrent));
+ committedReturnCoordinator=null;
  installWebMCP();
 }
 async function start(){
@@ -976,7 +984,7 @@ async function start(){
     if(recovery.stage==='retired'){
      const activated=await activateRetiredForward(data);
      if(!activated)return;
-     await confirmRetirements(true);clearForward();location.replace(activated.viewer_url);return;
+     await confirmRetirements(true);clearForward();location.replace(nativeLink(activated.viewer_url));return;
     }
     if(!['opening','prepared','unverified'].includes(data.handoffActivationState))throw Error('Запуск серверной сессии ещё не подтверждён; сохранённые данные остаются на месте');
     const cancelled=await (await api('/abort-handoff',{revision:data.handoffRevision,storageScope})).json();
@@ -986,7 +994,7 @@ async function start(){
   }
  if(data.viewer_url&&!committedRecovery){
   if(data.deferredActivationVersion===1&&data.handoffActivationState!=='activated')throw Error('Нет точного подтверждения завершения исходной страницы');
-  location.replace(data.viewer_url);return;
+  location.replace(nativeLink(data.viewer_url));return;
  }
  if(data.storageTransferVersion!==2)throw Error('Требуется актуальная версия передачи данных');
  if(data.sessionStorageTransferVersion!==undefined&&data.sessionStorageTransferVersion!==1)throw Error('Неподдерживаемая версия передачи данных вкладки');

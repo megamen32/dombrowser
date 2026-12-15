@@ -585,11 +585,14 @@ func readNativeSessionStorage(ctx context.Context, client *chromedp.Target, key 
 	if err := client.Call(ctx, "DOMStorage.getDOMStorageItems", map[string]any{"storageId": map[string]any{"storageKey": key, "isLocalStorage": false}}, &result); err != nil {
 		return nil, err
 	}
-	if result.Entries == nil || len(result.Entries) > 16384 {
+	return decodeSessionEntries(result.Entries)
+}
+func decodeSessionEntries(pairs [][]json.RawMessage) ([]StorageEntry, error) {
+	if pairs == nil || len(pairs) > 16384 {
 		return nil, errors.New("invalid native sessionStorage snapshot")
 	}
-	entries := make([]StorageEntry, 0, len(result.Entries))
-	for _, pair := range result.Entries {
+	entries := make([]StorageEntry, 0, len(pairs))
+	for _, pair := range pairs {
 		if len(pair) != 2 {
 			return nil, errors.New("invalid native sessionStorage entry")
 		}

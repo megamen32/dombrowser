@@ -56,6 +56,10 @@ func (s *stage) finishActivationAbort(id string, st *session) error {
 		}
 	}
 	s.activationAborts[id] = returnReceipt{token: p.token, expires: time.Now().Add(12 * time.Hour)}
+	if lease, ok := s.localProfiles[st.localProfile]; ok && lease.operation == st.openOperationID {
+		lease.operation = ""
+		s.localProfiles[st.localProfile] = lease
+	}
 	s.forgetSessionLocked(id, st)
 	return nil
 }
@@ -89,9 +93,21 @@ func (s *stage) clientActivationHTTP(w http.ResponseWriter, st *session, a clien
 		result["error"] = err.Error()
 		w.WriteHeader(http.StatusServiceUnavailable)
 	} else if p.state == "activated" {
+		s.restoreLocalProfile(st)
 		st.touch()
 	}
 	writeJSON(w, result)
+}
+
+func (s *stage) restoreLocalProfile(st *session) {
+	if st.localEligible && st.profile == "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		lease := s.localProfiles[st.localProfile]
+		delete(s.localProfiles, st.localProfile)
+		st.profile, st.profileScope = lease.profile, "public"
+		st.profileDirty = true
+	}
 }
 
 func (st *session) renewReturn(ticket string) error {
