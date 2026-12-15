@@ -784,7 +784,8 @@
       if(generation!==undefined&&generation!==batch.generation){inputSync.reset();}
       if(player)player.destroy();
       root.replaceChildren();generation=batch.generation;domReady=false;
-      player=new rrweb.Replayer([],{root,liveMode:true,useVirtualDom:false,mouseTail:false,triggerFocus:false,showWarning:false});
+      // Live dialogs must finish their entrance even when rrweb marks the snapshot paused.
+      player=new rrweb.Replayer([],{root,liveMode:true,pauseAnimation:false,useVirtualDom:false,mouseTail:false,triggerFocus:false,showWarning:false});
       const currentPlayer=player;
       player.on('fullsnapshot-rebuilded',()=>{
         if(player!==currentPlayer||pixelMode||disposed)return;
