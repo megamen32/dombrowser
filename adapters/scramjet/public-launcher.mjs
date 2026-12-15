@@ -9,7 +9,7 @@ export function configuredPublicLaunch(raw=process.env.DOMBROWSER_PUBLIC_LAUNCH)
 
 // Only this opt-in entry is public. Native allocation still uses the existing
 // signed grant, durable prepared operation and native capacity admission.
-export function createPublicLauncher({origin,enabled=false,launcher,now=()=>Date.now()}){
+export function createPublicLauncher({origin,enabled=false,launcher,local,now=()=>Date.now()}){
  if(new URL(origin).origin!==origin||typeof enabled!=='boolean')throw Error('Invalid public launcher configuration');
  let window=now(),issued=0;
  return Object.freeze({enabled,async handle(req,res){
@@ -21,10 +21,14 @@ export function createPublicLauncher({origin,enabled=false,launcher,now=()=>Date
    let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>1024)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
    let input;try{input=JSON.parse(raw||'{}');}catch{throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');
-   if(!launcher)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
+   if(!launcher&&!local)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
    const current=now();if(current-window>=60_000){window=current;issued=0;}
    if(issued>=30)return json(res,429,{error:'Browser startup is busy; retry shortly',code:'public_launch_rate_limited'},{'Retry-After':'60'});
    issued++;
+   if(local){
+    const minted=local();
+    return json(res,200,{client_token:new URL(minted.url).hash.slice(1),expires_in:minted.expires_in});
+   }
    const minted=await launcher.mint(),url=new URL(minted.url),token=url.hash.slice('#launcher='.length);
    if(url.origin!==origin||!url.hash.startsWith('#launcher=')||!/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]{43}$/.test(token)
     ||!Number.isSafeInteger(minted.expires_in)||minted.expires_in<=0)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
