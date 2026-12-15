@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+
+test('small JSON writes finish even when the caller ignores the body', async () => {
+ const source=readFileSync(new URL('./response-drain.js',import.meta.url),'utf8');
+ for(const [method,type,size,expected] of [['POST','application/json',2,1],['GET','application/json',2,0],['POST','text/event-stream',2,0],['POST','application/json',1000000,0]]){
+  let copies=0;
+  const response=new Response('{}',{headers:{'content-type':type,'content-length':String(size)}});
+  const clone=response.clone.bind(response);
+  response.clone=()=>{copies++;return clone()};
+  const realm={fetch:async()=>response};vm.runInNewContext(source,realm);
+  assert.equal(await realm.fetch('/',{method}),response);
+  assert.equal(copies,expected);
+  assert.deepEqual(await response.json(),{});
+ }
+});

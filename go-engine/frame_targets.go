@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,9 @@ import (
 )
 
 const maxSemanticFrames = 15
+
+//go:embed response-drain.js
+var responseDrain string
 
 type frameTarget struct {
 	ctx             context.Context
@@ -400,7 +404,7 @@ func (t *Tab) configureFrameTarget(ctx context.Context, c cdp.Session) error {
 	script := lifecycleSource(recorder)
 	if t.session.public && t.session.sessionStorageVersion != 0 {
 		// A service worker can keep writing after the page is frozen and cannot move to Local.
-		script = "delete Navigator.prototype.serviceWorker;\n" + script
+		script = "delete Navigator.prototype.serviceWorker;\n" + responseDrain + "\n" + script
 	}
 	if _, err := cdp.Call(ctx, c, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: script}); err != nil {
 		return err
