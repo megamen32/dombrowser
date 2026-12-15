@@ -2,10 +2,15 @@ export function presentationRoute(mode,connected){
  return mode==='scramjet'?'source':connected?'mirror':'transfer';
 }
 
+export function fitLine(width,height,measured,size){
+ return Math.min(size,height/1.15,measured>0?size*width/measured:size);
+}
+
 // Keep the original WebRTC peer on the device. Send only visible layout,
 // never page scripts, form values, URLs or browser storage.
 function paintList(doc){
  const nodes=[],range=doc.createRange(),win=doc.defaultView;
+ const ctx=document.createElement('canvas').getContext('2d');
  const visible=r=>r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<win.innerWidth&&r.top<win.innerHeight;
  function add(r,style,text=''){
   if(nodes.length>=1500)throw Error('Layout too large');
@@ -18,13 +23,32 @@ function paintList(doc){
   if(visible(r)){
    const border=s.borderTopStyle==='solid'?parseFloat(s.borderTopWidth):0;
    if(s.backgroundColor!=='rgba(0, 0, 0, 0)'||border)add(r,{bg:s.backgroundColor,border,stroke:s.borderTopColor,radius:parseFloat(s.borderTopLeftRadius)||0});
-   if(el.ariaLabel&&!el.innerText?.trim()&&el.matches('button,[role=button]'))add(r,{color:s.color,size:11,weight:500},el.ariaLabel.slice(0,80));
+   const label=el.ariaLabel||el.title;
+   if(typeof label==='string'&&label.trim()&&!el.innerText?.trim()&&el.matches('button,[role=button]')){
+    const words=label.trim().slice(0,80).split(/\s+/);
+    ctx.font='500 12px system-ui';
+    const widths=words.map(word=>ctx.measureText(word).width);
+    const size=fitLine(r.width-2,r.height/words.length,Math.max(...widths),12);
+    const line=size*1.15;
+    words.forEach((word,i)=>{
+     const w=widths[i]*size/12+2;
+     add({left:r.left+(r.width-w)/2,top:r.top+(r.height-words.length*line)/2+i*line,width:w,height:line+1},{color:s.color,size,weight:500},word);
+    });
+   }
   }
   for(const child of el.childNodes){
    if(child.nodeType===1)walk(child);
    else if(child.nodeType===3&&child.textContent.trim()){
     range.selectNodeContents(child);const box=range.getBoundingClientRect();
-    if(visible(box))add(box,{color:s.color,size:parseFloat(s.fontSize),weight:parseInt(s.fontWeight)||400},child.textContent.trim().slice(0,2048));
+    if(visible(box)){
+     const text=child.textContent.trim().slice(0,2048),weight=parseInt(s.fontWeight)||400;
+     let size=parseFloat(s.fontSize);
+     if(range.getClientRects().length===1){
+      ctx.font=`${weight} ${size}px system-ui`;
+      size=fitLine(box.width,box.height,ctx.measureText(text).width+1,size);
+     }
+     add(box,{color:s.color,size,weight},text);
+    }
    }
   }
  }
@@ -45,7 +69,7 @@ export function startPresentation({source,root,mode,request,ready,failed}){
  };
  layer.onwheel=e=>{
   const r=layer.getBoundingClientRect();let el=doc.elementFromPoint(e.clientX-r.left,e.clientY-r.top);
-  while(el&&el.scrollHeight<=el.clientHeight)el=el.parentElement;
+  while(el&&(el.scrollHeight<=el.clientHeight||!['auto','scroll'].includes(doc.defaultView.getComputedStyle(el).overflowY)))el=el.parentElement;
   (el||doc.scrollingElement)?.scrollBy(e.deltaX,e.deltaY);
  };
  async function update(){
