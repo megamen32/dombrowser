@@ -132,10 +132,10 @@
  document.querySelector('#nav')?.addEventListener('submit',e=>{
   if(!launchVisible)return;e.preventDefault();e.stopImmediatePropagation();void launch(document.querySelector('#address')?.value);
  },true);
- function transport(next){if(mode!==next){mode=next;emit('dom-browser/transport',{mode});}}
+ function transport(next){if(mode!==next){mode=next;globalThis.DOMBrowserDebug?.log('transport '+next);emit('dom-browser/transport',{mode});}}
  function receive(event,value){
   if(event==='mirror'&&value.session_id===session)emit('dom-browser/batch',value);
-  else if(event==='browser-error')error(value.message);
+  else if(event==='browser-error'){globalThis.DOMBrowserDebug?.log('server stream error');error(value.message)}
  }
  function decodeBinary(buffer){
   if(buffer.byteLength<4)throw Error('Invalid viewer frame');

@@ -40,6 +40,11 @@ body[data-client-first] #surface>iframe[hidden]{display:none}
 #nav #mode-toggle[aria-busy=true]{color:#f5c451;background:#f5c45126}
 #mode-menu{position:absolute;bottom:calc(100% + 12px);right:0;width:min(264px,calc(100vw - 24px));padding:6px;color:#f6f6f7;background:rgba(28,30,34,.98);border:1px solid #ffffff25;border-radius:16px;box-shadow:0 5px 20px #0005}
 #mode-menu[hidden]{display:none}
+#dev-console{width:min(720px,96vw);padding:16px;border:1px solid #555;border-radius:16px;background:#1c1e22;color:#fff;font-weight:600}
+#dev-console::backdrop{background:#0008}
+#dev-console textarea{display:block;width:100%;height:50dvh;margin:12px 0;background:#111;color:#eee;border:1px solid #555;padding:8px;font:12px monospace;resize:none}
+#dev-console button{padding:10px;margin:3px;border:0;border-radius:8px;background:#383a42;color:white;cursor:pointer}
+#dev-console #copy-console{background:#256542}
 .foot{pointer-events:none}.foot button,.foot a{pointer-events:auto}
 #mode-menu{max-height:calc(100dvh - 74px - var(--bar-bottom));overflow-y:auto;overscroll-behavior:contain}
 body[data-address-position=below]:not([data-chrome-collapsed],[data-chrome-idle],[data-readonly]) #surface{bottom:calc(54px + var(--bar-bottom))}

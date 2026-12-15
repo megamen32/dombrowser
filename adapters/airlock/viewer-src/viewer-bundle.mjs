@@ -10,7 +10,7 @@ const engine=resolve(here,'../../../engine');
 const read=name=>readFileSync(join(name==='airlock-host.js'?here:engine,name),'utf8');
 export function writeAirlockViewer(dir,rrwebFile=join(engine,'node_modules/rrweb/dist/rrweb.umd.min.cjs')){
  mkdirSync(dir,{recursive:true});
- const script=[readFileSync(rrwebFile,'utf8'),read('input-sync.js'),read('mode-policy-client.js'),read('navigation-feedback.js'),read('mode-picker.js'),read('widget.js')].join('\n;\n');
+ const script=[readFileSync(rrwebFile,'utf8'),read('input-sync.js'),read('mode-policy-client.js'),read('navigation-feedback.js'),read('mode-picker.js'),read('dev-console.js'),read('widget.js')].join('\n;\n');
  const asset=(prefix,ext,data)=>{
   const name=prefix+'-'+createHash('sha256').update(data).digest('hex').slice(0,16)+ext;
   writeFileSync(join(dir,name),data);return name;

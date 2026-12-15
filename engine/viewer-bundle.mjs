@@ -20,7 +20,7 @@ function policyShell(html,allowedModes,canonicalRoot=false){
 const policyScript=()=>'<script>'+escapeScript(read('mode-policy-client.js'))+'</script>';
 const navigationScript=()=>'<script>'+escapeScript(read('navigation-feedback.js'))+'</script>';
 const homeScript=()=>'<script>'+escapeScript(buildHomeScript())+'</script>';
-const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script>';
+const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script><script>'+escapeScript(read('dev-console.js'))+'</script>';
 const webmcpScript=()=>'<script>'+escapeScript(read('vendor/bezbrowser-webmcp.js'))+'</script>';
 function assemble(host,threeModes=false,{allowedModes=configuredModes(),canonicalRoot=false}={}){
  return policyShell(threeModes?modeShell(read('widget.html'),'data-server-viewer'):read('widget.html'),allowedModes,canonicalRoot)
@@ -55,7 +55,7 @@ export function buildLiveViewer(threeModes=false,options){
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
-  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','widget.js'].map(read).join('\n;\n');
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','dev-console.js','widget.js'].map(read).join('\n;\n');
   const css=read('viewer-style.css');
   const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
   const js=asset('js',script),style=asset('css',css);

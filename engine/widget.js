@@ -149,9 +149,19 @@
     });
   }
   async function call(name,args){
-    const result=localTransport?await localTransport.call(name,args):await rpc('tools/call',{name,arguments:args});
-    if(result.isError)throw Error(result.content?.[0]?.text||'Ошибка браузера');
-    return result;
+    const debug=globalThis.DOMBrowserDebug;
+    const op=name==='browser_action'?args.action:name;
+    const trace=debug&&/^(click|click_at|navigate|display|tab_new|tab_select|back|forward|reload|press|focus|select|fill|media)$/.test(op);
+    if(trace)debug.log(op+' sent');
+    try{
+      const result=localTransport?await localTransport.call(name,args):await rpc('tools/call',{name,arguments:args});
+      if(result.isError)throw Error(result.content?.[0]?.text||'Ошибка браузера');
+      if(trace)debug.log(op+' acknowledged');
+      return result;
+    }catch(e){
+      const reason=/^(native element action failed|element has no native quad|element outside viewport|HTTP \d{3})$/.test(e.message)?e.message:'request failed';
+      debug?.log((trace?op:'browser')+' '+reason);throw e;
+    }
   }
   // Navigation completion belongs to action()'s captured ticket. An older
   // queued input failure must never finish the currently visible navigation.
@@ -169,6 +179,7 @@
     const previousIds=new Set(webTabs.map(t=>t.id)),previousActive=activeTab;
     const added=batch.tabs.filter(t=>!previousIds.has(t.id));
     const membershipChanged=added.length>0||previousIds.size!==batch.tabs.length;
+    if(membershipChanged||previousActive!==batch.active_tab)globalThis.DOMBrowserDebug?.log('tabs '+batch.tabs.length+' active index '+batch.tabs.findIndex(t=>t.id===batch.active_tab));
     webTabs=batch.tabs.map(t=>{
       if(!webTabIds.has(t.id))webTabIds.set(t.id,++nextWebTab);
       return {tabId:webTabIds.get(t.id),id:t.id,url:t.url,title:t.title,active:t.id===(batch.active_tab||activeTab)};
@@ -602,7 +613,12 @@
       const el=e.target.closest('a,button,input,textarea,select,label,summary,[role=button],[role=link]')||e.target;
       if(el.matches('video[controls],audio[controls]')&&mediaStates.get(el)?.ready)return;
       if(el.matches('textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=reset])'))return;
-      e.preventDefault();const target=ref(el);if(target)action({action:'click',target});
+      e.preventDefault();const target=ref(el);
+      if(globalThis.DOMBrowserDebug?.enabled){
+        const kind=el.matches('button,[role=button]')?'button':el.matches('a,[role=link]')?'link':'element';
+        DOMBrowserDebug.log('pointer '+kind+' '+(target?'mapped':'unmapped')+' at '+Math.round(e.clientX)+','+Math.round(e.clientY));
+      }
+      if(target)action({action:'click',target});
     },listener);
     inputSync.bind(d,listener);
     d.addEventListener('change',e=>{
@@ -772,7 +788,7 @@
       const currentPlayer=player;
       player.on('fullsnapshot-rebuilded',()=>{
         if(player!==currentPlayer||pixelMode||disposed)return;
-        bind(true);inputSync.restoreDrafts();refreshPixels();domReady=Boolean(root.querySelector('iframe')?.contentDocument?.body);
+        bind(true);globalThis.DOMBrowserDebug?.watch();inputSync.restoreDrafts();refreshPixels();domReady=Boolean(root.querySelector('iframe')?.contentDocument?.body);
         if(domReady&&domPresentation)presented(domPresentation,'Подключено','dom');
       });
       // Public rrweb replay hook: restore newer drafts before a paint,
