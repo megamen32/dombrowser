@@ -38,6 +38,16 @@ function runtime({global} = {}) {
   bridge.configure({scope:scopeA});
   return {CookieJar, bridge};
 }
+test('queued animation frames stop only at terminal retirement',()=>{
+  const {bridge}=runtime({global:{}}),hooks={};
+  const noop=()=>{}, owner={scope:scopeA,annotate:noop,admit:noop,cancel:noop,receive:noop,cookie:noop,untracked:noop,permitsTransport:false};
+  bridge.installCommittedOwner(scopeA,owner);
+  bridge.installTerminalStyleSinks({config:{domBrowserStorage:{scope:scopeA}},Trap:noop,Proxy(name,hook){hooks[name]=hook}});
+  const seen=[],args=[time=>seen.push(time)];
+  hooks['window.requestAnimationFrame'].apply({args});
+  args[0](1);owner.permitsTransport=true;args[0](2);
+  assert.deepEqual(seen,[1]);
+});
 const url = new URL('https://cdn.example.com/path/page');
 const part = (topLevelSite,hasCrossSiteAncestor=true) => ({topLevelSite,hasCrossSiteAncestor});
 const A=part('https://site-a.test'), B=part('https://site-b.test'), AF=part('https://site-a.test',false);

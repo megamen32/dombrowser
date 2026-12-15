@@ -462,6 +462,13 @@ export function createCookieBridge({CookieJar, clientSymbol, siteForURL, global 
   }
   function installTerminalStyleSinks(client) {
     const scope=client.config?.domBrowserStorage?.scope;if(typeof scope!=='string')return;
+    // A queued animation can still mutate the DOM while the retirement journal is sealed.
+    client.Proxy('window.requestAnimationFrame',{apply(call){
+      const callback=call.args[0];
+      if(typeof callback==='function')call.args[0]=function(time){
+        if(!committedOwner(scope)?.permitsTransport)return callback.call(this,time);
+      };
+    }});
     for(const name of ['StyleSheet.prototype.disabled','MediaList.prototype.mediaText','Document.prototype.adoptedStyleSheets','ShadowRoot.prototype.adoptedStyleSheets'])
       client.Trap(name,{get(call){if(name.includes('adoptedStyleSheets'))untrackedNativeRequest(scope,'terminal adopted stylesheet access');return call.get();},
         set(call,value){untrackedNativeRequest(scope,'terminal native stylesheet activation: '+name);return call.set(value);}});
