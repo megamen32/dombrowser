@@ -47,6 +47,7 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
    s.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
    const restored=(q.headers.cookie||'').includes('roundtrip=server');
    s.end(`<!doctype html><title>WebMCP fixture</title><h1>WebMCP fixture</h1><button id="toggle" onclick="document.querySelector('#state').textContent='Clicked'">Click me</button><output id="state">Ready</output><input id="input" aria-label="Test input"><p id="typed"></p><p id="cookie-state">${restored?'restored':'missing'}</p><p id="storage-state"></p><pre id="client-environment"></pre><button id="commit">Commit once</button><output id="committed"></output><script>
+    document.body.insertAdjacentHTML('beforeend','<fieldset disabled><button id="blocked">Blocked</button><input id="locked"></fieldset>');
     document.querySelector("#input").addEventListener("input",e=>document.querySelector("#typed").textContent=e.target.value);
     document.querySelector("#storage-state").textContent=localStorage.getItem("roundtrip")||"missing";
     document.querySelector("#client-environment").textContent=JSON.stringify({language:navigator.language,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,userAgent:navigator.userAgent});
@@ -92,7 +93,12 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   const tabs=await invoke(page,'browser_tabs');
   assert.equal(tabs.length,1);
   const tabId=tabs[0].tabId;
+  await page.frameLocator('#page').locator('#blocked').waitFor();
   const snapshot=await invoke(page,'browser_snapshot',{tabId});
+  assert.ok(snapshot.nodes,JSON.stringify(snapshot));
+  assert.equal((await invoke(page,'browser_click',{tabId,selector:'#blocked'})).ok,false);
+  assert.equal((await invoke(page,'browser_type',{tabId,selector:'#locked',text:'ignored'})).ok,false);
+  assert.equal(snapshot.nodes.find(n=>n.name==='Blocked')?.disabled,true);
   assert.ok(snapshot.nodes.some(n=>n.selector==='#toggle'));
   const click=await invoke(page,'browser_click',{tabId,selector:'#toggle'});assert.equal(click.ok,true,JSON.stringify(click));
   await page.frameLocator('#page').locator('#state').filter({hasText:'Clicked'}).waitFor({timeout:8000});

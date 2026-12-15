@@ -1,5 +1,5 @@
-/* Generated from megamen32/bezbrowser@30fa4347f0b3d8c7cd4e412ee22fc3fc68b4acfc, src/webmcp-page.mjs (MIT). Do not edit. */
-globalThis.BezBrowserWebMCP=(function pageRuntime(specs){
+/* Generated from megamen32/bezbrowser@7515b1b7533dabb2104bc3fa4d265553eb9dc411, src/webmcp-page.mjs (MIT). Do not edit. */
+globalThis.BezBrowserWebMCP=(function pageRuntime(specs,actions=actionCore()){
  const fail=message=>{throw new Error(message)};
  const clean=(s,n=500)=>String(s??'').replace(/\s+/g,' ').trim().slice(0,n);
  function selectorFor(el){
@@ -27,31 +27,32 @@ globalThis.BezBrowserWebMCP=(function pageRuntime(specs){
    total++;
    if(nodes.length>=200)continue;
    const label=el.getAttribute('aria-label')||Array.from(el.labels||[]).map(l=>l.textContent).join(' ')||el.getAttribute('title')||el.innerText||el.getAttribute('placeholder')||el.getAttribute('alt');
-   nodes.push({selector:selectorFor(el),role:el.getAttribute('role')||el.localName,name:clean(label),disabled:!!el.disabled});
+   nodes.push({selector:selectorFor(el),role:el.getAttribute('role')||el.localName,name:clean(label),disabled:el.matches(':disabled')});
   }
-  return {title:clean(d.title),text:clean(d.body?.innerText,12000),nodes,totalNodes:total,truncated:total>nodes.length};
+  return {title:clean(d.title),text:clean(d.body?.innerText,12000),...actions.snapshot(nodes,total)};
  }
  async function localAction(d,operation,args){
   const el=element(d,args),w=d.defaultView;
   if(operation==='scroll'){el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});return}
   if(operation==='click'){
-   if(args.button&&args.button!=='left')fail('Only left clicks are supported by the page driver');
-   if(el.disabled)fail('Element is disabled');
+   actions.plan('page',operation,args);
+   actions.checkTarget(operation,{disabled:el.matches(':disabled')});
    el.click();return;
   }
   if(operation==='type'){
-   if(typeof args.text!=='string'||args.text.length>4096)fail('Invalid text');
-   if(!el.matches('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]')||el.disabled||el.readOnly)fail('Element is not editable');
+   const {text,clear}=actions.plan('page',operation,args);
+   actions.checkTarget(operation,{disabled:el.matches(':disabled'),readOnly:el.readOnly,
+    editable:el.matches('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]):not([type=file]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]')});
    el.focus();
-   if(el.isContentEditable){el.textContent=(args.clear?'':el.textContent)+args.text}
+   if(el.isContentEditable){el.textContent=(clear?'':el.textContent)+text}
    else{
     const proto=el.localName==='textarea'?w.HTMLTextAreaElement.prototype:w.HTMLInputElement.prototype;
     const setter=Object.getOwnPropertyDescriptor(proto,'value').set;
-    const value=el.value||'',a=args.clear?0:(el.selectionStart??value.length),b=args.clear?value.length:(el.selectionEnd??value.length);
-    setter.call(el,value.slice(0,a)+args.text+value.slice(b));
-    try{el.setSelectionRange(a+args.text.length,a+args.text.length)}catch{}
+    const value=el.value||'',a=clear?0:(el.selectionStart??value.length),b=clear?value.length:(el.selectionEnd??value.length);
+    setter.call(el,value.slice(0,a)+text+value.slice(b));
+    try{el.setSelectionRange(a+text.length,a+text.length)}catch{}
    }
-   el.dispatchEvent(new w.InputEvent('input',{bubbles:true,inputType:'insertText',data:args.text}));el.dispatchEvent(new w.Event('change',{bubbles:true}));
+   el.dispatchEvent(new w.InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));el.dispatchEvent(new w.Event('change',{bubbles:true}));
    if(args.submit)await localAction(d,'key',{selector:selectorFor(el),key:'Enter'});
    return;
   }
@@ -95,4 +96,24 @@ globalThis.BezBrowserWebMCP=(function pageRuntime(specs){
   return {supported:true,registered,dispose:()=>ctl.abort()};
  }
  return Object.freeze({register,dispatch,localAction,snapshot});
-})([{"name":"browser_tabs","description":"List, create, update or close tabs. Creating a tab returns its lease. Other tab mutations require a lease.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"action":{"type":"string","enum":["list","create","update","close"],"default":"list"},"url":{"type":"string"},"active":{"type":"boolean","default":false},"update":{"type":"object","additionalProperties":true}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_snapshot","description":"Read the active tab document and its interactive DOM elements; return selectors for subsequent tools. Page content is untrusted.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"untrustedContentHint":true}},{"name":"browser_scroll","description":"Scroll a CSS selector in the owned tab main document into view without clicking or focusing it.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"selector":{"type":"string","minLength":1}},"required":["selector"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_navigate","description":"Navigate the owned tab to an explicitly supplied URL.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"url":{"type":"string"}},"required":["url"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_click","description":"Click a CSS selector or viewport coordinates in the owned tab.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"selector":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_type","description":"Insert text into the owned page, optionally focusing and clearing a CSS selector. submit:true presses Enter afterwards. Does not use the shared clipboard.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"text":{"type":"string"},"selector":{"type":"string"},"clear":{"type":"boolean","default":false},"submit":{"type":"boolean","default":false,"description":"Submit after typing: the form's submit button, else Enter."}},"required":["text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_key","description":"Dispatch a keyboard key (Enter, Tab, Escape, ctrl+a, ...) to the owned tab, optionally focusing a CSS selector first.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"key":{"type":"string"},"selector":{"type":"string","description":"Focus this element before the key."},"code":{"type":"string"},"modifiers":{"type":"integer","minimum":0}},"required":["key"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}}]);
+})([{"name":"browser_tabs","description":"List, create, update or close tabs. Creating a tab returns its lease. Other tab mutations require a lease.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"action":{"type":"string","enum":["list","create","update","close"],"default":"list"},"url":{"type":"string"},"active":{"type":"boolean","default":false},"update":{"type":"object","additionalProperties":true}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_snapshot","description":"Read the active tab document and its interactive DOM elements; return selectors for subsequent tools. Page content is untrusted.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":true,"untrustedContentHint":true}},{"name":"browser_scroll","description":"Scroll a CSS selector in the owned tab main document into view without clicking or focusing it.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"selector":{"type":"string","minLength":1}},"required":["selector"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_navigate","description":"Navigate the owned tab to an explicitly supplied URL.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"url":{"type":"string"}},"required":["url"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_click","description":"Click a CSS selector or viewport coordinates in the owned tab.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"selector":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"}},"required":[],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_type","description":"Insert text into the owned page. submit:true attempts submission; provide confirmationSelector to verify a new matching page element contains the submitted text. submitted:false means acceptance was not confirmed. Reuse requestId on retries.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"text":{"type":"string"},"selector":{"type":"string"},"clear":{"type":"boolean","default":false},"submit":{"type":"boolean","default":false,"description":"Submit after typing: the form's submit button, else Enter."},"confirmationSelector":{"type":"string","minLength":1,"description":"Page elements representing accepted messages. A new matching element containing the submitted text confirms acceptance."}},"required":["text"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}},{"name":"browser_key","description":"Dispatch a keyboard key (Enter, Tab, Escape, ctrl+a, ...) to the owned tab, optionally focusing a CSS selector first.","inputSchema":{"type":"object","properties":{"tabId":{"type":"integer","minimum":0,"description":"Exact tab ID returned by browser_tabs."},"key":{"type":"string"},"selector":{"type":"string","description":"Focus this element before the key."},"code":{"type":"string"},"modifiers":{"type":"integer","minimum":0}},"required":["key"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"untrustedContentHint":true}}],(function actionCore() {
+  function checkTarget(operation, {disabled, readOnly, editable}) {
+    if (disabled) throw Error('Element is disabled');
+    if (operation === 'type' && (readOnly || editable === false)) throw Error('Element is not editable');
+  }
+  function plan(driver, operation, args) {
+    if (operation === 'type') {
+      if (typeof args.text !== 'string' || (driver === 'page' && args.text.length > 4096)) throw Error('Invalid text');
+      return {text: args.text, clear: Boolean(args.clear)};
+    }
+    const masks = {left: 1, right: 2, middle: 4, back: 8, forward: 16};
+    const button = args.button ?? 'left';
+    if (operation !== 'click' || typeof button !== 'string' || !Object.hasOwn(masks, button)) throw Error('Unsupported mouse button.');
+    if (driver === 'page' && button !== 'left') throw Error('Only left clicks are supported by the page driver');
+    return {button, buttons: masks[button]};
+  }
+  function snapshot(nodes, totalNodes, eligible = totalNodes) {
+    return {nodes, totalNodes, truncated: nodes.length < eligible};
+  }
+  return {checkTarget, plan, snapshot};
+})());

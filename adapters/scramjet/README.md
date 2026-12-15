@@ -112,9 +112,15 @@ BezBrowser tool catalog: browser_tabs, browser_snapshot, browser_navigate,
 browser_click, browser_type, browser_scroll and browser_key.
 
 The pinned, generated `engine/vendor/bezbrowser-webmcp.js` comes from
-megamen32/bezbrowser commit 30fa4347f0b3d8c7cd4e412ee22fc3fc68b4acfc.
-To regenerate from that checkout, run its documented buildPageBundle
-command and update the provenance comment. The existing Chrome-extension
+megamen32/bezbrowser commit 7515b1b7533dabb2104bc3fa4d265553eb9dc411.
+From that checkout, regenerate the body after the provenance comment with
+`node --input-type=module -e 'import {buildPageBundle} from "./src/webmcp-page.mjs";process.stdout.write(buildPageBundle())'`.
+Update the header and pin together. The bundle embeds the extension's
+`extension/action-core.js`: input planning, disabled/read-only target checks
+and snapshot counts. Selector actions reject controls disabled by a fieldset.
+CDP coordinate clicks and direct insertion into the focused control bypass selector checks.
+Local clicks are left-only and synthetic; local typing accepts up to 4096 UTF-16
+units and synthetic Enter does not confirm submission. The existing Chrome-extension
 executor retains its CDP path; the webpage driver uses DOM events locally
 and existing browser_action receipts in server DOM mode. Tools are scoped
 to the authenticated viewer. Select the active tab and DOM mode for
