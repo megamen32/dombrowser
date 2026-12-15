@@ -99,10 +99,15 @@ func TestAdmissionConfiguration(t *testing.T) {
 	env := map[string]string{}
 	get := func(k string) string { return env[k] }
 	cfg, err := AdmissionConfigFromEnv(get, false)
-	if err != nil || cfg.Enabled || cfg.SessionLimit != 16 || cfg.OwnerLimit != 5 || cfg.StreamLimit != 16 || cfg.ClientLimit != 4 {
+	if err != nil || cfg.Enabled || cfg.SessionLimit != 5 || cfg.OwnerLimit != 5 || cfg.StreamLimit != 16 || cfg.ClientLimit != 4 {
 		t.Fatalf("standalone defaults %+v %v", cfg, err)
 	}
 	cfg, err = AdmissionConfigFromEnv(get, true)
+	available := int64(8192 * MiB)
+	h := Headroom{HostAvailableBytes: &available}
+	if err != nil || cfg.Slots(4, 0, 0, h) != 1 || cfg.Slots(5, 0, 0, h) != 0 {
+		t.Fatalf("expected five shared browser slots, got %+v: %v", cfg, err)
+	}
 	if err != nil || !cfg.Enabled {
 		t.Fatal("worker admission must be enabled")
 	}

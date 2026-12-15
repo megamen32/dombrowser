@@ -8,7 +8,7 @@ function integer(name,fallback,min,max){
  const raw=process.env[name];if(raw===undefined||raw==='')return fallback;
  const v=Number(raw);if(!Number.isSafeInteger(v)||v<min||v>max)throw Error('Invalid '+name);return v;
 }
-export const sessionLimit=integer('DOM_MIRROR_MAX_SESSIONS',16,1,1000);
+export const sessionLimit=integer('DOM_MIRROR_MAX_SESSIONS',5,1,1000);
 export const ownerLimit=integer('DOM_MIRROR_MAX_SESSIONS_PER_OWNER',5,1,1000);
 export const streamLimit=integer('DOM_MIRROR_MAX_STREAMS',16,1,2000);
 export const clientLimit=integer('CLIENT_FIRST_MAX_SESSIONS',4,1,1000);

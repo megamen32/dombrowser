@@ -139,7 +139,7 @@ Provision `DOM_TRANSFER_JOURNAL_DIR` separately for each native worker as descri
 
 Pool workers automatically enable local admission. Standalone workers enable it only with DOM_MIRROR_ADMISSION=1. The check is synchronous at allocation, using MemAvailable, the tightest visible cgroup memory headroom, reserve margins, pending opens and per-worker/per-owner caps. The gateway is advisory; the worker's local check is authoritative. If admission refuses, the client-first adapter remains local. This is a conservative estimate, not a guarantee against memory spikes in running websites or other services. Shared host budgets across independent processes are not centrally reserved; use container/systemd memory limits and headroom. There is no live eviction of active sessions.
 
-Defaults: DOM_MIRROR_CONTEXT_MIB=256, DOM_MIRROR_HOST_RESERVE_MIB=2048, DOM_MIRROR_CGROUP_RESERVE_MIB=512, DOM_MIRROR_MAX_SESSIONS=16, DOM_MIRROR_MAX_SESSIONS_PER_OWNER=5, DOM_MIRROR_MAX_STREAMS=16, CLIENT_FIRST_MAX_SESSIONS=4. Tune after measuring actual workloads. On three nodes, choose budgets that protect co-located services rather than setting 100 on each worker. The existing idle handoff and empty Chromium shutdown remain enabled.
+Defaults: DOM_MIRROR_CONTEXT_MIB=256, DOM_MIRROR_HOST_RESERVE_MIB=2048, DOM_MIRROR_CGROUP_RESERVE_MIB=512, DOM_MIRROR_MAX_SESSIONS=5, DOM_MIRROR_MAX_SESSIONS_PER_OWNER=5, DOM_MIRROR_MAX_STREAMS=16, CLIENT_FIRST_MAX_SESSIONS=4. See the [Chromium density study](chromium-density-20261215.md). Tune after measuring actual workloads. On three nodes, choose budgets that protect co-located services rather than setting 100 on each worker. The existing idle handoff and empty Chromium shutdown remain enabled.
 
 ## K3s (opt in)
 
