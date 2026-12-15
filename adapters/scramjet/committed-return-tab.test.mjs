@@ -4,6 +4,15 @@ import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
 
 const source=await readFile(new URL('viewer.js',import.meta.url),'utf8');
+test('server modes wait for Local activation acknowledgment',()=>{
+ const button=()=>({dataset:{mode:'dom'},setAttribute(){}});
+ const ctx={domButton:button(),display:button(),localButton:button(),select:{},address:{},document:{querySelector:button},phase:'',say(){},modeAllowed:()=>true,canHandoff:true,committedReturnCoordinator:{}};
+ vm.runInNewContext(source.slice(source.indexOf('const setPhase='),source.indexOf('function updateTabs('))+';globalThis.phaseChange=setPhase',ctx);
+ for(const pending of [true,false]){
+  ctx.committedReturnCoordinator=pending?{}:null;ctx.phaseChange('client','');
+  assert.equal(ctx.domButton.disabled,pending);assert.equal(ctx.display.disabled,pending);
+ }
+});
 const start=source.indexOf('async function prepareCommittedReturn(data){');
 const end=source.indexOf('async function restoreCommittedReturn(){',start);
 assert.ok(start>=0&&end>start,'exercise the actual viewer return recovery function');

@@ -43,7 +43,7 @@ const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':messa
 const setPhase=(next,message)=>{
  phase=next;localButton.disabled=next!=='client'||!modeAllowed('scramjet');select.disabled=next!=='client';
  address.disabled=next!=='client';document.querySelector('#nav button[type=submit]').disabled=next!=='client';
- for(const b of [domButton,display]){b.disabled=next!=='client'||!canHandoff||!modeAllowed(b.dataset.mode);b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
+ for(const b of [domButton,display]){b.disabled=next!=='client'||!!committedReturnCoordinator||!canHandoff||!modeAllowed(b.dataset.mode);b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
  say(message)
 };
 function updateTabs(){
@@ -944,6 +944,7 @@ async function restoreCommittedReturn(){
   }
  },isCurrent));
  committedReturnCoordinator=null;
+ setPhase('client','Клиент управляет браузером');
  installWebMCP();
 }
 async function start(){
