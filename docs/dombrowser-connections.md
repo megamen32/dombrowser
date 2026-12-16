@@ -202,9 +202,12 @@ line counts alone do not establish that it would be cheaper.
 
 ## Delivery and acceptance
 
-For Local ↔ DOM/Screen, background network activity alone must not block a
-mode change or require a second click. Test in both directions with ongoing
-requests. Distinguish reconnecting the same running page after a network
+For Local ↔ DOM/Screen, preserve the user's profile, tabs, navigation history,
+drafts and scroll position. Network connections may drop during the switch;
+let the site reconnect using its own recovery logic. Do not automatically
+replay writes. Background network activity alone must not block a mode change
+or require a second click. Test in both directions with ongoing requests and
+verify the restored state in the destination. Distinguish reconnecting the same running page after a network
 change from moving execution to another browser. Verify call continuity
 separately; a restored URL and profile do not prove a call resumed.
 
