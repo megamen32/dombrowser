@@ -64,3 +64,43 @@ func TestLocalSnapshot(t *testing.T) {
 		t.Fatal("duplicate receipt")
 	}
 }
+
+func TestLocalRequest(t *testing.T) {
+	appendText := false
+	for _, tc := range []struct {
+		name    string
+		arg     toolArgs
+		allowed bool
+	}{
+		{"browser_type", toolArgs{Find: "ambiguous"}, false}, {"browser_type", toolArgs{Ref: "e1", Clear: &appendText}, true},
+		{"browser_click", toolArgs{Ref: "e1", Double: true}, false}, {"browser_click", toolArgs{Ref: "e1"}, true},
+		{"browser_snapshot", toolArgs{View: "ax"}, true}, {"browser_snapshot", toolArgs{View: "html"}, false},
+	} {
+		cmd, ok := localRequest("id", tc.name, tc.arg)
+		if ok != tc.allowed || ok && cmd.Clear {
+			t.Fatal(tc, cmd)
+		}
+	}
+}
+
+func TestLocalTypeRoutesOnceToOwner(t *testing.T) {
+	s := &stage{localProfiles: map[string]localProfileLease{"owner": {profile: "pilot", source: "local", until: time.Now().Add(time.Hour)}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.tool(ctx, "browser_type", toolArgs{SessionID: "local", Ref: "target", Text: "Первый звонок"})
+		done <- err
+		cancel()
+	}()
+	cmd, err := s.localExchange(ctx, "local", "owner", nil)
+	if err != nil || cmd.Name != "browser_type" || cmd.Ref != "target" || cmd.Text != "Первый звонок" || !cmd.Clear || cmd.Submit {
+		t.Fatal(cmd, err)
+	}
+	if _, err = s.localExchange(ctx, "local", "owner", &localReply{ID: cmd.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}

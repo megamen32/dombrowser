@@ -28,9 +28,26 @@ func recoveredProfiles(records map[string]transferRecord, now time.Time) map[str
 }
 
 type localCommand struct {
-	ID   string `json:"id,omitempty"`
-	Name string `json:"name,omitempty"`
-	Ref  string `json:"ref,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Clear  bool   `json:"clear,omitempty"`
+	Submit bool   `json:"submit,omitempty"`
+}
+
+func localRequest(id, name string, a toolArgs) (localCommand, bool) {
+	cmd := localCommand{ID: id, Name: name, Ref: a.Ref}
+	switch name {
+	case "browser_type":
+		cmd.Text, cmd.Clear, cmd.Submit = a.Text, a.Clear == nil || *a.Clear, a.Submit
+		return cmd, a.Ref != "" && a.Find == "" && len(a.Text) <= 4096*4
+	case "browser_click":
+		return cmd, a.Ref != "" && !a.Double && (a.Button == "" || a.Button == "left") && a.X == nil && a.Y == nil
+	case "browser_snapshot":
+		return cmd, a.View == "" || a.View == "ax"
+	}
+	return localCommand{}, false
 }
 
 // A new tab cannot import a previous tab's sessionStorage. Resume the last
@@ -89,14 +106,15 @@ func (s *stage) localTool(ctx context.Context, name string, a toolArgs) (*mcp.Ca
 		s.mu.Unlock()
 		return nil, nil
 	}
-	if s.localCalls[owner] != nil || name == "browser_click" && (a.Ref == "" || a.Double || a.Button != "" && a.Button != "left" || a.X != nil || a.Y != nil) || name == "browser_snapshot" && a.View != "" && a.View != "ax" {
+	cmd, ok := localRequest(token(), name, a)
+	if s.localCalls[owner] != nil || !ok {
 		s.mu.Unlock()
 		return nil, errors.New("Local tool busy or unsupported arguments")
 	}
 	if s.localCalls == nil {
 		s.localCalls = make(map[string]*localCall)
 	}
-	call := &localCall{command: localCommand{token(), name, a.Ref}, reply: make(chan *localReply, 1)}
+	call := &localCall{command: cmd, reply: make(chan *localReply, 1)}
 	s.localCalls[owner] = call
 	if s.localWake != nil {
 		close(s.localWake)
@@ -115,6 +133,9 @@ func (s *stage) localTool(ctx context.Context, name string, a toolArgs) (*mcp.Ca
 		}
 		if name == "browser_click" {
 			return result(map[string]any{"clicked": true}, "clicked"), nil
+		}
+		if name == "browser_type" {
+			return result(map[string]any{"typed": true}, "typed"), nil
 		}
 		all := filterAX(reply.Nodes, a.Query, a.Role)
 		page := paginate(all, a.Offset, a.Limit)

@@ -1,13 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {chromium} from 'playwright-core';
 import {readFile} from 'node:fs/promises';
 const source=await readFile(new URL('viewer.js',import.meta.url),'utf8');
+test('Local chat types, toggles real and custom controls and shows the action cursor',{skip:!process.env.CHROME_BIN},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,chromiumSandbox:true});
+ try{
+  const page=await browser.newPage();
+  await page.route('https://viewer.test/',route=>route.fulfill({contentType:'text/html',body:'<iframe width="600" height="360"></iframe>'}));
+  await page.goto('https://viewer.test/');
+  await page.addScriptTag({path:new URL('../../engine/vendor/bezbrowser-webmcp.js',import.meta.url).pathname});
+  await page.addScriptTag({content:source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP('))});
+  const result=await page.evaluate(async()=>{
+   const frame=document.querySelector('iframe'),doc=frame.contentDocument;
+   doc.body.innerHTML=`<label>Сценарий<textarea></textarea></label><input type="checkbox" aria-label="Голос"><div role="checkbox" aria-checked="false">Базовый анализ разговора</div><div style="cursor:pointer"><span>Критерий</span></div><input disabled placeholder="Disabled"><input type="password" placeholder="Password">`;
+   doc.body.insertAdjacentHTML('beforeend','<button role="checkbox" aria-labelledby="criterion"></button><span id="criterion">Голосовые маркеры</span><label><input hidden type="checkbox">Текст разговора</label>');
+   const box=doc.querySelector('[role]');box.onclick=()=>box.setAttribute('aria-checked','true');
+   let count=0,inputs=0;doc.querySelector('[style]').onclick=()=>count++;doc.querySelector('textarea').oninput=()=>inputs++;
+   const steps=[['browser_snapshot'],['browser_type','Сценарий'],['browser_snapshot'],['browser_click','Голос'],['browser_snapshot'],['browser_click','Базовый анализ разговора'],['browser_snapshot'],['browser_click','Критерий'],['browser_snapshot']];
+   let nodes=[],last,marks=0,failed=false;
+   Object.assign(window,{phase:'client',active:{element:frame},committedReturnCoordinator:null,currentURL:()=>({href:'https://example.org/'}),async api(path,{reply}={}){
+    if(reply){if(reply.failed)failed=true;else if(reply.nodes)nodes=reply.nodes;else if(document.querySelector('#agent-cursor')?.getBoundingClientRect().width)marks++;return}
+    if(!steps.length){window.phase='done';return {json:()=>({})}}
+    const [name,label]=steps.shift();last=nodes.find(n=>n.name===label&&n.ref);
+    return {json:()=>({id:String(steps.length),name,ref:last?.ref,text:'Продажа Lexis Voice',clear:true})};
+   }});
+   await serveLocalTools(BezBrowserWebMCP);
+   if(failed)throw Error('Local dispatch failure: '+JSON.stringify(nodes));
+   for(const label of ['Голосовые маркеры','Текст разговора'])if(!nodes.some(n=>n.name===label&&n.ref))throw Error('Missing '+label);
+   return [doc.querySelector('textarea').value,inputs,doc.querySelector('input').checked,box.ariaChecked,count,marks,nodes.filter(n=>n.flags?.includes('checked')).length,nodes.some(n=>n.ref&&['Disabled','Password'].includes(n.name))];
+  });
+  assert.deepEqual(result,['Продажа Lexis Voice',1,true,'true',1,4,2,false]);
+ }finally{await browser.close()}
+});
 test('Local MCP uses the active document and refuses a replaced target',async()=>{
  let el={},clicks=0;
  const replies=[],commands=['browser_snapshot','browser_snapshot','browser_click','browser_snapshot','browser_click'];
  const context={crypto,phase:'client',committedReturnCoordinator:null,currentURL:()=>({href:'https://example.org/'}),
-  active:{element:{contentDocument:{body:{},querySelector:()=>el}}},
+  active:{element:{contentDocument:{body:{},querySelector:s=>s==='#home'?el:{}}}},
   async api(path,{reply}={}){
    assert.equal(path,'/local-tool');
    if(reply){replies.push(reply);return}

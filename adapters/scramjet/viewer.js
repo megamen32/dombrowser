@@ -616,10 +616,61 @@ async function presentLive(mode){
 }
 domButton.onclick=()=>void transfer('dom');
 display.onclick=()=>void transfer('pixels');
-function localNodes(snapshot){
- const nodes=snapshot.nodes.map(({role,name,disabled})=>({role:role==='a'?'link':role,name,clickable:!disabled&&['a','button','link','summary'].includes(role)}));
- for(const name of snapshot.text.split(/\n/).filter(Boolean))nodes.push({role:'StaticText',name,clickable:false});
+function localNodes(snapshot,doc){
+ const nodes=[],seen=new Set();
+ function add(el,role,name,selector,disabled){
+  if(!el||seen.has(el))return;
+  seen.add(el);
+  if(role==='input')role=({checkbox:'checkbox',radio:'radio',search:'searchbox',number:'spinbutton',button:'button',submit:'button',reset:'button',password:'password',file:'file'})[el.type]||'textbox';
+  if(role==='a')role='link';
+  if(role==='summary')role='button';
+  if(role==='select')role='combobox';
+  if(el.isContentEditable)role='textbox';
+  const labelled=el.getAttribute?.('aria-labelledby')?.split(/\s+/).map(id=>doc.getElementById(id)?.textContent).join(' ').trim();
+  const control=el.control||el;
+  const editable=['textbox','searchbox','textarea','spinbutton'].includes(role);
+  if(editable){
+   const labels=Array.from(el.labels||[],l=>l.innerText).join(' ');
+   name=el.getAttribute('aria-label')||labels||el.placeholder||el.title||el.name||'Поле ввода';
+  }
+  name=String(labelled||name||'').replace(/\s+/g,' ').trim().slice(0,500);
+  const flags=['checked','selected','pressed','expanded'].filter(k=>control[k]===true||control.getAttribute?.('aria-'+k)==='true'||control.getAttribute?.('data-state')===k);
+  const blocked=disabled||el.closest?.('[inert],[aria-disabled=true],[aria-hidden=true]')||el.type==='password'||el.type==='file';
+  const actionable=!blocked&&(editable?!el.readOnly&&el.getAttribute('aria-readonly')!=='true':
+   ['button','link','tab','menuitem','menuitemcheckbox','menuitemradio','checkbox','radio','switch','combobox','listbox','option','treeitem'].includes(role));
+  nodes.push({role,name,flags,el:actionable?el:null,selector,editable});
+ }
+ for(const n of snapshot.nodes)add(doc.querySelector(n.selector),n.role,n.name,n.selector,n.disabled);
+ // Custom controls often use ARIA or a clickable card with a nested label.
+ const pointer=e=>e&&doc.defaultView.getComputedStyle(e).cursor==='pointer';
+ for(const el of doc.querySelectorAll?.('[role],[aria-checked],[aria-pressed],[data-state],[onclick],[tabindex],label,div,li,span')||[]){
+  if(nodes.length>=500)break;
+  if(seen.has(el)||el.closest('button,a[href],[contenteditable=true],[data-dom-mirror-pixel]'))continue;
+  const toggle=el.control?.matches('input[type=checkbox],input[type=radio]');
+  if(toggle&&seen.has(el.control))continue;
+  const role=toggle?el.control.type:el.getAttribute('role');
+  if(!role&&!el.matches('[aria-checked],[aria-pressed],[onclick]')&&!(pointer(el)&&!pointer(el.parentElement)))continue;
+  const r=el.getBoundingClientRect();
+  if(!r.width||!r.height||doc.defaultView.getComputedStyle(el).visibility==='hidden')continue;
+  const name=el.getAttribute('aria-label')||el.innerText||el.title;
+  if(name||el.hasAttribute('aria-labelledby'))add(el,role||(el.hasAttribute('aria-checked')?'checkbox':'button'),name,null,el.matches(':disabled')||el.control?.disabled);
+ }
+ for(const name of snapshot.text.split(/\n/).filter(Boolean))nodes.push({role:'StaticText',name});
  return nodes;
+}
+function showActionCursor(frame,el){
+ if(!el.getBoundingClientRect)return;
+ el.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+ const box=el.getBoundingClientRect(),outer=frame.getBoundingClientRect();
+ const x=outer.left+(frame.clientLeft+(Math.max(0,box.left)+Math.min(frame.clientWidth,box.right))/2)*outer.width/frame.offsetWidth;
+ const y=outer.top+(frame.clientTop+(Math.max(0,box.top)+Math.min(frame.clientHeight,box.bottom))/2)*outer.height/frame.offsetHeight;
+ document.getElementById('agent-cursor')?.remove();
+ const mark=document.createElement('div');mark.id='agent-cursor';mark.setAttribute('aria-hidden','true');
+ mark.style.cssText=`position:fixed;z-index:2147483647;pointer-events:none;left:${x}px;top:${y}px;width:24px;height:30px;filter:drop-shadow(0 1px 2px #111)`;
+ mark.innerHTML='<svg viewBox="0 0 24 30"><path d="M1 1L22 17H13L18 27L13 29L8 19L1 25Z" fill="#7c3aed" stroke="white" stroke-width="2"/></svg>';
+ document.body.append(mark);
+ mark.animate([{transform:'scale(.7)',transformOrigin:'0 0'},{transform:'scale(1)',transformOrigin:'0 0'}],180);
+ setTimeout(()=>mark.remove(),6000);
 }
 async function serveLocalTools(browser){
  const refs=new WeakMap(),targets=new Map();
@@ -635,21 +686,24 @@ async function serveLocalTools(browser){
   try{
    const doc=active.element.contentDocument,url=currentURL().href;
    if(!doc?.body||doc.readyState==='loading')throw Error();
+   const snapshot=browser.snapshot(doc),nodes=localNodes(snapshot,doc);
    if(command.name==='browser_snapshot'){
-    const snapshot=browser.snapshot(doc);targets.clear();
+    targets.clear();
     reply.url=url;reply.title=snapshot.title;
-    reply.nodes=localNodes(snapshot).map(({role,name,clickable},i)=>{
-     if(!clickable)return {role,name};
-     const selector=snapshot.nodes[i].selector,el=doc.querySelector(selector);
-     if(!el)return {role,name};
-     const old=refs.get(el),ref=old?.name===name&&old.url===url?old.ref:crypto.randomUUID();
-     refs.set(el,{ref,name,url});
-     targets.set(ref,{el,selector,url,name});return {role,name,ref};
+    reply.nodes=nodes.map(({role,name,flags,el})=>{
+     if(!el)return {role,name,flags};
+     const old=refs.get(el),ref=old?.name===name&&old.role===role&&old.url===url?old.ref:crypto.randomUUID();
+     refs.set(el,{ref,name,role,url});
+     targets.set(ref,{el,url,name,role});return {role,name,ref,flags};
     });
-   }else if(command.name==='browser_click'){
+   }else if(command.name==='browser_click'||command.name==='browser_type'){
     const t=targets.get(command.ref);
-    if(!t||url!==t.url||doc.querySelector(t.selector)!==t.el||!browser.snapshot(doc).nodes.some(n=>n.selector===t.selector&&n.name===t.name&&!n.disabled))throw Error();
-    targets.clear();await browser.localAction(doc,'click',{selector:t.selector});
+    const n=t&&url===t.url&&nodes.find(n=>n.el===t.el&&n.name===t.name&&n.role===t.role);
+    const typing=command.name==='browser_type';
+    if(!n||typing&&(!n.editable||!n.selector))throw Error();
+    targets.clear();showActionCursor(active.element,n.el);
+    if(!n.selector)n.el.click();
+    else await browser.localAction(doc,typing?'type':'click',{selector:n.selector,text:command.text??'',clear:command.clear,submit:command.submit});
    }else throw Error();
   }catch{reply.failed=true}
   try{await api('/local-tool',{reply})}catch{ /* Never retry an action after a lost reply. */ }
@@ -667,6 +721,10 @@ function installWebMCP(){
   selectTab(tab);go(u.href);return {ok:true,tabId:id,url:u.href,accepted:true};
  }
  const driver={tabs:list,navigate,document:id=>{const tab=find(id);if(tab!==active)throw Error('Select the tab first');return tab.element.contentDocument},
+  async action(id,doc,op,args,element){
+   if(op==='click'||op==='type')showActionCursor(find(id).element,element(doc,args));
+   await api.localAction(doc,op,args);return {ok:true};
+  },
   tabAction(args){
    ready();const op=args.action||'list';if(op==='list')return list();
    if(op==='create'){

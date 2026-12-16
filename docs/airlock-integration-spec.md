@@ -190,10 +190,16 @@ the form. The dashboard run switched to Local but sampled the viewer before
 the handoff finished. In a separate run of the app-issued viewer, waiting for
 the Local address bar to become editable and navigating to `/app/` returned
 to `/login` (Airlock title, zero accessible nodes in `browser_snapshot`).
-The current Local MCP dispatch in
-`go-engine/cmd/stage/mcp.go` also only forwards snapshot and click, not type.
+At the time, the Local MCP bridge forwarded only snapshot and click.
 No protected field was available for MCP input. Identity continuity, second-user
 isolation and successful nested readback remain unproven.
+
+Local now forwards `browser_type` with a fresh field ref to the active viewer.
+`adapters/scramjet/viewer.js` maps native fields, ARIA controls and clickable
+cards, returns selection flags, rechecks element identity and shows a temporary
+pointer in the outer viewer on clicks and typing. The pointer contains no field
+text. Reload the viewer after upgrading its scripts. The separately deployed
+Lexis app exposes this through `fill_training_field` without submitting a form.
 
 Keep the application workspace optional. Before enabling it, establish a
 supported, scoped Airlock launch or delegation with the platform owner. A
