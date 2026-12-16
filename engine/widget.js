@@ -248,7 +248,7 @@
   let hasBrowserCore=false;
   function installWebMCP(){
     const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
-    if(!threeModes||!api||!context||webRegistration||webRegistering||document.body.hasAttribute('data-readonly'))return;
+    if(!(threeModes||document.body.hasAttribute('data-webmcp'))||!api||!context||webRegistration||webRegistering||document.body.hasAttribute('data-readonly'))return;
     const ready=()=>{if(!session||disposed||returningClient||document.body.hasAttribute('data-readonly'))throw Error('Browser session is unavailable')};
     const find=id=>{ready();const t=webTabs.find(t=>t.tabId===id);if(!t)throw Error('Unknown tab');return t};
     const list=()=>{ready();return webTabs.map(({id,...t})=>t)};

@@ -21,7 +21,8 @@ try{
   const path=new URL(req.url,'http://localhost').pathname;
   try{
    if(path==='/__air/assets/web-ui-v1.js'){
-    const scripts=await Promise.all(['ui-feedback.js','ui-actions.js','web-ui.js'].map(x=>fs.readFile(join(sdk,x),'utf8')));
+    const files=await fs.readdir(sdk);
+    const scripts=await Promise.all(['ui-feedback.js','ui-actions.js','web-ui.js'].filter(x=>files.includes(x)).map(x=>fs.readFile(join(sdk,x),'utf8')));
     res.writeHead(200,{'Content-Type':'application/javascript'});res.end('(function(trustedParentOrigin){\n'+scripts.join('\n')+'\n})('+JSON.stringify(hostOrigin)+');');return;
    }
    if(path==='/browser/events'){
@@ -45,8 +46,8 @@ try{
    res.writeHead(200,{'Content-Type':name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html'});res.end(await fs.readFile(join(assets,name)));
   }catch(e){if(!res.headersSent)reply(res,{isError:true,content:[{text:e.message}]});else res.end();}
  });
- hostOrigin=await listen((req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<html><body style="margin:0"><iframe id="app" src="'+appOrigin+'/" style="width:100vw;height:100vh;border:0"></iframe></body></html>');});
- browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,chromiumSandbox:true});
+ hostOrigin=await listen((req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<html><body style="margin:0"><iframe id="app" allow="tools" src="'+appOrigin+'/" style="width:100vw;height:100vh;border:0"></iframe></body></html>');});
+ browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,chromiumSandbox:true,args:['--enable-features=WebMCPTesting']});
  const page=await browser.newPage({viewport:{width:1256,height:850}});
  page.on('pageerror',e=>console.log('pageerror:',e.message.slice(0,200)));
  await page.goto(hostOrigin);
@@ -64,6 +65,25 @@ try{
   frame.contentWindow.postMessage({type:'airlock:web-ui:v1',action,nonce:'dom-inspection-regression',...fields},appOrigin);
  }),{action,fields,expected,appOrigin});
  const caps=await ask('probe');
+ if(!caps.features.includes('ui-context')&&!caps.features.includes('ui-actions')){
+  assert.ok(caps.features.includes('location'));
+  const frame=page.frames().find(f=>f.url()===appOrigin+'/');
+  const invoke=(name,args={})=>frame.evaluate(async({name,args})=>{
+   const api=document.modelContext,tool=(await api.getTools()).find(t=>t.name===name);
+   if(!tool)throw Error('Missing tool '+name);
+   const result=await api.executeTool(tool,JSON.stringify(args));
+   return typeof result==='string'?JSON.parse(result):result;
+  },{name,args});
+  const tabId=(await invoke('browser_tabs')).find(t=>t.active).tabId;
+  const snap=await invoke('browser_snapshot',{tabId});
+  assert.ok(snap.nodes.some(n=>n.selector==='#search'));
+  assert.equal((await invoke('browser_type',{tabId,selector:'#search',text:'DOM Inspector QA',clear:true})).ok,true);
+  assert.ok((await snapshot(owner,{session_id:id,view:'ax'})).structured.nodes.some(n=>n.role==='textbox'&&n.value==='DOM Inspector QA'));
+  const submit=snap.nodes.find(n=>n.selector==='#run');
+  assert.equal((await invoke('browser_click',{tabId,selector:submit.selector})).ok,true);
+  await mirror.getByText('Результат: DOM Inspector QA · quick · нет',{exact:true}).waitFor({timeout:12000});
+  console.log('PASS Airlock SDK probe and embedded WebMCP snapshot, native typing, click and rendered result');
+ }else{
  assert.ok(caps.features.includes('ui-context')&&caps.features.includes('ui-actions'));
  const read=requestId=>ask('inspect',{requestId});
  let view=await read('inspect-1');
@@ -87,6 +107,7 @@ try{
  view=await read('inspect-pixels');
  assert.equal(view.hasEmbeddedView,true);assert.equal(view.targets.length,0);
  console.log('PASS pixel fallback reports incomplete embedded view, not toolbar targets');
+ }
 }finally{
  for(const ctl of streams)ctl.abort();
  if(browser)await browser.close();
