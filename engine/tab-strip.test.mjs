@@ -11,7 +11,7 @@ const html=readFileSync(resolve(directory,'widget.html'),'utf8');
 const update=widget.slice(widget.indexOf('  function updateTabs(batch){'),widget.indexOf('  function installWebMCP(){'));
 assert.ok(update.startsWith('  function updateTabs(batch){'),'Extract the actual shared tab renderer');
 
-function fixture({preferences={},local=false,embedded=false}={}){
+function fixture({preferences={},local=false,embedded=false,storage}={}){
  const nodes=new Map(),windowEvents=new Map(),timers=new Map(),actions=[],scrolled=[];
  let clock=0,nextTimer=0,context;
  const attributeKey=name=>name.slice(5).replace(/-([a-z])/g,(_m,c)=>c.toUpperCase());
@@ -55,7 +55,7 @@ function fixture({preferences={},local=false,embedded=false}={}){
  for(const [id,mode] of [['mode-scramjet','scramjet'],['mode-dom','dom'],['display','pixels']]){const item=new Element('button',id);item.dataset.mode=mode;item.setAttribute('aria-pressed',String(mode==='dom'));nav.append(item);}
  let saved=JSON.stringify(preferences);const originalSaved=saved;
  context={document:{body,activeElement:null,querySelector:s=>s==='.foot'?foot:nodes.get(s.slice(1)),getElementById:id=>nodes.get(id),createElement:tag=>new Element(tag),addEventListener(){}},
-  localStorage:{getItem:()=>saved,setItem:(_key,value)=>{saved=value;}},innerWidth:1280,innerHeight:900,queueMicrotask:fn=>fn(),
+  localStorage:storage??{getItem:()=>saved,setItem:(_key,value)=>{saved=value;}},innerWidth:1280,innerHeight:900,queueMicrotask:fn=>fn(),
   setTimeout:(fn,delay)=>{const id=++nextTimer;timers.set(id,{fn,at:clock+delay});return id;},clearTimeout:id=>timers.delete(id),
   addEventListener:(name,fn)=>{const list=windowEvents.get(name)||[];list.push(fn);windowEvents.set(name,list);},MutationObserver:class{observe(){}},
   DOMBrowserModes:{subscribe(){}},console,requestAnimationFrame:fn=>fn(),
@@ -91,6 +91,19 @@ test('only the embedding parent can add a pinned app to the native strip and exp
  assert.deepEqual(events.at(-1),['dombrowser.connections',config.origin]);
  app.fire('click');f.publish(batch);assert.deepEqual(events.at(-1),['dombrowser.app',config.origin]);
  assert.equal(f.buttons()[0],app);assert.equal(app.getAttribute('aria-selected'),'true');
+});
+
+test('one app opting into auto-hide does not hide another app’s address bar',()=>{
+ const values=new Map(),storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};
+ const open=origin=>{
+  const f=fixture({embedded:true,storage});
+  const source=f.context.parent={postMessage(){}};
+  f.emitWindow('message',{origin,source,data:{type:'dombrowser.workspace',label:'App'}});
+  return f;
+ };
+ open('https://one.test').nodes.get('settings-auto-fade').onclick();
+ assert.equal(open('https://one.test').context.DOMBrowserChrome.preferences().fade,true);
+ assert.equal(open('https://two.test').context.DOMBrowserChrome.preferences().fade,false);
 });
 
 test('embedded viewers start with a persistent address, auto-hide remains opt-in',()=>{

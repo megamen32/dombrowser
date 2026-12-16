@@ -57,13 +57,15 @@
  const serverTabs=body.hasAttribute('data-server-viewer');
  const tabEdge=serverTabs?button('tabs-reveal','Показать вкладки',''):null;
  if(tabEdge){tabEdge.hidden=true;tabEdge.setAttribute('aria-controls','tabbar');body.append(tabEdge);}
- const storageKey='dombrowser:chrome:v1';
- let prefs=normalized({});
+ let storageKey='dombrowser:chrome:v1';
+ let prefs=load();
  function normalized(p){
   const coord=(n,d)=>typeof n==='number'&&Number.isFinite(n)?Math.max(0,Math.min(1,n)):d;
   return {position:positions.has(p?.position)?p.position:'below',tabs:p?.tabs!==false,fade:p?.fade??(window.parent===window),collapsed:p?.collapsed===true,x:coord(p?.x,1),y:coord(p?.y,1)};
  }
- try{prefs=normalized(JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{}
+ function load(){
+  try{return normalized(JSON.parse(localStorage.getItem(storageKey)||'{}'))}catch{return normalized({})}
+ }
  function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
  let timer,busy=false,submenu=false,navState={back:false,forward:false,hasPage:false};
  let tabsTimer,tabsHovered=false,tabsPointer=null;
@@ -95,7 +97,8 @@
    workspace.render?.();revealTabs();wake();
    notify(active?'dombrowser.app':'dombrowser.site');
   };
-  workspace.label=label;applyTabPolicy();workspace.select(true);
+  storageKey+=':'+workspace.origin;
+  workspace.label=label;prefs=load();apply();workspace.select(true);
   document.querySelector('#tab-new').addEventListener('click',()=>workspace.select(false));
   const layout=()=>{if(workspace.active)notify('dombrowser.app')};
   if(window.ResizeObserver){
