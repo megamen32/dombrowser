@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -11,6 +12,18 @@ import (
 	"github.com/airlockrun/agentsdk"
 	"github.com/megamen32/dombrowser/adapters/airlock-client/internal/accounts"
 )
+
+func TestAppTabIsAnIndependentDocument(t *testing.T) {
+	r := httptest.NewRecorder()
+	if err := appShell("Tasks")(r, httptest.NewRequest(http.MethodGet, "/?site=alpha&q=abc", nil)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`src="/app?site=alpha&amp;q=abc"`, `src="/browser?site=alpha"`, `data-workspace-app="Tasks"`} {
+		if !strings.Contains(r.Body.String(), want) {
+			t.Fatal(want, r.Body.String())
+		}
+	}
+}
 
 func TestCurrentAccount(t *testing.T) {
 	for _, rows := range [][]accounts.ListRow{nil, {{Name: "missing"}}} {

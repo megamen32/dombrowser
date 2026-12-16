@@ -1,6 +1,6 @@
 # ADR-0001 — One browser tab strip and settings menu
 
-**Status:** Accepted
+**Status:** Superseded by [0004](0004-tab-navigation.md) for navigation. The shared strip and settings decision stands.
 
 **Date:** 2026-12-16
 

@@ -15,6 +15,7 @@
 ADRs: yes — `docs/adr/`
 
 See the [index and recording rules](docs/adr/AGENTS.md). For embedded app
-navigation and Connections, start with [ADR-0001](docs/adr/0001-browser-controls.md).
+navigation use [ADR-0004](docs/adr/0004-tab-navigation.md); for the strip and
+Connections see [ADR-0001](docs/adr/0001-browser-controls.md).
 Airlock workspaces bind the shared engine directly, with app-local profiles
 and no second app login. See [ADR-0002](docs/adr/0002-direct-airlock-workspaces.md).

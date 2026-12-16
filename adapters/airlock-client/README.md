@@ -3,7 +3,7 @@
 Requires AgentSDK v0.15.0 (app runtime v5).
 Import `github.com/megamen32/dombrowser/adapters/airlock-client` as `dombrowser`.
 
-## In-app browser (v0.4.0)
+## In-app browser (v0.5.0)
 
 Call `RegisterWorkspace(app, resolve)` to add a private `/browser` frame and
 the `read_site` tool. Bind the existing DOMBrowser **MCP server** to the
@@ -15,9 +15,10 @@ No additional Airlock application or browser login is required.
 
 Resolve the optional `site` against the human's authorized sites on every
 request. Return an HTTPS home and a stable site key in `OpenInput.Connection`.
-Keep the original form mounted in a fixed, opaque `inset:0` sibling marked
-`data-workspace-app="Tasks"` above a full-size `<iframe src="/browser">`.
-The form may include a hidden retry button with `data-workspace-fallback`.
+Use `RegisterAppTab(app, "Tasks", pages.Home)` instead of registering `/`
+yourself. It serves the workspace at `/` and the original HTTP document at
+`/app`. Link back to `/app` from other application pages. Keep browser UI
+out of the page handler. Both routes use the existing authenticated caller.
 The viewer supplies its insets, tabs, address, gear and local Connections
 dialog. Never log the rendered viewer HTML. Rebuild database accessors with
 `sqlc generate` from this module after changing `accounts.sql`.

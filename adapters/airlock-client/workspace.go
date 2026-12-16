@@ -45,6 +45,31 @@ var script = fmt.Sprintf("dombrowser.%x.js", sha256.Sum256(embedJS))
 var layout string
 
 var viewer = template.Must(template.New("viewer").Parse(layout))
+
+//go:embed shell.html
+var shellHTML string
+
+var shell = template.Must(template.New("shell").Parse(shellHTML))
+
+// RegisterAppTab mounts the original HTTP handler as a separately navigable document.
+func RegisterAppTab(app *agentsdk.Agent, label string, page agentsdk.RouteHandlerFunc) {
+	app.RegisterRoute(&agentsdk.Route{Method: "GET", Path: "/", Handler: appShell(label), Access: agentsdk.AccessUser, Description: "Open the browser workspace"})
+	app.RegisterRoute(&agentsdk.Route{Method: "GET", Path: "/app", Handler: page, Access: agentsdk.AccessUser, Description: label})
+}
+
+func appShell(label string) agentsdk.RouteHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		page := url.URL{Path: "/app", RawQuery: r.URL.RawQuery}
+		browser := url.URL{Path: "/browser"}
+		if site := r.URL.Query().Get("site"); site != "" {
+			browser.RawQuery = url.Values{"site": {site}}.Encode()
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "private, no-store")
+		return shell.Execute(w, struct{ Label, Page, Browser string }{label, page.String(), browser.String()})
+	}
+}
+
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 // RegisterWorkspace embeds the engine directly in the authenticated app.

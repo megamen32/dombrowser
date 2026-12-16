@@ -2,7 +2,7 @@ function fromEngine(frame, event) {
   return event.source === frame.contentWindow && event.origin === new URL(frame.src).origin;
 }
 
-// The original form sits between the native tabs and address bar. Leave a
+// The app document sits between the native tabs and address bar. Leave a
 // hole for the settings menu so its buttons receive pointer events too.
 function menuClip(rect) {
   if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isSafeInteger)) return '';
@@ -15,9 +15,44 @@ const app = host?.parentElement.querySelector('[data-workspace-app]');
 const fallback = host?.parentElement.querySelector('[data-workspace-fallback]');
 const frame = document.getElementById('engine');
 
+function publishTab() {
+  if (!frame) return;
+  const win = app?.contentWindow;
+  if (win && win.location.origin !== location.origin) return;
+  const nav = win?.navigation;
+  frame.contentWindow.postMessage({type:'dombrowser.workspace', label:app?.dataset.workspaceApp,
+    url:win?.location.href, can_back:nav?.canGoBack, can_forward:nav?.canGoForward}, new URL(frame.src).origin);
+}
+
+function appLoaded() {
+  const win = app?.contentWindow;
+  if (!win || win.location.origin !== location.origin) return;
+  const site = new URL(win.location.href).searchParams.get('site');
+  if (site && site !== new URL(location.href).searchParams.get('site')) {
+    location.replace('/browser?site=' + encodeURIComponent(site));
+    return;
+  }
+  win.navigation?.addEventListener('currententrychange', publishTab);
+  publishTab();
+}
+
+function navigate(win, {action, url}) {
+  if (action === 'reload') return win.location.reload();
+  if (action === 'back' && win.navigation?.canGoBack) return win.navigation.back();
+  if (action === 'forward' && win.navigation?.canGoForward) return win.navigation.forward();
+  if (action !== 'navigate' && action !== 'home') return;
+  let target;
+  try { target = new URL(action === 'home' ? app.src : url); } catch { return; }
+  if (target.origin !== location.origin || target.username || target.password || target.pathname === '/browser') return;
+  if (target.pathname === '/') target.pathname = '/app';
+  win.location.href = target.href;
+}
+
 addEventListener('message', event => {
   if (!frame || !fromEngine(frame, event)) return;
-  if (event.data?.type === 'dombrowser.connections') {
+  if (app?.contentWindow && event.data?.type === 'dombrowser.navigate') {
+    navigate(app.contentWindow, event.data);
+  } else if (event.data?.type === 'dombrowser.connections') {
     const dialog = document.getElementById('connections');
     if (app) {
       app.style.visibility = 'hidden';
@@ -30,6 +65,7 @@ addEventListener('message', event => {
     if (!Number.isInteger(bottom) || bottom < 0 || bottom > 160) return;
     app.style.top = height + 'px';
     app.style.bottom = bottom + 'px';
+    app.style.height = `calc(100% - ${height + bottom}px)`;
     app.style.clipPath = menuClip(cutout);
     app.hidden = false;
     if (fallback) fallback.hidden = true;
@@ -48,5 +84,7 @@ addEventListener('load', () => {
     return;
   }
   if (fallback) fallback.onclick = null;
-  frame.contentWindow.postMessage({type:'dombrowser.workspace', label:app?.dataset.workspaceApp}, new URL(frame.src).origin);
+  if (app?.contentWindow) appLoaded(); else publishTab();
 });
+app?.addEventListener('load', appLoaded);
+frame?.addEventListener?.('load', publishTab);
