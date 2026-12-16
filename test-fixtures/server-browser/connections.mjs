@@ -4,7 +4,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {request} from 'node:http';
+import {createServer,request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createRequire} from 'node:module';
@@ -25,9 +25,14 @@ const config={origin,client:document.client_id,grants:[
   {subject:'all',connections:[connection('work'),connection('private')]},
   {subject:'restricted',connections:[connection('work')]}]};
 const processes=[],clients=[];
+const sso=createServer((req,res)=>{
+  const user={'qa=alice':'alice','qa=bob':'bob'}[req.headers.cookie];
+  if(user)res.setHeader('X-GPTAdmin-User',user);
+  res.writeHead(user?204:401).end();
+});
 
 async function launch(command,args,pattern){
-  const child=spawn(resolve(command),args,{stdio:['ignore','ignore','pipe'],env:{...process.env,DOM_MIRROR_PROFILE_DIR:join(root,'profiles')}});
+  const child=spawn(resolve(command),args,{stdio:['ignore','ignore','pipe'],env:{...process.env,DOM_MIRROR_PROFILE_DIR:join(root,'profiles'),DOM_CONNECTIONS_LOGIN_FILE:join(root,'login.json')}});
   processes.push(child);
   const lines=createInterface({input:child.stderr});
   return new Promise((accept,reject)=>{
@@ -64,7 +69,11 @@ try {
   };
   const first=await startIssuer();
   expectRefusal('two writers must not share one catalog');
+  sso.listen(0,'127.0.0.1');await once(sso,'listening');
+  writeFileSync(join(root,'login.json'),JSON.stringify({check:`http://127.0.0.1:${sso.address().port}/check`,
+    login:'https://auth.example/login',cookie:'qa',subjects:{alice:'all'}}));
   const addr=await launch(stage,['--connections-socket',socketPath,'--listen','127.0.0.1:0','--public-web',
+    '--public-base',origin,
     '--chrome',process.env.CHROME_BIN||'/usr/bin/google-chrome',
     '--canonical-assets',resolve(assets),'--fixture','engine/fixture.html','--next','engine/next.html',
     '--rrweb','engine/node_modules/rrweb/dist/rrweb.umd.min.cjs'],/listening on (127\.0\.0\.1:\d+)/);
@@ -83,8 +92,21 @@ try {
   async function connect(subject){
     const verifier=randomBytes(32).toString('base64url');
     const common={client_id:document.client_id,redirect_uri:document.redirect_uris[0],resource:resource.resource};
-    const code=await approve(new URLSearchParams({...common,response_type:'code',scope:'browser:control',
-      code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'}),subject);
+    const query=new URLSearchParams({...common,response_type:'code',scope:'browser:control',state:'a&b=+%',
+      code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'});
+    let code;
+    if(subject==='all'){
+      const authorize=cookie=>fetch(worker+'/connections/authorize?'+query,{redirect:'manual',headers:{Cookie:cookie,'X-GPTAdmin-User':'alice'}});
+      const unauthenticated=await authorize('qa=invalid');
+      assert.equal(new URL(unauthenticated.headers.get('location')).searchParams.get('rd'),meta.authorization_endpoint+'?'+query);
+      assert.equal((await authorize('qa=bob')).status,403);
+      const response=await authorize('qa=alice');
+      assert.equal(response.status,303);
+      const callback=new URL(response.headers.get('location'));
+      assert.equal(callback.origin+callback.pathname,common.redirect_uri);
+      assert.equal(callback.searchParams.get('state'),query.get('state'));
+      code=callback.searchParams.get('code');
+    }else code=await approve(query,subject);
     const exchange=await fetch(worker+new URL(meta.token_endpoint).pathname,{method:'POST',
       body:new URLSearchParams({...common,grant_type:'authorization_code',code_verifier:verifier,code})});
     assert.equal(exchange.status,200);
@@ -181,6 +203,7 @@ try {
   assert.equal((await fetch(endpoint,{headers:{Authorization:'Bearer '+renewed}})).status,401,'reuse must revoke the renewed family');
   console.log('PASS: PKCE → MCP → Chrome; profile isolation, viewer, revocation, failed writes, restart, rotation and reuse');
 } finally {
+  sso.close();
   await Promise.allSettled(clients.map(c=>c.close()));
   for(const child of processes.reverse())if(child.exitCode===null && child.signalCode===null){
     const done=once(child,'exit');child.kill();await done;

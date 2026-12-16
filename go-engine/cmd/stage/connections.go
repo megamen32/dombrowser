@@ -77,7 +77,7 @@ func connectionMethod(path string) string {
 	return ""
 }
 
-func (s *stage) newConnectionsHandler(socket string) http.Handler {
+func (s *stage) newConnectionsHandler(socket string, login *connectionLogin) http.Handler {
 	mcpHandler, publicHost := s.mcpTransport("", true)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -85,12 +85,17 @@ func (s *stage) newConnectionsHandler(socket string) http.Handler {
 		},
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	s.connectionsClient = client
+	verifier := &http.Client{Timeout: client.Timeout, Transport: &http.Transport{}, CheckRedirect: client.CheckRedirect}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if publicHost != "" && !mcpHostAllowed(r.Host, publicHost) || r.Header.Get("Origin") != "" && !viewerOrigin(r) {
 			http.Error(w, "invalid host or origin", http.StatusForbidden)
 			return
 		}
 		path := r.URL.Path
+		if login != nil && path == "/connections/authorize" && r.Method == http.MethodGet {
+			login.authorize(w, r, s.publicBase, verifier.Do, client.Do)
+			return
+		}
 		method := connectionMethod(path)
 		if method == "" || path != connectionsMCP && method != r.Method {
 			http.NotFound(w, r)

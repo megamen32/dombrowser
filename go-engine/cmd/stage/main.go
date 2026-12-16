@@ -1022,7 +1022,14 @@ func main() {
 		if !filepath.IsAbs(*connectionsSocket) || st.profiles.root == "" || !*publicWeb || pool.enabled() || st.clientEnabled || st.mcpHandler != nil || *preview {
 			log.Fatal("connections requires a private absolute socket, profiles and a standalone public-web worker")
 		}
-		st.connectionsHandler = st.newConnectionsHandler(*connectionsSocket)
+		var login *connectionLogin
+		if path := os.Getenv("DOM_CONNECTIONS_LOGIN_FILE"); path != "" {
+			login, err = parseConnectionLogin(read(path), st.publicBase)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+		st.connectionsHandler = st.newConnectionsHandler(*connectionsSocket, login)
 	}
 	go st.reap(ctx)
 	go st.checkpointProfiles(ctx)

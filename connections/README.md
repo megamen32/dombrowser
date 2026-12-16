@@ -35,8 +35,8 @@ resolve `subject` from its authenticated caller and active access context.
   on the private Unix socket, with the approved subject as a JSON string. Relay
   the resulting 303 Location to the browser. In-process Axum hosts can instead
   insert the matching `Grant` request extension on the private authorize route.
-  Discovery alone does not authenticate a human. The worker does not serve a
-  login page or accept a caller identity from HTTP.
+  Discovery alone does not authenticate a human. By default the worker leaves
+  this route to the host. The optional SSO adapter below can handle it instead.
 * PUT the complete current grant array to `/host/grants` over that socket on
   changes. Persist the source of truth in the host. Invalid updates leave the
   old catalog intact. Changed and removed grants invalidate access on the next
@@ -54,6 +54,28 @@ Browser operations use the returned `session_id`; access is checked against
 the current grant. Viewer links are bound to the opening access token. Open
 again after renewal to obtain fresh links to the same profile. The pilot
 uses native browser sessions, separate from the legacy and Local workers.
+
+## Optional central login adapter
+
+For a host using the GPTAdmin cookie check contract, set `DOM_MIRROR_PUBLIC_URL`
+to the issuer's HTTPS origin and `DOM_CONNECTIONS_LOGIN_FILE` to an absolute
+private JSON path in `~/.config/dombrowser-connections/worker.env`. Example JSON:
+
+```json
+{"check":"http://127.0.0.1:18991/check","login":"https://auth.example/login",
+ "cookie":"gptadmin_auth","subjects":{"alice":"host:alice:work"}}
+```
+
+Route `GET /connections/authorize` to this worker with the login cookie. No
+other route needs cookies. The worker sends only the named cookie to the
+configured loopback verifier. A 401 returns the user through login with the
+original query encoded in `rd`. Only a 204 with one `X-GPTAdmin-User` from the
+verifier and an explicit mapping can reach private approval. Empty `subjects`
+permits nobody. Do not map a user based on the public request or email equality.
+The issuer still checks its current catalog, client, callback, scope and PKCE.
+This verifies the SSO account, not an Airlock user ID or a BezHands profile.
+The consuming host must bind its own personal credential. Remove old grants via
+`/host/grants` before changing mappings; reload the worker after configuration edits.
 
 ## Issuer state and rollout
 
