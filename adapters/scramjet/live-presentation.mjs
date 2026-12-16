@@ -18,7 +18,14 @@ export function mediaMask(rects){
 
 // Keep the original WebRTC peer on the device. Send only visible layout,
 // never page scripts, form values, URLs or browser storage.
-function paintList(doc,media){
+const controlSelector='button,a,[role=button]';
+function controlState(el,{left,top,width,height}){
+ return {left,top,width,height,label:el.ariaLabel||el.title||el.innerText,href:el.getAttribute('href')};
+}
+export function sameControl(before,now){
+ return !!before&&before.left===now.left&&before.top===now.top&&before.width===now.width&&before.height===now.height&&before.label===now.label&&before.href===now.href;
+}
+function paintList(doc,media,controls){
  const nodes=[],range=doc.createRange(),win=doc.defaultView;
  const ctx=document.createElement('canvas').getContext('2d');
  const visible=r=>r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<win.innerWidth&&r.top<win.innerHeight;
@@ -31,7 +38,8 @@ function paintList(doc,media){
   if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0'||el.matches('script,style,noscript,template,textarea,input,[contenteditable=true]'))return;
   const r=el.getBoundingClientRect();
   if(visible(r)){
-   if(el.matches('img,svg,video,canvas')||s.backgroundImage.includes('url('))media?.push(r);
+   if(el.matches(controlSelector))controls.set(el,controlState(el,r));
+   if(el.matches('img,svg,video,canvas')||s.backgroundImage.includes('url('))media.push(r);
    const border=s.borderTopStyle==='solid'?parseFloat(s.borderTopWidth):0;
    if(s.backgroundColor!=='rgba(0, 0, 0, 0)'||border)add(r,{bg:s.backgroundColor,border,stroke:s.borderTopColor,radius:parseFloat(s.borderTopLeftRadius)||0});
    const label=el.ariaLabel||el.title;
@@ -71,12 +79,12 @@ export function startPresentation({source,root,mode,request,ready,failed}){
  layer.dataset.liveView=mode;
  layer.style.cssText='position:absolute;inset:0;overflow:hidden;background:white;visibility:hidden';
  root.append(layer);
- const ctl=new AbortController();let timer,previous='',started=false;
+ const ctl=new AbortController();let timer,previous='',started=false,shown=new WeakMap();
  const stop=()=>{ctl.abort();clearTimeout(timer);layer.remove()};
  layer.onclick=e=>{
-  if(previous!==JSON.stringify(paintList(doc)))return;
-  const r=layer.getBoundingClientRect(),el=doc.elementFromPoint(e.clientX-r.left,e.clientY-r.top)?.closest('button,a,[role=button]');
-  if(el&&!el.matches(':disabled,[aria-disabled=true]'))el.click();
+  if(source.contentDocument!==doc||source.hidden)return;
+  const r=layer.getBoundingClientRect(),el=doc.elementFromPoint(e.clientX-r.left,e.clientY-r.top)?.closest(controlSelector);
+  if(el&&!el.matches(':disabled,[aria-disabled=true]')&&sameControl(shown.get(el),controlState(el,el.getBoundingClientRect())))el.click();
  };
  layer.onwheel=e=>{
   const r=layer.getBoundingClientRect();let el=doc.elementFromPoint(e.clientX-r.left,e.clientY-r.top);
@@ -87,8 +95,7 @@ export function startPresentation({source,root,mode,request,ready,failed}){
   if(source.contentDocument!==doc||source.hidden||!source.isConnected){failed();return}
   try{
    const width=source.clientWidth,height=source.clientHeight;
-   const media=[],nodes=paintList(doc,media),raw=JSON.stringify(nodes);
-   layer.style.maskImage=mediaMask(media);
+   const media=[],controls=new WeakMap(),nodes=paintList(doc,media,controls),raw=JSON.stringify(nodes);
    if(raw!==previous){
     const result=await(await request('/live-view',{mode,width,height,nodes},ctl.signal)).json();
     if(ctl.signal.aborted)return;
@@ -100,6 +107,7 @@ export function startPresentation({source,root,mode,request,ready,failed}){
     layer.style.visibility='visible';previous=raw;
     if(!started){started=true;ready()}
    }
+   shown=controls;layer.style.maskImage=mediaMask(media);
    if(!ctl.signal.aborted)timer=setTimeout(update,240);
   }catch{if(!ctl.signal.aborted)failed()}
  }

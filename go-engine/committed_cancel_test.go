@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"errors"
+	"testing"
+
+	"github.com/chromedp/cdproto"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
-	"testing"
 )
 
 func TestCancelledReadAdmission(t *testing.T) {
@@ -25,6 +28,19 @@ func TestCancelledReadAdmission(t *testing.T) {
 func TestLateMediaFailure(t *testing.T) {
 	r := committedRequest{method: "GET", network: "7.1", frame: "f", url: "https://example.org/a", owned: true, resolved: true, complete: true}
 	e := fetch.EventRequestPaused{NetworkID: "7.1", FrameID: "f", ResourceType: network.ResourceTypeMedia, ResponseErrorReason: network.ErrorReasonFailed, Request: &network.Request{URL: r.url, Method: "GET"}}
+	for _, tc := range []struct {
+		err error
+		ok  bool
+	}{
+		{&cdproto.Error{Code: -32602, Message: "Invalid InterceptionId."}, true},
+		{&cdproto.Error{Code: -32000, Message: "Invalid state for continueInterceptedRequest"}, true},
+		{errors.New("Invalid InterceptionId."), false},
+		{&cdproto.Error{Code: -32602, Message: "other"}, false},
+	} {
+		if interceptionGone(tc.err) != tc.ok {
+			t.Fatal(tc.err)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*committedRequest, *fetch.EventRequestPaused)

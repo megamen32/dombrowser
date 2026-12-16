@@ -364,6 +364,9 @@ func (n *committedNetwork) continueEvent(event fetch.EventRequestPaused, respons
 		n.working--
 	}
 	if err != nil {
+		if lateMediaFailure(r, event) && interceptionGone(err) {
+			return
+		}
 		n.err = errors.Join(n.err, fmt.Errorf("native committed request continuation: %w", err))
 		return
 	}

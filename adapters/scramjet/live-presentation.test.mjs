@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presentationRoute,fitLine,mediaMask} from './live-presentation.mjs';
+import {presentationRoute,fitLine,mediaMask,sameControl} from './live-presentation.mjs';
+
+test('only the clicked control must still match when the call timer advances',()=>{
+ const original={left:5,top:8,width:44,height:32,label:'mute',href:''};
+ for(const [delta,ok] of [[{},true],[{top:12},false],[{label:'hang up'},false],[{href:'/other'},false]]){
+  assert.equal(sameControl(original,{...original,...delta}),ok);
+ }
+ assert.equal(sameControl(undefined,original),false);
+});
 
 test('expose only visible media rectangles, including overlapping images and icons',()=>{
  assert.equal(mediaMask([]),'none');

@@ -276,17 +276,21 @@ func (g *pageGuard) resumeStartupRequest(id fetch.RequestID) {
 
 func (g *pageGuard) continueStartupRequest(ctx context.Context, id fetch.RequestID) error {
 	_, err := cdp.Call(ctx, chromedp.FromContext(g.root).Browser, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: id})
+	if interceptionGone(err) {
+		return nil
+	}
+	return err
+}
+
+func interceptionGone(err error) bool {
 	// A lost acknowledgement can leave a retained ID whose browser request
 	// already continued. These exact native replies establish either no such
 	// interception job or a job no longer waiting for Fetch resolution. A
 	// timeout, target bookkeeping change or other protocol error proves neither.
 	var protocol *cdproto.Error
-	if errors.As(err, &protocol) &&
+	return errors.As(err, &protocol) &&
 		((protocol.Code == -32602 && protocol.Message == "Invalid InterceptionId.") ||
-			(protocol.Code == -32000 && protocol.Message == "Invalid state for continueInterceptedRequest")) {
-		return nil
-	}
-	return err
+			(protocol.Code == -32000 && protocol.Message == "Invalid state for continueInterceptedRequest"))
 }
 
 func (g *pageGuard) forgetStartup(id target.ID, expected *storageStartup) {
