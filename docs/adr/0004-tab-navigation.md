@@ -42,6 +42,8 @@ The host builds `tools.json` from the pinned BezBrowser WebMCP registrations
 and DOMBrowser's session and rendering capabilities. Go loads that asset at
 startup, narrows it for the site or connection grant and uses the official
 SDK for discovery, validation and calls. Do not copy the catalog into Go.
+The same registration loop serves Connections: the catalog selects its
+name-only listing and restricted open schema. Go resolves grants at call time.
 Session refs and opaque tab IDs replace page selectors and numeric IDs at this
 boundary. Only advertise capabilities the embedded executor can run; desktop
 extension and daemon tools do not belong to an embedded browser context.

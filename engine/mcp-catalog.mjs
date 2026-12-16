@@ -50,3 +50,10 @@ export const specs=[
   hostTool('browser_eval','Evaluate a bounded JavaScript expression in the owned page.',{expression:text,max_chars:integer},['expression']),
 ];
 if(!registrations.length||new Set(specs.map(t=>t.name)).size!==specs.length)throw Error('Missing or duplicate browser tool registration');
+
+// Only the Connections endpoint may resolve a human-facing name to a profile.
+export const catalog=[...specs.map(tool=>tool.name==='browser_open'?{...tool,audience:'direct'}:tool),
+  {name:'browser_open',audience:'connections',description:'Open a granted connection. Omit connection only if exactly one is available.',
+    inputSchema:fields({connection:{...text,minLength:1}}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},
+  {name:'browser_connections',audience:'connections',description:'List available connection names for browser_open.',inputSchema:fields({})},
+];

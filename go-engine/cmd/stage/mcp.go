@@ -889,17 +889,7 @@ func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string
 	if len(s.appPage) > 0 && !scoped {
 		s.addAppResource(srv, siteName)
 	}
-	if scoped {
-		mcp.AddTool(srv, &mcp.Tool{Name: "browser_connections", Description: "List available connection names for browser_open."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			access, _ := ctx.Value(grantKey{}).(approvedAccess)
-			ids := make([]string, len(access.grants))
-			for i, c := range access.grants {
-				ids[i] = c.ID
-			}
-			return result(map[string]any{"connections": ids}, ""), nil, nil
-		})
-	}
-	for _, entry := range s.catalog() {
+	for _, entry := range s.catalog(scoped) {
 		tool := &entry.Tool
 		name := tool.Name
 		schema := tool.InputSchema.(map[string]any)
@@ -908,10 +898,6 @@ func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string
 			delete(properties, "profile")
 			delete(properties, "resume")
 			properties["service"] = map[string]any{"type": "string", "enum": []string{siteName}}
-		}
-		if name == "browser_open" && scoped {
-			tool.Description = "Open a granted connection. Omit connection only if exactly one is available."
-			schema["properties"] = map[string]any{"connection": map[string]any{"type": "string", "minLength": 1}}
 		}
 		if len(s.appPage) == 0 || scoped {
 			tool.Meta = nil
@@ -930,6 +916,13 @@ func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string
 				grants := access.grants
 				if len(grants) == 0 {
 					return nil, nil, errors.New("no approved connections")
+				}
+				if name == "browser_connections" {
+					ids := make([]string, len(grants))
+					for i, c := range grants {
+						ids[i] = c.ID
+					}
+					return result(map[string]any{"connections": ids}, ""), nil, nil
 				}
 				if name == "browser_open" {
 					opened, err := grants.open(a.Connection)
