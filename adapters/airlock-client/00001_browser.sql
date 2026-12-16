@@ -7,3 +7,6 @@ CREATE TABLE browser_accounts (
     selected_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (person, site, name)
 );
+
+-- +goose Down
+DROP TABLE browser_accounts;
