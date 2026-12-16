@@ -69,6 +69,7 @@ type Engine struct {
 }
 
 type Session struct {
+	connection                        *sessionListener
 	closeMu                           sync.Mutex // Serialize remote disposal without holding the engine lock.
 	mu                                sync.Mutex
 	engine                            *Engine
@@ -212,6 +213,7 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 	defer cancel()
 	browser := chromedp.FromContext(e.root).Browser
 	var contextID cdp.BrowserContextID
+	var connection *sessionListener
 	if e.bezBrowser != "" {
 		contexts, err := cdp.Call(ctx, browser, target.GetBrowserContexts, cdp.Empty{})
 		if err != nil || contexts.DefaultBrowserContextID == "" {
@@ -220,15 +222,25 @@ func (e *Engine) openState(public bool, state *StorageState, environment *Client
 		contextID = contexts.DefaultBrowserContextID
 	} else {
 		dispose := true
+		if public && allowed == nil {
+			var err error
+			connection, err = e.webProxy.sessionListener()
+			if err != nil {
+				return nil, err
+			}
+			proxyURL = "http://" + connection.Addr().String()
+		}
 		r, err := cdp.Call(ctx, browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
 			DisposeOnDetach: &dispose, ProxyServer: proxyURL, ProxyBypassList: "<-loopback>",
 		})
 		if err != nil {
+			connection.Close()
 			return nil, fmt.Errorf("create browser context: %w", err)
 		}
 		contextID = r.BrowserContextID
 	}
 	s := &Session{engine: e, id: contextID, root: e.root, pages: e.pages, rewriter: e.rewriter, frameRunner: e.frameRunner, helperCleanup: e.helperCleanup, tabs: make(map[*Tab]struct{}), public: public, origins: map[string]struct{}{}, allowedOrigins: allowed}
+	s.connection = connection
 	if environment != nil {
 		s.environment = sanitizeEnvironment(*environment)
 	}
@@ -579,6 +591,7 @@ func (s *Session) Close() error {
 	}
 	s.mu.Lock()
 	s.closed = true
+	s.connection.Close()
 	s.pages.closeSession(s)
 	s.tabsNotifyLocked()
 	for t := range s.tabs {

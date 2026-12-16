@@ -18,7 +18,7 @@ import (
 // be serialized. Read native APIs in an isolated world, not app replacements.
 // Every editable region is conservatively retained: an empty region may be a
 // user's deletion, which a reload would reverse without a recorded baseline.
-const returnPageStateFunction = `(allowSessionStorage,inspectionRoot=document)=>{
+const returnPageStateFunction = `(allowSessionStorage,inspectionRoot=document,manual=false)=>{
  if(document.readyState!=='complete')return 'a frame is still loading';
  if(!allowSessionStorage){try{if(sessionStorage.length)return 'sessionStorage is not transferable';}catch{return 'sessionStorage could not be inspected';}}
  const roots=[inspectionRoot];
@@ -27,7 +27,9 @@ const returnPageStateFunction = `(allowSessionStorage,inspectionRoot=document)=>
    if(el.shadowRoot)roots.push(el.shadowRoot);
    if(el.isContentEditable)return 'editable page content is not transferable';
    if(!el.matches('input,textarea,select'))continue;
-   if(el.type==='file'&&el.files?.length)return 'selected files are not transferable';
+    if(el.type==='file'&&el.files?.length)return 'selected files are not transferable';
+   if(manual && el.tagName==='TEXTAREA' && el.name==='g-recaptcha-response' && !el.getClientRects().length)continue;
+   if(manual && window===top && el.getRootNode()===document && ['text','search','textarea'].includes(el.type))continue;
    if(el.type==='checkbox'||el.type==='radio'){
     if(el.checked!==el.defaultChecked)return 'edited form values are not transferable';
    }else if(el.tagName==='SELECT'){
@@ -83,16 +85,19 @@ func (t *Tab) returnStateDocuments() ([]frameDocument, error) {
 // and unsaved controls; temporary native storage helpers must not substitute for
 // them. Retained origin/partition helpers additionally detect historical caches.
 func (s *Session) validateReturnPageStateLocked() error {
-	return s.validateReturnPageStateModeLocked(false)
+	return s.validateReturnPageStateModeLocked(false, false)
 }
 
-func (s *Session) validateReturnPageStateModeLocked(committed bool) error {
+func (s *Session) validateReturnPageStateModeLocked(committed, manual bool) error {
 	if s.contextClosed() {
 		return ErrClosed
 	}
 	expression := returnPageStateCheck
 	if s.sessionStorageVersion == SessionStorageTransferVersion {
 		expression = "(" + returnPageStateFunction + ")(true)"
+		if manual {
+			expression = "(" + returnPageStateFunction + ")(true,document,true)"
+		}
 	}
 	for tab := range s.tabs {
 		docs, err := tab.returnStateDocuments()

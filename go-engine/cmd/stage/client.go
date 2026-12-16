@@ -23,6 +23,7 @@ var errReturnDisposalPending = errors.New("browser return disposal is pending; r
 var errReturnResumePending = errors.New("source browser resume is pending; retry cancellation")
 
 type returnState struct {
+	PageState                     json.RawMessage             `json:"pageState,omitempty"`
 	Token                         string                      `json:"return_token"`
 	URL                           string                      `json:"url"`
 	State                         engine.StorageState         `json:"storageState"`
@@ -55,6 +56,7 @@ func (st *session) canTransferProfile(c viewClaims) bool {
 }
 
 type clientRequest struct {
+	PageState                       json.RawMessage             `json:"pageState,omitempty"`
 	LiveFrame                       *liveFrame                  `json:"live_frame,omitempty"`
 	LocalReply                      *localReply                 `json:"local_reply,omitempty"`
 	ControlView                     string                      `json:"control_view"`
@@ -619,7 +621,8 @@ func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode
 	if idle > 0 && !st.idleEligible(idle) {
 		return nil, errors.New("browser session is not idle")
 	}
-	if st.browser.PendingWrites() != 0 {
+	manual := committedMode && idle == 0 && st.localEligible
+	if !manual && st.browser.PendingWrites() != 0 {
 		return nil, errors.New("the page still has active writes; retry when they complete")
 	}
 	t := st.tabs[st.active]
@@ -638,7 +641,12 @@ func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode
 	// after those steps and before capture. Keep this exact source lease until
 	// ACK, cancellation, or preparation expiry.
 	var lease *engine.StorageQuiescence
-	if committedMode {
+	if manual {
+		if err := s.saveSessionProfile(st); err != nil {
+			return nil, err
+		}
+		lease, err = st.browser.QuiesceManualSwitch(u)
+	} else if committedMode {
 		lease, err = st.browser.QuiesceCommittedStorage()
 	} else {
 		lease, err = st.browser.QuiesceStorage()
@@ -663,6 +671,7 @@ func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode
 			result = errors.Join(result, st.cancelReturn(pending))
 		}
 	}()
+	pageState := lease.PageState
 	state, err := st.browser.StorageState()
 	if err != nil {
 		return nil, err
@@ -679,7 +688,7 @@ func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode
 	}
 	// Keep the complete versioned state and budget for commit drift validation.
 	raw, err := json.Marshal(state)
-	if err != nil || len(raw) > returnBudget {
+	if err != nil || len(raw)+len(pageState) > returnBudget {
 		return nil, errors.New("storage exceeds the handoff budget")
 	}
 	var sessionState *engine.SessionStorageState
@@ -690,17 +699,18 @@ func (s *stage) prepareReturnMode(st *session, idle time.Duration, committedMode
 			return nil, err
 		}
 		sessionRaw, err = json.Marshal(exported)
-		if err != nil || len(raw)+len(sessionRaw) > returnBudget {
+		if err != nil || len(raw)+len(sessionRaw)+len(pageState) > returnBudget {
 			return nil, errors.New("storage exceeds the handoff budget")
 		}
 		sessionState = &exported
 	}
 	nowURL, err := t.URL()
-	if err != nil || nowURL != u || st.browser.PendingWrites() != 0 {
+	if err != nil || nowURL != u || !lease.Disconnected() && st.browser.PendingWrites() != 0 {
 		return nil, errors.New("page changed during transfer; retry")
 	}
 	preparedAt := time.Now()
 	st.returning = &returnState{Token: token(), URL: u, State: state, Expires: preparedAt.Add(20 * time.Second), RenewUntil: preparedAt.Add(120 * time.Second), Activity: st.activity, Idle: idle, stateJSON: raw, transferVersion: version, SessionStorage: sessionState, SessionStorageTransferVersion: sessionVersion, sessionStorageJSON: sessionRaw, quiescence: lease}
+	st.returning.PageState = pageState
 	retained = true
 	return st.returning, nil
 }

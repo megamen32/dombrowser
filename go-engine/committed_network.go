@@ -199,6 +199,12 @@ func lateMediaFailure(r *committedRequest, e fetch.EventRequestPaused) bool {
 		e.Request != nil && r.method == "GET" && e.Request.Method == r.method && e.Request.URL == r.url
 }
 
+func abortedInterception(r *committedRequest, e fetch.EventRequestPaused) bool {
+	return r != nil && !r.redirect && e.ResponseErrorReason == network.ErrorReasonAborted && e.ResponseStatusCode == 0 &&
+		r.network != "" && r.network == string(e.NetworkID) && r.frame == e.FrameID &&
+		e.Request != nil && r.method == e.Request.Method && r.url == e.Request.URL
+}
+
 func (n *committedNetwork) observe(method string, raw []byte) {
 	if method == "Tracing.tracingComplete" {
 		n.mu.Lock()
@@ -367,6 +373,11 @@ func (n *committedNetwork) continueEvent(event fetch.EventRequestPaused, respons
 		if lateMediaFailure(r, event) && interceptionGone(err) {
 			return
 		}
+		if abortedInterception(r, event) && interceptionGone(err) {
+			r.complete = true
+			delete(n.requests, event.RequestID)
+			return
+		}
 		n.err = errors.Join(n.err, fmt.Errorf("native committed request continuation: %w", err))
 		return
 	}
@@ -388,6 +399,10 @@ func (n *committedNetwork) continueEvent(event fetch.EventRequestPaused, respons
 }
 
 func (n *committedNetwork) barrier() (uint64, error) {
+	return n.requestBarrier(false)
+}
+
+func (n *committedNetwork) requestBarrier(disconnected bool) (uint64, error) {
 	if n == nil {
 		return 0, errors.New("committed request observation was not negotiated")
 	}
@@ -406,6 +421,11 @@ func (n *committedNetwork) barrier() (uint64, error) {
 	}
 	if n.working != 0 {
 		return 0, errors.New("native terminal request continuation is pending")
+	}
+	// Chrome need not send a completion after its document and socket are
+	// gone. Keep the original request record; do not infer a write outcome.
+	if disconnected {
+		return n.revision, nil
 	}
 	for _, r := range n.requests {
 		if (r.owned || !r.resolved) && (!r.complete || r.redirect) {

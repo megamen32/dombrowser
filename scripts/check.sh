@@ -29,6 +29,8 @@ unset CANONICAL_ASSETS PUBLIC_WEB_TEST PUBLIC_WEB_TEST_URL PUBLIC_WEB_TEST_TEXT
 unset DOM_GO_TEST_BINARY DOM_GO_TEST_ASSETS STAGE_BINARY STAGE_URL
 unset DOMBROWSER_ENABLE_SCRAMJET DOMBROWSER_ENABLE_DOM DOMBROWSER_ENABLE_SCREEN DOMBROWSER_PUBLIC_LAUNCH
 
+npm run build:page-state --prefix engine
+git diff --exit-code -- engine/page-state.js
 npm run check:cookie-bridge --prefix adapters/scramjet
 node scripts/vendor-browser-core.mjs
 

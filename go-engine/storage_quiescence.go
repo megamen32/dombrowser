@@ -26,6 +26,8 @@ type StorageQuiescence struct {
 	recorderTargets map[*frameTarget]struct{}
 	recorderGroup   string
 	committed       bool
+	disconnected    bool
+	PageState       json.RawMessage
 	retirement      *CommittedRetirement
 }
 type quiescentPage struct {
@@ -40,24 +42,25 @@ type quiescentPage struct {
 // QuiesceStorage waits for each page's freeze event before returning. Freeze
 // handlers finish before that event promise resolves; native codec readwrite
 // transactions then read behind any IDB writes those handlers already issued.
-func (s *Session) QuiesceStorage() (*StorageQuiescence, error) { return s.quiesceStorage(false) }
+func (s *Session) QuiesceStorage() (*StorageQuiescence, error) { return s.quiesceStorage(false, "") }
 
-func (s *Session) quiesceStorage(committed bool) (*StorageQuiescence, error) {
+func (s *Session) quiesceStorage(committed bool, manualURL string) (*StorageQuiescence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.contextClosed() {
 		return nil, ErrClosed
 	}
-	if committed {
+	disconnect := manualURL != "" && committed && s.connection != nil && s.committedNetwork != nil && len(s.tabs) == 1
+	if committed && !disconnect {
 		if _, err := s.committedNetwork.barrier(); err != nil {
 			return nil, err
 		}
 	}
-	startup, err := s.pages.armStorage(s)
+	startup, err := s.pages.armStorage(s, disconnect)
 	if err != nil {
 		return nil, err
 	}
-	lease := &StorageQuiescence{session: s, startup: startup, committed: committed}
+	lease := &StorageQuiescence{session: s, startup: startup, committed: committed, disconnected: disconnect}
 	fail := func(err error) (*StorageQuiescence, error) {
 		rollbackErr := lease.resumeLocked()
 		if rollbackErr != nil {
@@ -65,10 +68,10 @@ func (s *Session) quiesceStorage(committed bool) (*StorageQuiescence, error) {
 		}
 		return nil, err
 	}
-	if s.pendingRequestsLocked() != 0 {
+	if !disconnect && s.pendingRequestsLocked() != 0 {
 		return fail(errors.New("page requests are still active; retry storage transfer after they complete"))
 	}
-	if err := s.returnWorkersModeLocked(committed); err != nil {
+	if err := s.returnWorkersModeLocked(committed && !disconnect); err != nil {
 		return fail(err)
 	}
 	for tab := range s.tabs {
@@ -120,7 +123,7 @@ func (s *Session) quiesceStorage(committed bool) (*StorageQuiescence, error) {
 	}
 	// Freeze handlers can create page state that the versioned payload does
 	// not carry. Refuse before the final snapshot and resume the same source.
-	if err := s.validateReturnPageStateModeLocked(committed); err != nil {
+	if err := s.validateReturnPageStateModeLocked(committed, disconnect); err != nil {
 		return fail(err)
 	}
 	// Page lifecycle freezes the frame tree and its dedicated workers. The
@@ -129,14 +132,31 @@ func (s *Session) quiesceStorage(committed bool) (*StorageQuiescence, error) {
 	if err := s.returnRegistrationsLocked(); err != nil {
 		return fail(err)
 	}
-	if err := s.returnWorkersModeLocked(committed); err != nil {
+	if err := s.returnWorkersModeLocked(committed && !disconnect); err != nil {
 		return fail(err)
 	}
-	if s.pendingRequestsLocked() != 0 {
+	if !disconnect && s.pendingRequestsLocked() != 0 {
 		return fail(errors.New("page requests are still active; retry storage transfer after they complete"))
 	}
 	if err := startup.check(); err != nil {
 		return fail(err)
+	}
+	if disconnect {
+		lease.PageState, err = lease.tabs[0].tab.pageStateLocked(manualURL, nil)
+		if err != nil {
+			return fail(err)
+		}
+		// Cancel the renderer's loaders first. Closing a reused TCP tunnel
+		// alone lets Chrome retry the outstanding HTTP request on a new one.
+		tab := lease.tabs[0].tab
+		ctx, cancel := context.WithTimeout(tab.ctx, timeout)
+		_, err = cdp.Call(ctx, chromedp.FromContext(tab.ctx).Target, page.StopLoading, cdp.Empty{})
+		cancel()
+		if err != nil {
+			return fail(err)
+		}
+		s.connection.setOffline(true)
+		return lease, nil
 	}
 	if committed {
 		if _, err := s.committedNetwork.barrier(); err != nil {
@@ -228,6 +248,9 @@ func (q *StorageQuiescence) resumeLocked() error {
 		return nil
 	}
 	q.resumePending = true
+	if q.disconnected {
+		s.connection.setOffline(false)
+	}
 	if s.contextClosed() {
 		q.resumePending = false
 		q.recorders = nil

@@ -184,7 +184,7 @@ func (s *stage) clientCommittedReturnHTTP(w http.ResponseWriter, st *session, a 
 				break
 			}
 		}
-		payload := transferJSON(map[string]any{"url": p.URL, "return_token": p.Token, "storageState": state, "sessionStorage": ss, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
+		payload := transferJSON(map[string]any{"url": p.URL, "pageState": p.PageState, "return_token": p.Token, "storageState": state, "sessionStorage": ss, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
 		r, err = s.transfers.Finalize(owner, c.finalID, payload, transferJSON(evidence))
 		if err == nil {
 			s.writeCommittedReturnPayload(w, r, "final")
@@ -264,7 +264,7 @@ func (s *stage) prepareCommittedReturnHTTP(w http.ResponseWriter, st *session, a
 		problem(w, 409, err)
 		return
 	}
-	payload := transferJSON(map[string]any{"url": p.URL, "return_token": p.Token, "storageState": p.State, "sessionStorage": p.SessionStorage, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
+	payload := transferJSON(map[string]any{"url": p.URL, "pageState": p.PageState, "return_token": p.Token, "storageState": p.State, "sessionStorage": p.SessionStorage, "storageTransferVersion": engine.StorageTransferVersion, "sessionStorageTransferVersion": engine.SessionStorageTransferVersion})
 	source := transferNativeCopy{SessionID: a.SessionID, InstanceID: s.transferInstance, OperationID: st.openOperationID}
 	if st.localEligible {
 		source.Profile, source.StartURL = st.profile, st.startURL
@@ -294,7 +294,7 @@ func (s *stage) writeCommittedReturnPayload(w http.ResponseWriter, r transferRec
 	writeTransferReply(w, r, extra)
 }
 func (s *stage) validateCommittedBaseline(st *session, p *returnState) error {
-	if p == nil || p.quiescence == nil || p.resuming || p.closing || time.Now().After(p.Expires) || st.activity != p.Activity || len(st.tabs) != 1 || st.browser.PendingWrites() != 0 {
+	if p == nil || p.quiescence == nil || p.resuming || p.closing || time.Now().After(p.Expires) || st.activity != p.Activity || len(st.tabs) != 1 || !p.quiescence.Disconnected() && st.browser.PendingWrites() != 0 {
 		return transferFailure(409, "native source preparation expired or changed")
 	}
 	t := st.tabs[st.active]

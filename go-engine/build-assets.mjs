@@ -77,10 +77,12 @@ const legacyStorageExpression=`(()=>{
  return new (module.exports.StorageScript())('chromium');
 })()`;
 const transferSource=read('storage-transfer.js').replace(/^export /gm,'');
+const pageSource=read('page-state.js').replace(/^export /gm,'');
 const storageExpression=`(()=>{
  ${transferSource}
+ ${pageSource}
  const legacy=${legacyStorageExpression};
- return {version:STORAGE_TRANSFER_VERSION,collect:()=>collectStorage(),restore:state=>restoreStorage(state),restoreLegacy:state=>legacy.restore(state)};
+ return {version:STORAGE_TRANSFER_VERSION,pageState,collect:()=>collectStorage(),restore:state=>restoreStorage(state),restoreLegacy:state=>legacy.restore(state)};
 })()`;
 const storageCodec=runInNewContext(storageExpression,{}, {timeout:1000});
 if(typeof storageCodec.collect!=='function'||typeof storageCodec.restore!=='function')throw Error('Invalid pinned storage codec');

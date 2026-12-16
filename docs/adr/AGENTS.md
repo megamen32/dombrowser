@@ -4,6 +4,7 @@
 | --- | --- |
 | [0001 — One browser tab strip and settings menu](0001-browser-controls.md) | Accepted |
 | [0002 — Embed the engine directly in each Airlock app](0002-direct-airlock-workspaces.md) | Accepted |
+| [0003 — Manual switches may disconnect the source](0003-manual-network-switch.md) | Accepted |
 
 Before changing a listed path, compare the proposed behavior with the record.
 A path match prompts review; it does not by itself mean a violation.

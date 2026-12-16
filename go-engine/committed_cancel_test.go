@@ -9,6 +9,19 @@ import (
 	"github.com/chromedp/cdproto/network"
 )
 
+func TestRendererPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		method, initiator string
+		ok                bool
+	}{{"OPTIONS", "preflight", true}, {"POST", "preflight", false}, {"OPTIONS", "script", false}} {
+		n := &committedNetwork{}
+		n.observeRenderer("s", "Network.requestWillBeSent", []byte(`{"requestId":"a","request":{"url":"https://fonts.example.org/","method":"`+tc.method+`"},"initiator":{"type":"`+tc.initiator+`","requestId":"parent"}}`))
+		if (n.err == nil) != tc.ok {
+			t.Error(tc, n.err)
+		}
+	}
+}
+
 func TestCancelledReadAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		method, id      string
@@ -20,6 +33,20 @@ func TestCancelledReadAdmission(t *testing.T) {
 		n := &committedNetwork{requests: map[fetch.RequestID]*committedRequest{"one": r}}
 		n.frameEvent(nil, nil, &network.EventLoadingFailed{RequestID: network.RequestID(tc.id), Canceled: tc.cancelled})
 		if r.complete != tc.done || n.requests["one"] != r {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestAbortedInterception(t *testing.T) {
+	r := &committedRequest{network: "id", frame: "f", method: "GET", url: "https://example.org/", owned: true, resolved: true}
+	for _, tc := range []struct {
+		id     string
+		status int64
+		ok     bool
+	}{{"id", 0, true}, {"other", 0, false}, {"id", 200, false}, {"", 0, false}} {
+		e := fetch.EventRequestPaused{NetworkID: network.RequestID(tc.id), FrameID: r.frame, ResponseStatusCode: tc.status, ResponseErrorReason: network.ErrorReasonAborted, Request: &network.Request{URL: r.url, Method: r.method}}
+		if abortedInterception(r, e) != tc.ok {
 			t.Fatal(tc)
 		}
 	}

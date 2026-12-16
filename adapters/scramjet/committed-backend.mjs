@@ -58,7 +58,7 @@ export function createCommittedBackend({request, adoptFinal = () => {}}) {
     async open(args, storageState, mode, environment, tabState) {
       const expected = identity(args, {prepared: false}), transfer = sessionStorageTransferOf(tabState);
       if (!transfer || transfer.sessionStorageTransferVersion !== 1) throw conflict();
-      const payload = {url: args.url, storageState, mode, environment, storageTransferVersion: 2,
+      const payload = {url: args.url, pageState:args.pageState, storageState, mode, environment, storageTransferVersion: 2,
         deferredActivationVersion: 1, committedStorageTransferVersion: 1,
         open_operation_id: expected.transfer_id, source_instance: expected.source_instance,
         storage_scope: expected.storage_scope, owner_capability_digest: expected.owner_capability_digest, ...transfer};
@@ -94,7 +94,7 @@ export function createCommittedBackend({request, adoptFinal = () => {}}) {
       const expected = identity(args), transfer = sessionStorageTransferOf(tabState);
       if (args.source_retired !== true || !operation.test(args.final_operation_id) || args.final_operation_id === expected.transfer_id || transfer?.sessionStorageTransferVersion !== 1) throw conflict();
       const payload = {...expected, committedStorageTransferVersion: 1, deferredActivationVersion: 1, final_operation_id: args.final_operation_id, source_retired: true,
-        url: args.url, storageState, mode, environment, storageTransferVersion: 2, ...transfer};
+        url: args.url, pageState:args.pageState, storageState, mode, environment, storageTransferVersion: 2, ...transfer};
       const raw = Buffer.from(JSON.stringify(payload)), final_payload_digest = createHash('sha256').update(raw).digest('hex');
       const finalExpected = {final_operation_id: args.final_operation_id, final_payload_digest};
       return attempt('finalize-transfer', payload, expected, {raw, finalExpected});

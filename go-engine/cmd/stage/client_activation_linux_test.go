@@ -20,6 +20,17 @@ import (
 	engine "github.com/megamen32/dombrowser/go-engine"
 )
 
+func TestLocalCookieLifetime(t *testing.T) {
+	const now = 1800000000
+	for _, tt := range []struct{ expiry, want float64 }{
+		{-1, -1}, {now + 5.125, now + 5.125}, {now + 730*86400, now + 400*86400},
+	} {
+		if got := nativeCookieExpiry(tt.expiry, now); got != tt.want {
+			t.Errorf("expiry %v: got %v, want %v", tt.expiry, got, tt.want)
+		}
+	}
+}
+
 type activationAckGate struct {
 	blockNavigation atomic.Bool
 	calls           atomic.Int32

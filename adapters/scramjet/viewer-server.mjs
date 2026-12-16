@@ -48,6 +48,7 @@ const assets=new Map([
  ['/viewer.js',['viewer.js','text/javascript; charset=utf-8']],
  ['/live-presentation.mjs',['live-presentation.mjs','text/javascript; charset=utf-8']],
  ['/storage-transfer.js',['../../engine/storage-transfer.js','text/javascript; charset=utf-8']],
+ ['/page-state.js',['../../engine/page-state.js','text/javascript; charset=utf-8']],
  ['/storage-bridge.js',['storage-bridge.js','text/javascript; charset=utf-8']],
  ['/committed-transfer.mjs',['committed-transfer.mjs','text/javascript; charset=utf-8']],
  ['/committed-network.mjs',['committed-network.mjs','text/javascript; charset=utf-8']],
@@ -602,7 +603,7 @@ async function committedRoute(req,res,s,action,provided){
    const url=webURL(data.url);await resolvePublic(url.hostname);
    const mode=nativeMode(allowedModes,data.mode);
    s.forward.finalSealed=true;
-   value=await goBackend.committed.finalize({...identity,final_operation_id:data.finalOperationId,source_retired:true,url:url.href},
+   value=await goBackend.committed.finalize({...identity,final_operation_id:data.finalOperationId,source_retired:true,url:url.href,pageState:data.pageState},
     toStorageState(data,url.origin),mode,data.environment,sessionStorageTransferOf(data));
   }else if(action==='activate'){
    if(data.sourceRetired!==true)throw Error('Source retirement is required');
@@ -655,7 +656,7 @@ async function handoffGo(req,res,s){
   if(isCommitted){s.forward.committedStorageTransferVersion=1;s.committedReturn=undefined;}
   else if(s.forward.committedStorageTransferVersion===1)throw Error('Committed operation cannot change protocols');
   admitted=true;s.phase='handoff-prepared';
-  const opened=isCommitted?await goBackend.committed.open({url:url.href,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer):
+  const opened=isCommitted?await goBackend.committed.open({url:url.href,pageState:state.pageState,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer):
    await openHandoff(owner,{url:url.href,localProfile:s.localProfile,...forwardIdentity(s,operationId)},storageState,mode,state.environment,transfer);
   // Even a replay reads and hashes its body. A prepared receipt cannot bypass
   // the native same-nonce/different-payload collision check.

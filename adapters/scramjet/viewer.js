@@ -38,7 +38,7 @@ const validScope=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 const retirementPrefix='dombrowser:retired-storage:v2:';
 const retiringCurrent=new Set();
 const pendingRetirementMemory=new Set(),confirmedRetirementMemory=new Set(),restoreWork=new WeakMap();
-let controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false,instance=crypto.randomUUID(),nextTab=0;
+let pageState,controller,active,home,phase='starting',inFlight=0,writes=0,canHandoff=false,instance=crypto.randomUUID(),nextTab=0;
 const tabs=[];
 const say=(message,failed=false,hide=false)=>{status.textContent=failed?'':message;error.textContent=failed?message:'';foot.hidden=hide&&!failed;document.body.dataset.phase=phase};
 const setPhase=(next,message)=>{
@@ -217,7 +217,9 @@ const transport={ready:true,async init(){},
   inFlight++;const write=!['GET','HEAD','OPTIONS'].includes(method);if(write)writes++;
   try{
    const data=body==null?null:encode(new Uint8Array(await new Response(body).arrayBuffer()));
-   const r=await api('/transport',{url:url.href,method,headers:requestHeaders,body:data},signal);
+   const connection=committedNetworkOwner?.signal;
+   const r=await api('/transport',{url:url.href,method,headers:requestHeaders,body:data},
+    connection&&signal?AbortSignal.any([connection,signal]):connection||signal);
    const meta=decode(r.headers.get('X-DB-Response'));
    if(meta.status>=400){const tab=tabs.find(t=>t.navigationURL===url.href);failNavigation(tab,'Не удалось открыть '+url.hostname+': сайт вернул HTTP '+meta.status+'.');}
    // Scramjet 2.1's controller is reliable with ArrayBuffer transfers.
@@ -365,11 +367,12 @@ async function runCommittedTransfer(operationId,sourceContext){
  const coordinator=committedRuntime.createCommittedTransfer({journal:committedJournal,api:committedAPI,operationId,owner:instance,scope:storageScope,
   source:{retired,retire(){
    if(!sourceContext)throw Object.assign(Error('Окончание исходной страницы ещё не подтверждено'),{code:'committed_transfer_pending'});
-   storageBridge.assertTransferableNow(storageScope,controller.frames,{committedStorageTransferVersion:1});
+   storageBridge.assertTransferableNow(storageScope,controller.frames,{committedStorageTransferVersion:1,pageDocument:sourceContext.active.element.contentDocument});
    sourceContext.finalURL=currentURL(sourceContext.active).href;
+   sourceContext.pageState=pageState(sourceContext.active.element.contentDocument,sourceContext.finalURL);
    for(const tab of sourceContext.frames)tab.element.remove();
    if(!retired())throw Error('Исходная страница ещё работает');
-   sourceContext.domFence?.settle();committedNetworkOwner.retire(true);
+   sourceContext.domFence?.settle();committedNetworkOwner.retire(true,{disconnect:true});
   }},
   captureFinal:async()=>{
    if(!sourceContext)throw Object.assign(Error('Исходная страница была перезагружена до сохранения окончательных данных; журнал и резервные данные сохранены'),{code:'committed_transfer_pending'});
@@ -378,7 +381,7 @@ async function runCommittedTransfer(operationId,sourceContext){
    await controller.persistCookies();
    const cookies=JSON.parse(await DOMBrowserCookieBridge.readPersistedCookies(storageScope));
    if(canonicalJSON(cookieSnapshot(cookies))!==canonicalJSON(cookieSnapshot(JSON.parse(controller.cookieJar.dump()))))throw Error('Окончательные cookies ещё сохраняются');
-   return {...state,cookies,url:sourceContext.finalURL,mode:record.baseline.mode,environment:record.baseline.environment};
+   return {...state,cookies,url:sourceContext.finalURL,pageState:sourceContext.pageState,mode:record.baseline.mode,environment:record.baseline.environment};
   }});
  if(record.phase==='preparing'){
   setPhase('transferring','Подтверждаю подготовку данных…');await committedStep(()=>coordinator.prepare());record=await coordinator.read();
@@ -407,10 +410,10 @@ async function transferCommitted(mode){
  let baseline,operationId;
  try{
   operationId=await issueOperationId();
-  await storageBridge.assertTransferable(storageScope,controller.frames,{committedStorageTransferVersion:1});
+  await storageBridge.assertTransferable(storageScope,controller.frames,{committedStorageTransferVersion:1,pageDocument:active.element.contentDocument});
   const state=await storageBridge.collect(storageScope);
   await controller.persistCookies();
-  baseline={...state,storageScope,cookies:JSON.parse(controller.cookieJar.dump()),url:currentURL().href,mode,
+  baseline={...state,storageScope,cookies:JSON.parse(controller.cookieJar.dump()),url:currentURL().href,pageState:pageState(active.element.contentDocument,currentURL().href),mode,
    environment:{userAgent:navigator.userAgent,language:navigator.language,languages:Array.from(navigator.languages||[]),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone},
    recent:startPage?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};
  }catch(error){say(error.code==='unsupported_runtime_state'?'Данные этой страницы пока нельзя перенести полностью. Текущая сессия сохранена.':error.message,true);return;}
@@ -1057,7 +1060,11 @@ async function restoreCommittedReturn(){
   for(;;){
    const document=liveTab.element.contentDocument;
    if(liveTab.element.isConnected&&document?.readyState==='complete'&&liveTab.element.contentWindow?.DOMBrowserCookieBridge?.scope===storageScope){
-    try{currentURL(liveTab);liveDocument=document;liveProof={alive:true,source_instance:instance,document_id:crypto.randomUUID()};return liveProof;}catch{}
+    try{
+     const url=currentURL(liveTab).href;
+     if(state.pageState)pageState(document,url,state.pageState);
+     liveDocument=document;liveProof={alive:true,source_instance:instance,document_id:crypto.randomUUID()};return liveProof;
+    }catch{}
    }
    if(Date.now()>=deadline)throw Error('Запуск возвращённой страницы ещё не подтверждён');
    await new Promise(resolve=>setTimeout(resolve,50));
@@ -1179,6 +1186,7 @@ async function start(){
  });
  await ready(controller.wait());storageBridge.configure(controller,storageScope,{infrastructureWorkerURL:workerURL,...(sessionStorageTransferVersion===1?{sessionStorageTransferVersion:1}:{}),...(committedStorageTransferVersion===1?{committedStorageTransferVersion:1}:{})});
  if(committedStorageTransferVersion===1){
+  ({pageState}=await import('/page-state.js'));
   const {createCommittedNetworkOwner,createCommittedDOMFence}=await import('/committed-network.mjs');committedDOMFenceFactory=createCommittedDOMFence;
   committedNetworkOwner=createCommittedNetworkOwner({scope:storageScope,prefix:new URL(controller.prefix,location.href).href,applyCookies(payload){
    if(payload.options?.cookieScope!==storageScope)throw Error('Cookie scope mismatch');

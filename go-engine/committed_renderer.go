@@ -83,11 +83,17 @@ func (n *committedNetwork) observeRenderer(sid target.SessionID, method string, 
 		}
 	case "Network.requestWillBeSent":
 		var e struct {
-			ID      string                       `json:"requestId"`
-			Frame   string                       `json:"frameId"`
-			Request struct{ URL, Method string } `json:"request"`
+			ID        string                           `json:"requestId"`
+			Frame     string                           `json:"frameId"`
+			Request   struct{ URL, Method string }     `json:"request"`
+			Initiator struct{ Type, RequestID string } `json:"initiator"`
 		}
-		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Frame == "" || e.Request.URL == "" || e.Request.Method == "" {
+		invalid := json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Request.URL == "" || e.Request.Method == ""
+		// Chrome creates a separate frameless OPTIONS request for its renderer parent.
+		if !invalid && e.Frame == "" && e.Request.Method == "OPTIONS" && e.Initiator.Type == "preflight" && e.Initiator.RequestID != "" {
+			return
+		}
+		if invalid || e.Frame == "" {
 			n.err = errors.Join(n.err, errors.New("renderer request inventory is incomplete"))
 			return
 		}

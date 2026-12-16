@@ -8,6 +8,37 @@ function fixture(applyCookies = async () => {}) {
 }
 const raw = 'https://proxy.test/~/sj/controller/frame/https%3A%2F%2Fsite.test%2Fwrite%3Fx%3D1?$cp=ancestry';
 
+test('manual disconnect interrupts held traffic once and fences late dispatch, but still awaits cookie persistence', async () => {
+  const saved = Promise.withResolvers();
+  const owner = fixture(() => saved.promise);
+  const held = owner.annotate(raw, 'fetch'), late = owner.annotate(raw, 'beacon');
+  let dispatches = 0;
+  const request = owner.receive({rawUrl:new URL(held.url)}, () => {
+    dispatches++;
+    return new Promise((_, reject) => owner.signal.addEventListener('abort', () => reject(owner.signal.reason)));
+  });
+  owner.beginTerminal(); owner.cookie({name:'last'});
+  owner.untracked('terminal native resource/style insertion: img');
+  owner.retire(true, {disconnect:true});
+  assert.equal(owner.permitsTransport, false);
+  await assert.rejects(request, {name:'AbortError'});
+  await assert.rejects(async () => owner.receive({rawUrl:new URL(late.url)}, () => dispatches++));
+  let done=false;
+  const draining = owner.drain().then(()=>{done=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(done,false);
+  saved.resolve(); await draining;
+  assert.equal(dispatches, 1);
+  assertRecoverableCommittedTail(owner.snapshot(), 'scope');
+});
+
+test('disconnect cannot mask a failed durable journal', async () => {
+  const owner=fixture();
+  owner.beginTerminal(()=>{throw Error('quota');});
+  owner.retire(true,{disconnect:true});
+  await assert.rejects(owner.drain(), /journal write failed/);
+});
+
 test('synchronous admission stays pending across retirement until the parent response and cookies complete', async () => {
   const owner = fixture(); owner.beginTerminal();
   const admission = owner.annotate(raw, 'fetch');

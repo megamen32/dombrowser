@@ -91,6 +91,13 @@ func (op *clientOpenOperation) base() map[string]any {
 func (s *stage) pruneClientOpensLocked() {
 	s.pruneClientOpensAtLocked(time.Now())
 }
+
+// Chromium caps new cookies at 400 days. Apply that limit before import so
+// readback can still compare every cookie exactly, including its expiry.
+func nativeCookieExpiry(expiry float64, now int64) float64 {
+	return min(expiry, float64(now+400*86400))
+}
+
 func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any, int, error) {
 	mode, modeErr := s.modes.nativeMode(a.Mode)
 	if modeErr != nil {
@@ -136,6 +143,14 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 	}
 	s.clientOpens[op.id] = op
 	s.mu.Unlock()
+	if a.State != nil && len(a.State.Cookies) > 0 {
+		state, now := *a.State, time.Now().Unix()
+		state.Cookies = append([]engine.StorageCookie(nil), state.Cookies...)
+		for i, c := range state.Cookies {
+			state.Cookies[i].Expires = nativeCookieExpiry(c.Expires, now)
+		}
+		a.State = &state
+	}
 	id, st, err := s.createWithCommittedActivationPolicy(profiled, a.URL, a.State, a.Environment, nil, a.SessionStorage, a.SessionStorageTransferVersion, true, a.CommittedStorageTransferVersion)
 	if err != nil && profiled {
 		s.mu.Lock()
@@ -160,6 +175,7 @@ func (s *stage) openOperation(a clientRequest, digest [32]byte) (map[string]any,
 	} else {
 		st.mu.Lock()
 		st.handoff = true
+		st.activation.pageState = a.PageState
 		if profiled {
 			st.localEligible = true
 			st.localProfile = a.LocalProfile

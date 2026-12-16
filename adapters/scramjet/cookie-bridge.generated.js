@@ -370,7 +370,9 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
       }
     };
   }
-  const documentTracking = realmTracking();
+  // The parent can hook this exact child document before its own bootstrap.
+  // Keep the installed hooks across that race, never across navigation.
+  const documentTracking = global.DOMBrowserCookieBridge?.trackingForDocument?.(global.document) ?? realmTracking();
   function installRealm(target, scope = configuredScope) {
     scopedName('', scope);
     if (!target || !target.document) throw new TypeError('Inherited document is unavailable');
@@ -379,7 +381,9 @@ function createCookieBridge({CookieJar, clientSymbol, siteForURL, global = globa
       if (existing.scope !== scope) throw new Error('Inherited document scope mismatch');
       return existing;
     }
-    const inherited = Object.freeze({...api, ...realmTracking(),
+    const document = target.document, tracking = Object.freeze(realmTracking());
+    const inherited = Object.freeze({...api, ...tracking,
+      trackingForDocument: current => current === document ? tracking : undefined,
       configure(options) {
         if (options?.scope !== scope) throw new Error('Inherited document scope mismatch');
         return scope;

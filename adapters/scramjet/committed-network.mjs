@@ -7,9 +7,11 @@ const pending = reason => Object.assign(new Error('Committed transfer has an unr
 
 export function createCommittedNetworkOwner({scope, prefix, applyCookies, randomUUID = () => crypto.randomUUID(), persistTail = null}) {
   const route = new URL(prefix), admissions = new Map(), cookies = new Map(), uncovered = new Set();
+  const connection = new AbortController();
+  const producers = new Set();
   let terminal = false, retired = false, nextCookie = 0;
   function snapshot() {
-    return {version:1,scope,terminal,retired,uncovered:[...uncovered],
+    return {version:1,scope,terminal,retired,uncovered:[...uncovered,...producers],
       admissions:[...admissions.values()].map(({id,kind,state,cleanURL,redirect})=>({id,kind,state,cleanURL,redirect})),
       cookies:[...cookies.values()].map(({id,state,payload})=>({id,state,payload:structuredClone(payload)}))};
   }
@@ -45,7 +47,13 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
     const entry = admissions.get(id);
     if (entry?.state === 'admitted') { entry.state = 'cancelled'; checkpoint(); entry.resolve(); }
   }
-  function untracked(reason) { if (terminal) {uncovered.add(reason);checkpoint();} }
+  function untracked(reason) {
+    if (!terminal) return;
+    if (/^terminal (native |cached |adopted )/.test(reason) || reason === 'fetch Request object' || reason === 'XHR without synchronous admission') {
+      if (!connection.signal.aborted) producers.add(reason);
+    } else uncovered.add(reason);
+    checkpoint();
+  }
   function clean(raw) {
     if (!raw) return raw;
     const url = new URL(raw, route);
@@ -56,6 +64,7 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
     url.search = kept.join('&'); return url;
   }
   function receive(request, run) {
+    connection.signal.throwIfAborted();
     const url = new URL(request.rawUrl), id = url.searchParams.get(COMMITTED_ADMISSION_PARAMETER);
     // The parser treats unknown query fields as real upstream URL parameters.
     // Remove this private field on every path, including malformed/foreign IDs.
@@ -66,7 +75,7 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
       uncovered.add('mismatched or repeated request admission'); entry = undefined;
     }
     if (!entry) {
-      if (terminal) uncovered.add('uncovered native ' + String(request.rawDestination || request.destination || 'request'));
+      if (terminal) producers.add('uncovered native ' + String(request.rawDestination || request.destination || 'request'));
       const key = 'parent-' + randomUUID();
       let resolve;
       const settled = new Promise(yes => { resolve = yes; });
@@ -80,7 +89,7 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
     // This callback is created by the parent, and run() must be the parent's
     // complete fetch handler (including all response-cookie persistence).
     return Promise.resolve(result).then(value => {
-      if ([301, 302, 303, 307, 308].includes(value?.status) && entry.redirect === 'follow') {
+      if (!connection.signal.aborted && [301, 302, 303, 307, 308].includes(value?.status) && entry.redirect === 'follow') {
         const location = value.headers?.get?.('location');
         let target;
         try { target = new URL(location, request.rawUrl); } catch {}
@@ -98,7 +107,7 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
       }
       entry.state = 'settled'; checkpoint(); entry.resolve(); return value;
     }, error => {
-      entry.state = 'unknown'; checkpoint(); entry.resolve(); throw error;
+      entry.state = connection.signal.aborted ? 'interrupted' : 'unknown'; checkpoint(); entry.resolve(); throw error;
     });
   }
   function cookie(payload) {
@@ -117,7 +126,7 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
     return entry.settled;
   }
   return Object.freeze({
-    scope, annotate, admit, cancel, receive, cookie, untracked,
+    scope, annotate, admit, cancel, receive, cookie, untracked, signal:connection.signal,
     beginTerminal(writer) {
       if(writer!==undefined){if(typeof writer!=='function')throw new TypeError('Terminal journal writer is required');persistTail=writer;}
       if(!terminal){
@@ -126,15 +135,29 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
       }
       terminal=true;checkpoint();
     },
-    retire(sourceRetired) {
+    retire(sourceRetired, {disconnect = false} = {}) {
       if (!terminal || sourceRetired !== true) throw pending('exact source retirement is not confirmed');
-      retired = true; checkpoint();
+      retired = true;
+      if (disconnect) {
+        connection.abort();
+        // The detached realm can no longer turn resource/style changes into
+        // new fetches. Keep journal, storage and identity failures blocking.
+        producers.clear();
+        // No late fetch can reach transport. An interrupted write may have
+        // reached the site already; it is never dispatched again.
+        for (const entry of admissions.values()) {
+          if (entry.state === 'admitted' || entry.state === 'unknown') {
+            entry.state = 'interrupted'; entry.resolve();
+          }
+        }
+      }
+      checkpoint();
     },
-    get permitsTransport() { return terminal; },
+    get permitsTransport() { return terminal && !connection.signal.aborted; },
     async drain({timeoutMs = 30000} = {}) {
       if (!retired) throw pending('source has not retired');
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000) throw new TypeError('Invalid terminal outcome deadline');
-      if (uncovered.size) throw pending([...uncovered].join('; '));
+      if (uncovered.size || producers.size) throw pending([...uncovered,...producers].join('; '));
       // Reserved XHR.open calls did not dispatch any native request.
       const active = [...admissions.values()].filter(entry => entry.state !== 'reserved');
       let timer;
@@ -145,8 +168,9 @@ export function createCommittedNetworkOwner({scope, prefix, applyCookies, random
         ]);
       } catch (error) { throw error?.code === 'committed_transfer_pending' ? error : pending('parent cookie persistence failed'); }
       finally { clearTimeout(timer); }
-      if (uncovered.size) throw pending([...uncovered].join('; '));
-      if ([...admissions.values(), ...cookies.values()].some(entry => !['settled', 'cancelled', 'reserved'].includes(entry.state))) throw pending('an admitted request or cookie mutation has no confirmed outcome');
+      if (uncovered.size || producers.size) throw pending([...uncovered,...producers].join('; '));
+      if ([...admissions.values()].some(entry => !['settled', 'cancelled', 'reserved', 'interrupted'].includes(entry.state)) ||
+          [...cookies.values()].some(entry => entry.state !== 'settled')) throw pending('an admitted request or cookie mutation has no confirmed outcome');
     },
     snapshot
   });
@@ -157,7 +181,7 @@ export function assertRecoverableCommittedTail(value, scope) {
   if(value?.version!==1||value.scope!==scope||value.terminal!==true||value.retired!==true||
     !Array.isArray(value.uncovered)||value.uncovered.length||!Array.isArray(value.admissions)||value.admissions.length>4096||
     !Array.isArray(value.cookies)||value.cookies.length>4096||
-    value.admissions.some(entry=>!entry||typeof entry.id!=='string'||!['settled','cancelled','reserved'].includes(entry.state))||
+    value.admissions.some(entry=>!entry||typeof entry.id!=='string'||!['settled','cancelled','reserved','interrupted'].includes(entry.state))||
     value.cookies.some(entry=>!entry||typeof entry.id!=='string'||entry.state!=='settled'))
     throw pending('the durable terminal journal has an unresolved outcome');
   return true;

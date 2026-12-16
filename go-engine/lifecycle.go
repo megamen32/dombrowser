@@ -187,6 +187,7 @@ func (e *Engine) stopBrowserLocked() {
 	for s := range e.sessions {
 		s.mu.Lock()
 		s.closed = true
+		s.connection.Close()
 		s.pages.closeSession(s)
 		s.tabsNotifyLocked()
 		for t := range s.tabs {

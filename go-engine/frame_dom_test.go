@@ -22,6 +22,10 @@ import (
 )
 
 func controlledFrameTab(t *testing.T) (*Session, *Tab) {
+	return controlledFrameSource(t, nil)
+}
+
+func controlledFrameSource(t *testing.T, held http.HandlerFunc) (*Session, *Tab) {
 	t.Helper()
 	chrome := os.Getenv("CHROME_BIN")
 	if chrome == "" {
@@ -41,6 +45,10 @@ func controlledFrameTab(t *testing.T) (*Session, *Tab) {
 		t.Fatal(err)
 	}
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" && held != nil {
+			held(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
 		case "/":
@@ -90,9 +98,24 @@ func controlledFrameTab(t *testing.T) (*Session, *Tab) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(upstream.URL, "https://"))
 	}
+	if held != nil {
+		codec, err := os.ReadFile(os.Getenv("STORAGE_CODEC_BUNDLE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.storageSource = string(codec)
+	}
 	s, err := e.OpenPublic()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if held != nil {
+		if err = s.EnableCommittedStorageTransfer(CommittedStorageTransferVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.EnableSessionStorageTransfer(SessionStorageTransferVersion); err != nil {
+			t.Fatal(err)
+		}
 	}
 	tab, err := s.NewTab()
 	if err != nil {

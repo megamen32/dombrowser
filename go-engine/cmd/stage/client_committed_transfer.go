@@ -437,6 +437,16 @@ func (s *stage) activateCommittedTransfer(owner transferOwner, r transferRecord,
 		return r, nil, err
 	}
 	if r.Phase != "acknowledged" {
+		if len(p.pageState) > 0 {
+			url, err := p.native.Tab().URL()
+			if err != nil {
+				return r, nil, err
+			}
+			if err = p.native.Tab().RestorePageState(url, p.pageState); err != nil {
+				return r, nil, err
+			}
+			p.pageState = nil
+		}
 		r, err = s.transfers.ConfirmActivated(owner, r.FinalGeneration, copy)
 		if err != nil {
 			return r, nil, err

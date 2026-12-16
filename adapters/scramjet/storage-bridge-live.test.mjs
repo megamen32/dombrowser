@@ -832,6 +832,21 @@ test('inherited blank frames install scoped storage before their first website A
     const state = await page.evaluate(scope => storageFixture.bridge.collect(scope), scope);
     assert.equal(state.origins.find(entry => entry.origin === upstreamA && !entry.partition).localStorage.find(entry => entry.name === 'blank-first-write')?.value, 'retained');
     assert.equal(await page.evaluate(() => localStorage.getItem('blank-first-write')), null);
+    const navigated = await page.evaluate(async ({scope,url}) => {
+      const doc = document.querySelector('#page').contentDocument, child = doc.createElement('iframe');
+      child.src = url;
+      const loaded = new Promise(resolve => { child.onload = resolve; });
+      doc.body.append(child);
+      child.contentWindow.localStorage.getItem('blank-first-write');
+      await loaded;
+      const win = child.contentWindow, bridge = win.DOMBrowserCookieBridge;
+      win.localStorage.setItem('after-navigation', 'child');
+      return {tracked: bridge.hasStorageActivity(scope), inherited: win.localStorage.getItem('blank-first-write'),
+        lifecycle: bridge.lifecycleState(scope).types};
+    }, {scope,url:upstreamB+'/seed'});
+    assert.deepEqual(navigated, {tracked:true,inherited:null,lifecycle:[]});
+    const after = await page.evaluate(scope => storageFixture.bridge.collect(scope), scope);
+    assert.deepEqual(after.origins.filter(o => o.localStorage.some(v => v.name === 'after-navigation')).map(o => o.origin), [upstreamB]);
   } finally { await browser?.close(); await fixture?.close(); }
 });
 

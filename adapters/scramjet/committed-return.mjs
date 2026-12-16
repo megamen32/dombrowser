@@ -15,7 +15,7 @@ export async function committedReturnSnapshot(receipt){
  const state=payload.storageState;
  if(payload.storageTransferVersion!==2||state?.storageVersion!==2||!Array.isArray(state.cookies)||!Array.isArray(state.origins)||payload.sessionStorageTransferVersion!==1||payload.sessionStorage?.version!==1||!Array.isArray(payload.sessionStorage.origins))throw conflict();
  const url=new URL(payload.url);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw conflict();
- return {url:url.href,storageVersion:2,origins:state.origins,cookies:cookiesFromStorageState(state.cookies),sessionStorageTransferVersion:1,sessionStorage:payload.sessionStorage};
+ return {url:url.href,...(payload.pageState?{pageState:payload.pageState}:{}),storageVersion:2,origins:state.origins,cookies:cookiesFromStorageState(state.cookies),sessionStorageTransferVersion:1,sessionStorage:payload.sessionStorage};
 }
 export function committedReturnIdentity(receipt){
  return {committedStorageTransferVersion:1,returnSourceSessionId:receipt.returnSourceSessionId,openOperationId:receipt.openOperationId,

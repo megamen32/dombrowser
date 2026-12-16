@@ -38,6 +38,20 @@ function runtime({global} = {}) {
   bridge.configure({scope:scopeA});
   return {CookieJar, bridge};
 }
+test('a late bootstrap retains only the current child document storage hooks',()=>{
+  const {bridge,CookieJar}=runtime();
+  for(const navigated of [false,true]){
+    const child={document:{},$scramjet:{CookieJar,SCRAMJETCLIENT:symbol}};
+    const early=bridge.installRealm(child,scopeA);
+    early.markStorageInstalled(scopeA,'storage');early.markStorageInstalled(scopeA,'indexedDB');
+    if(navigated)child.document={};
+    vm.runInNewContext(readFileSync(new URL('cookie-bridge.generated.js',root),'utf8'),child);
+    child.DOMBrowserCookieBridge.configure({scope:scopeA});
+    assert.equal(child.DOMBrowserCookieBridge.hasStorageActivity(scopeA),!navigated);
+    assert.equal(child.DOMBrowserCookieBridge.hasStorageActivity(scopeB),false);
+  }
+});
+
 test('queued animation frames stop only at terminal retirement',()=>{
   const {bridge}=runtime({global:{}}),hooks={};
   const noop=()=>{}, owner={scope:scopeA,annotate:noop,admit:noop,cancel:noop,receive:noop,cookie:noop,untracked:noop,permitsTransport:false};

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -9,6 +10,7 @@ import (
 )
 
 type clientActivation struct {
+	pageState      json.RawMessage
 	token          string
 	native         *engine.PreparedActivation
 	state          string

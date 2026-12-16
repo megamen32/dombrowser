@@ -44,7 +44,7 @@ type storageStartupSession struct {
 
 var errStorageStartup = errors.New("browser execution changed during storage transfer; retry after independent workers and new pages stop")
 
-func (g *pageGuard) armStorage(s *Session) (*storageStartupLease, error) {
+func (g *pageGuard) armStorage(s *Session, disconnect bool) (*storageStartupLease, error) {
 	if g == nil {
 		return nil, ErrClosed
 	}
@@ -61,7 +61,9 @@ func (g *pageGuard) armStorage(s *Session) (*storageStartupLease, error) {
 		return nil, errStorageStartup
 	}
 	for _, start := range g.startups {
-		if start.event.TargetInfo.BrowserContextID == s.id {
+		// A dedicated worker freezes and retires with its document. Shared and
+		// service workers can outlive it and still require an independent guard.
+		if start.event.TargetInfo.BrowserContextID == s.id && !(disconnect && start.event.TargetInfo.Type == "worker") {
 			return nil, errStorageStartup
 		}
 	}

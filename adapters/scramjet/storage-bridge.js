@@ -124,8 +124,9 @@ function storageRuntimeFactory() {
     const entry = descriptor(bridge.storageContext(client, global));
     return {scope: config.scope, entry, prefix: prefix(config.scope, entry)};
   }
-  function installLifecycle(client, global, bridge, scope) {
-    const document = global.document, listeners = new Set();
+  function installLifecycle(client, global, scope) {
+    let document = global.document;
+    const listeners = new Set();
     // Keep the native getter before any website code can shadow document.hidden.
     // This is diagnostic state only; every tracked lifecycle type still refuses
     // transfer until the separate native teardown protocol has been proven.
@@ -171,7 +172,7 @@ function storageRuntimeFactory() {
       call.args[1] = record.wrapped;
       const result = call.call(); listeners.delete(record); call.return(result);
     }});
-    bridge.registerLifecycleCheck(scope, () => {
+    const check = () => {
       if (global.document !== document) throw new Error('Source document was replaced');
       const windowTypes = new Set(), documentTypes = new Set();
       for (const record of listeners) {
@@ -190,19 +191,20 @@ function storageRuntimeFactory() {
         types: Object.freeze([...new Set([...windowTypes, ...documentTypes])].sort()),
         nativeHidden: apply(hiddenGetter, document, [])
       });
-    });
+    };
+    return bridge => {
+      if (document !== global.document) listeners.clear();
+      document = global.document;
+      bridge.registerLifecycleCheck(scope, check);
+    };
   }
   function installStorage(client, global) {
-    const state = context(client, global);
+    let state = context(client, global);
     if (!state) return false;
     const nativeLocal = global.localStorage, nativeSession = global.sessionStorage;
-    const bridge = global.DOMBrowserCookieBridge;
-    bridge.noteStorageWrite(state.scope);
-    remember(nativeLocal, state.scope, state.entry);
+    let bridge = global.DOMBrowserCookieBridge, local, session;
     const changed = () => bridge.noteStorageWrite(state.scope);
-    const local = storageFacade(nativeLocal, state.prefix, changed);
-    const session = storageFacade(nativeSession, state.prefix, changed);
-    installLifecycle(client, global, bridge, state.scope);
+    const bindLifecycle = installLifecycle(client, global, state.scope);
     for (const name of ['put', 'add', 'addAll', 'delete']) {
       if (typeof global.Cache?.prototype?.[name] === 'function') client.Proxy('Cache.prototype.' + name, {apply() {
         bridge.markUntrackedActivity(state.scope);
@@ -213,9 +215,7 @@ function storageRuntimeFactory() {
     if (global.ServiceWorkerContainer?.prototype?.register) client.Proxy('ServiceWorkerContainer.prototype.register', {apply() {
       bridge.markUntrackedActivity(state.scope);
     }});
-    Object.defineProperty(global, 'localStorage', {value: local, configurable: true, enumerable: true});
-    Object.defineProperty(global, 'sessionStorage', {value: session, configurable: true, enumerable: true});
-    global.addEventListener('storage', event => {
+    const onStorage = event => {
       if (typeof event.key !== 'string' || !event.key.startsWith(state.prefix)) {
         event.stopImmediatePropagation(); return;
       }
@@ -223,14 +223,32 @@ function storageRuntimeFactory() {
         key: {value: event.key.slice(state.prefix.length)},
         storageArea: {value: event.storageArea === nativeLocal ? local : session}
       });
-    }, true);
-    bridge.markStorageInstalled(state.scope, 'storage');
+    };
+    // A child accessed before its first navigation can keep its Window and
+    // Scramjet client. Its new Document needs fresh origin-bound facades.
+    client.bindDocumentStorage = () => {
+      const current = context(client, global);
+      if (current?.scope !== state.scope) throw Error('Storage scope changed');
+      state = current;
+      bridge = global.DOMBrowserCookieBridge;
+      changed();
+      remember(nativeLocal, state.scope, state.entry);
+      local = storageFacade(nativeLocal, state.prefix, changed);
+      session = storageFacade(nativeSession, state.prefix, changed);
+      Object.defineProperty(global, 'localStorage', {value: local, configurable: true, enumerable: true});
+      Object.defineProperty(global, 'sessionStorage', {value: session, configurable: true, enumerable: true});
+      global.addEventListener('storage', onStorage, true);
+      bindLifecycle(bridge);
+      bridge.markStorageInstalled(state.scope, 'storage');
+    };
+    client.bindDocumentStorage();
     return true;
   }
   function installIndexedDB(client, global) {
-    const state = context(client, global);
+    let state = context(client, global);
     if (!state) return false;
-    const bridge = global.DOMBrowserCookieBridge, tracked = new WeakSet();
+    let bridge = global.DOMBrowserCookieBridge;
+    const tracked = new WeakSet();
     const trackTransaction = transaction => {
       if (!transaction || tracked.has(transaction) || transaction.mode === 'readonly') return;
       tracked.add(transaction);
@@ -265,7 +283,14 @@ function storageRuntimeFactory() {
         .filter(db => typeof db.name === 'string' && db.name.startsWith(state.prefix))
         .map(db => ({name: db.name.slice(state.prefix.length), version: db.version}))));
     }});
-    bridge.markStorageInstalled(state.scope, 'indexedDB');
+    client.bindDocumentIDB = () => {
+      const current = context(client, global);
+      if (current?.scope !== state.scope) throw Error('Storage scope changed');
+      state = current;
+      bridge = global.DOMBrowserCookieBridge;
+      bridge.markStorageInstalled(state.scope, 'indexedDB');
+    };
+    client.bindDocumentIDB();
     client.Trap('IDBDatabase.prototype.name', {get(call) {
       const name = call.get();
       return name.startsWith(state.prefix) ? name.slice(state.prefix.length) : name;
@@ -394,7 +419,7 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
     if (typeof cookieBridge?.activity !== 'function') throw new Error('Source activity tracker is unavailable');
     return cookieBridge.activity(scope);
   }
-  function transferGuard(scope, frames, committed = false) {
+  function transferGuard(scope, frames, committed = false, pageDocument) {
     runtime.scopePrefix(scope);
     const checkActivity = () => {
       if (!cookieBridge) return;
@@ -416,6 +441,8 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
           if (++elements > 100000) unsupported('unreadable frame');
           if (element.isContentEditable) unsupported('editable document');
           if (['input', 'textarea', 'select'].includes(element.localName)) {
+            if (committed && element.localName === 'textarea' && element.name === 'g-recaptcha-response' && !element.getClientRects().length) continue;
+            if (committed && root === pageDocument && ['text','search','textarea'].includes(element.type)) continue;
             if (element.localName === 'input' && element.type === 'file') {
               if (element.files.length) unsupported('unsaved form');
             } else {
@@ -476,12 +503,12 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
   function assertTransferableNow(scope, frames = [], options = {}) {
     const committed=options.committedStorageTransferVersion===1;
     if(committed&&committedVersions.get(scope.toLowerCase())!==1)throw new TypeError('Committed storage transfer was not negotiated');
-    return transferGuard(scope,frames,committed).checkNow();
+    return transferGuard(scope,frames,committed,options.pageDocument).checkNow();
   }
   async function assertTransferable(scope, frames = [], options = {}) {
     const committed = options.committedStorageTransferVersion === 1;
     if (committed && committedVersions.get(scope.toLowerCase()) !== 1) throw new TypeError('Committed storage transfer was not negotiated');
-    const {unsupported, checkNow} = transferGuard(scope, frames, committed);
+    const {unsupported, checkNow} = transferGuard(scope, frames, committed,options.pageDocument);
     try {
       checkNow();
       const origins = new Set((await entries(scope)).map(entry => entry.origin));
@@ -622,7 +649,7 @@ export function createStorageBridge(codec, {indexedDB = globalThis.indexedDB, lo
     if (committedVersion !== 0 && committedVersion !== 1) throw new TypeError('Unsupported committed storage transfer version');
     if (committedVersion === 1 && sessionVersion !== 1) throw new TypeError('Committed storage transfer requires negotiated sessionStorage');
     committedVersions.set(scope.toLowerCase(), committedVersion);
-    controller.scramjetConfig.domBrowserStorage = {version: 2, scope: scope.toLowerCase()};
+    controller.scramjetConfig.domBrowserStorage = {version: 2, scope: scope.toLowerCase(), ...(committedVersion ? {committedVersion} : {})};
     return scope.toLowerCase();
   }
   return Object.freeze({collect, collectCommitted, collectSessionStorage, restore, clear, configure, assertTransferable, assertTransferableNow, activity});
@@ -634,14 +661,18 @@ export function patchScramjetStorageSource(source) {
   if (typeof source !== 'string' || source.includes('/*DOMBROWSER_STORAGE_HOOKS_V2*/'))
     throw new Error('Unsupported or already patched Scramjet storage asset');
   const replacements = [
+    ['syncDocumentInit(e){this.initHeaders=',
+      'syncDocumentInit(e){this.bindDocumentStorage?.();this.bindDocumentIDB?.();this.initHeaders='],
     ['e.Proxy("window.open",{apply(t){',
       'e.Proxy("window.open",{apply(t){if(e.config.domBrowserStorage?.scope)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);'],
     ['e.Proxy("CacheStorage.prototype.open",{apply(t){t.args[0]=',
       'e.Proxy("CacheStorage.prototype.open",{apply(t){if(e.config.domBrowserStorage?.scope)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);t.args[0]='],
     ['e.Proxy("CacheStorage.prototype.delete",{apply(t){t.args[0]=',
       'e.Proxy("CacheStorage.prototype.delete",{apply(t){if(e.config.domBrowserStorage?.scope)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);t.args[0]='],
+    // A dedicated Worker retires with its owning frame. Shared workers and
+    // other producers can outlive it and still require the independent guard.
     ['e.Proxy("Worker",{construct(t){t.args[0]=',
-      'e.Proxy("Worker",{construct(t){if(e.config.domBrowserStorage?.scope)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);t.args[0]='],
+      'e.Proxy("Worker",{construct(t){if(e.config.domBrowserStorage?.scope&&e.config.domBrowserStorage.committedVersion!==1)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);t.args[0]='],
     ['e.Proxy("SharedWorker",{construct(t){let r=',
       'e.Proxy("SharedWorker",{construct(t){if(e.config.domBrowserStorage?.scope)globalThis.DOMBrowserCookieBridge.markUntrackedActivity(e.config.domBrowserStorage.scope);let r='],
     ['e.Proxy("Worklet.prototype.addModule",{apply(t){t.args[0]&&',

@@ -2,8 +2,12 @@ package engine
 
 import (
 	"context"
+	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestStorageReturnDocumentChangeLive(t *testing.T) {
@@ -27,6 +31,69 @@ func TestStorageReturnPreservesClosedShadowEditLive(t *testing.T) {
 
 func TestStorageReturnPreservesMutableDefaultEditLive(t *testing.T) {
 	testStorageReturnEditedControl(t, false)
+}
+
+func TestManualPageStateLive(t *testing.T) {
+	if os.Getenv("STORAGE_CODEC_BUNDLE") == "" {
+		t.Skip("set STORAGE_CODEC_BUNDLE")
+	}
+	var writes atomic.Int32
+	started, closed := make(chan struct{}), make(chan struct{})
+	s, tab := controlledFrameSource(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || writes.Add(1) != 1 {
+			return
+		}
+		close(started)
+		<-r.Context().Done()
+		close(closed)
+	})
+	const setup = `document.body.innerHTML='<textarea id="draft"></textarea><div style="height:4000px"></div>';return location.href`
+	if _, err := tab.Evaluate(setup); err != nil {
+		t.Fatal(err)
+	}
+	url, err := tab.URL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tab.Evaluate(`document.querySelector('#draft').value='unfinished';scrollTo(0,350)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tab.Evaluate(`void fetch('/held',{method:'POST'}).catch(()=>{})`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("POST was not delivered")
+	}
+	lease, err := s.QuiesceManualSwitch(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("POST connection stayed open")
+	}
+	state := lease.PageState
+	if err = lease.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tab.Evaluate(`return (await fetch('/same')).ok`); err != nil || got != "true" || writes.Load() != 1 {
+		t.Fatal("rollback failed or replayed a write", got, err, writes.Load())
+	}
+	if _, err = tab.Evaluate(`scrollTo(0,0);` + setup); err != nil {
+		t.Fatal(err)
+	}
+	if err = tab.RestorePageState(url+"?other", state); err == nil {
+		t.Fatal("wrong URL accepted")
+	}
+	if err = tab.RestorePageState(url, state); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tab.Evaluate(`[document.querySelector('#draft').value,scrollY]`); err != nil || got != `["unfinished",350]` {
+		t.Fatal(got, err)
+	}
 }
 
 func testStorageReturnEditedControl(t *testing.T, closedShadow bool) {

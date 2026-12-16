@@ -44,11 +44,17 @@ type RetirementEvidence struct {
 	NativeRequestRevision uint64 `json:"native_request_revision"`
 	StorageScopes         int    `json:"storage_scopes"`
 	NativeAdmissionDigest string `json:"native_admission_digest"`
+	NetworkDisconnected   bool   `json:"network_disconnected,omitempty"`
 }
 
 func (s *Session) QuiesceCommittedStorage() (*StorageQuiescence, error) {
-	return s.quiesceStorage(true)
+	return s.quiesceStorage(true, "")
 }
+
+func (s *Session) QuiesceManualSwitch(url string) (*StorageQuiescence, error) {
+	return s.quiesceStorage(true, url)
+}
+func (q *StorageQuiescence) Disconnected() bool { return q != nil && q.disconnected }
 
 // BeginCommittedRetirement is called only after the baseline commit receipt has
 // been fsynced. From here Resume is forbidden even when a native reply is lost.
@@ -87,6 +93,9 @@ func (q *StorageQuiescence) BeginCommittedRetirement() (*CommittedRetirement, er
 	s.committedNetwork.mu.Lock()
 	s.committedNetwork.retirement = r
 	s.committedNetwork.mu.Unlock()
+	if q.disconnected {
+		return r, nil
+	}
 	r.trace, err = s.committedNetwork.beginTrace(q)
 	if err != nil {
 		return r, err
@@ -102,20 +111,26 @@ func (r *CommittedRetirement) Retire() error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.trace == nil && !r.attempted {
+	if r.lease.disconnected && !r.lease.session.connection.isOffline() {
+		return errors.New("profile reconnected before retirement")
+	}
+	if !r.lease.disconnected && r.trace == nil && !r.attempted {
 		trace, err := r.lease.session.committedNetwork.beginTrace(r.lease)
 		r.trace = trace
 		if err != nil {
 			return err
 		}
 	}
-	if r.trace == nil || !r.trace.started {
+	if !r.lease.disconnected && (r.trace == nil || !r.trace.started) {
 		return errors.New("native terminal trace is not available")
 	}
-	if r.trace.err != nil {
+	if r.trace != nil && r.trace.err != nil {
 		return r.trace.err
 	}
 	if r.retired && r.detached {
+		if r.lease.disconnected {
+			return nil
+		}
 		return r.trace.markRetired(r)
 	}
 	s := r.lease.session
@@ -181,7 +196,26 @@ func (r *CommittedRetirement) Retire() error {
 		}
 		r.detached = true
 	}
+	if r.lease.disconnected {
+		return nil
+	}
 	return r.trace.markRetired(r)
+}
+
+// For a manual switch the per-profile listener provides a physical network
+// boundary. A retired page can enqueue requests that never reach the wire.
+func (r *CommittedRetirement) networkBarrier() (uint64, error) {
+	s := r.lease.session
+	if !r.lease.disconnected {
+		return s.committedNetwork.traceBarrier(r.trace)
+	}
+	if !r.retired || !r.detached || !s.connection.isOffline() {
+		return 0, errors.New("retired profile is not disconnected")
+	}
+	if err := s.returnWorkersModeLocked(true); err != nil {
+		return 0, err
+	}
+	return s.committedNetwork.requestBarrier(true)
 }
 
 func (r *CommittedRetirement) FinalState() (StorageState, SessionStorageState, RetirementEvidence, error) {
@@ -197,10 +231,12 @@ func (r *CommittedRetirement) FinalState() (StorageState, SessionStorageState, R
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := r.lease.session
-	if err := r.trace.finish(); err != nil {
-		return state, ss, evidence, err
+	if r.trace != nil {
+		if err := r.trace.finish(); err != nil {
+			return state, ss, evidence, err
+		}
 	}
-	before, err := s.committedNetwork.traceBarrier(r.trace)
+	before, err := r.networkBarrier()
 	if err != nil {
 		return state, ss, evidence, err
 	}
@@ -241,7 +277,7 @@ func (r *CommittedRetirement) FinalState() (StorageState, SessionStorageState, R
 	if err = ValidateSessionStorageState(ss, s.public); err != nil {
 		return state, ss, evidence, err
 	}
-	after, err := s.committedNetwork.traceBarrier(r.trace)
+	after, err := r.networkBarrier()
 	if err != nil {
 		return state, ss, evidence, err
 	}
@@ -253,7 +289,10 @@ func (r *CommittedRetirement) FinalState() (StorageState, SessionStorageState, R
 	}
 	r.finalRevision = after
 	r.finalCaptured = true
-	evidence = RetirementEvidence{Version: CommittedStorageTransferVersion, SourceTarget: string(r.target), SourceLoader: string(r.loader), CarrierLoader: string(r.carrier), SourceRetired: true, NativeRequestRevision: after, StorageScopes: len(scopes), NativeAdmissionDigest: r.trace.digest}
+	evidence = RetirementEvidence{Version: CommittedStorageTransferVersion, SourceTarget: string(r.target), SourceLoader: string(r.loader), CarrierLoader: string(r.carrier), SourceRetired: true, NativeRequestRevision: after, StorageScopes: len(scopes), NetworkDisconnected: r.lease.disconnected}
+	if r.trace != nil {
+		evidence.NativeAdmissionDigest = r.trace.digest
+	}
 	return state, ss, evidence, nil
 }
 
@@ -268,7 +307,7 @@ func (r *CommittedRetirement) ValidateFinal() error {
 	if !r.finalCaptured || !r.retired || !r.detached {
 		return errors.New("authoritative final native storage is not available")
 	}
-	revision, err := r.lease.session.committedNetwork.traceBarrier(r.trace)
+	revision, err := r.networkBarrier()
 	if err != nil {
 		return err
 	}
