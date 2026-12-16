@@ -13,7 +13,7 @@ Use its existing user-authorized routes and native application dependencies.
 An Airlock user opening Trends or Jira must not have to open the DOMBrowser
 application separately. Signing in to an external site remains independent.
 
-Google Trends and Jira use `RegisterWorkspace` from the v0.3.2 Go client on
+Google Trends and Jira use `RegisterWorkspace` from the v0.4.0 Go client on
 their original deployments. Preserve their existing forms and data tools;
 pin the original form in the same native tab list as the website. Do not
 implement tabs in app templates. Connections belong in the browser settings,
@@ -25,8 +25,13 @@ dedicated profile. Browser login is independent of the read-only Jira API.
 interface stay mounted when switching. Test the actual dashboard with
 `airlock-dombrowser/deployment/yc44/check.py`.
 
-**Open gap:** the current dashboard check completes first-use sign-in in a
-second tab. That does not prove single-entry launch. Test with a clean Chrome
+The app's protected `/browser` loads the engine directly through its own
+Airlock MCP binding. App-local storage scopes persistent profiles to the
+signed-in person, authorized site and connection name. A shared engine does
+not require an Airlock application inside another application. Do not try to
+discover other containers. Bind the deployment using Airlock settings.
+
+**Single-entry acceptance:** test with a clean Chrome
 profile, sign into Airlock only, and open each original app without priming the
 provider. Fail on any extra page, provider sign-in prompt, or unavailable
 address bar. Check Settings → Connections, retained drafts and profile

@@ -5,24 +5,28 @@ import {runInNewContext} from 'node:vm';
 
 const source = readFileSync(new URL('embed.js', import.meta.url), 'utf8');
 
-test('return from sign-in with or without a window focus event reloads only the panel once', () => {
-  for (const focused of [false, true]) {
-    const app = new EventTarget(), link = new EventTarget();
-    const provider = {src:'https://browser.test/view', contentWindow:{postMessage() {}}};
-    const host = {ownerDocument:{defaultView:app}, parentElement:{querySelector: s => s.endsWith('fallback]') ? link : {}}};
-    let reloads = 0;
-    const events = new EventTarget();
-    runInNewContext(source, {URL, window:{frameElement:host}, addEventListener:events.addEventListener.bind(events),
-      document:{getElementById: id => id === 'provider' ? provider : {}}, location:{reload:() => reloads++}});
-    events.dispatchEvent(new Event('load'));
-    assert.equal(link.href, provider.src);
-    const click = () => link.dispatchEvent(new Event('click', {cancelable:true}));
-    assert.equal(click(), true);
-    assert.equal(reloads, 0);
-    assert.equal(link.textContent, 'Я вошёл, продолжить');
-    if (focused) app.dispatchEvent(new Event('focus'));
-    else assert.equal(click(), false);
-    app.dispatchEvent(new Event('focus'));
-    assert.equal(reloads, 1);
-  }
+test('only the direct engine can switch the pinned form or show the local connections dialog', () => {
+  const origin = 'https://browser.test';
+  const app = {dataset:{workspaceApp:'Задачи'}, style:{}};
+  const dialog = {showModal(){ this.open = true; }};
+  const sent = [], events = {};
+  const frame = {src:origin + '/view#test',contentWindow:{postMessage:(data,target)=>sent.push([data.label,target])}};
+  const host = {parentElement:{querySelector:s=>s.endsWith('app]') ? app : null}};
+  runInNewContext(source, {URL,window:{frameElement:host},addEventListener:(k,fn)=>events[k]=fn,
+    document:{getElementById:id=>({engine:frame,connections:dialog})[id]}});
+  events.load();
+  assert.deepEqual(sent,[['Задачи',origin]]);
+  const message = (type,extra={}) => events.message({source:frame.contentWindow,origin,data:{type,height:44,bottom:62},...extra});
+  message('dombrowser.site',{source:{}});
+  message('dombrowser.connections',{origin:'https://other.test'});
+  assert.ok(!app.hidden && !dialog.open);
+  message('dombrowser.app');
+  assert.equal(app.style.bottom,'62px');
+  message('dombrowser.connections');
+  assert.equal(dialog.open,true);
+  assert.equal(app.style.visibility,'hidden');
+  dialog.onclose();
+  assert.equal(app.style.visibility,'');
+  message('dombrowser.site');
+  assert.equal(app.hidden,true);
 });

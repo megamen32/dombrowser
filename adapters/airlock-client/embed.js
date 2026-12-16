@@ -1,5 +1,4 @@
-// Airlock's sign-in stub only talks to the dashboard, not an enclosing app.
-function fromProvider(frame, event) {
+function fromEngine(frame, event) {
   return event.source === frame.contentWindow && event.origin === new URL(frame.src).origin;
 }
 
@@ -14,15 +13,17 @@ function menuClip(rect) {
 const host = window.frameElement;
 const app = host?.parentElement.querySelector('[data-workspace-app]');
 const fallback = host?.parentElement.querySelector('[data-workspace-fallback]');
+const frame = document.getElementById('engine');
 
 addEventListener('message', event => {
-  const frame = document.getElementById('provider');
-  if (!frame || !fromProvider(frame, event)) return;
-  if (event.data === 'dombrowser.ready') {
-    document.getElementById('signin').hidden = true;
-    if (app) frame.contentWindow.postMessage({type:'dombrowser.workspace', label:app.dataset.workspaceApp}, event.origin);
-  } else if (app && event.data?.type === 'dombrowser.dialog') {
-    app.style.visibility = event.data.open ? 'hidden' : '';
+  if (!frame || !fromEngine(frame, event)) return;
+  if (event.data?.type === 'dombrowser.connections') {
+    const dialog = document.getElementById('connections');
+    if (app) {
+      app.style.visibility = 'hidden';
+      dialog.onclose = () => { app.style.visibility = ''; };
+    }
+    dialog.showModal();
   } else if (app && event.data?.type === 'dombrowser.app') {
     const {height, bottom = 0, cutout} = event.data;
     if (!Number.isInteger(height) || height < 1 || height > 160) return;
@@ -38,29 +39,14 @@ addEventListener('message', event => {
 });
 
 addEventListener('load', () => {
-  const frame = document.getElementById('provider');
-  if (!frame) return;
-  if (fallback) {
-    fallback.href = frame.src;
-    fallback.rel = 'noopener noreferrer';
-    fallback.textContent = 'Войти в DOMBrowser';
-    const appWindow = host.ownerDocument.defaultView;
-    const resume = () => {
-      appWindow.removeEventListener('focus', resume);
-      fallback.removeEventListener('click', proceed);
-      location.reload();
-    };
-    const proceed = event => {
-      event.preventDefault();
-      resume();
-    };
-    // A nested app does not always regain window focus when the login tab closes.
-    fallback.addEventListener('click', () => {
-      fallback.textContent = 'Я вошёл, продолжить';
-      fallback.addEventListener('click', proceed);
-      appWindow.addEventListener('focus', resume);
-    }, {once:true});
+  if (app) app.style.visibility = '';
+  if (!frame) {
+    if (fallback) {
+      fallback.hidden = false;
+      fallback.onclick = () => location.reload();
+    }
+    return;
   }
-  document.getElementById('signin').hidden = false;
-  frame.contentWindow.postMessage('dombrowser.probe', new URL(frame.src).origin);
+  if (fallback) fallback.onclick = null;
+  frame.contentWindow.postMessage({type:'dombrowser.workspace', label:app?.dataset.workspaceApp}, new URL(frame.src).origin);
 });

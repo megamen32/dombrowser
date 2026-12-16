@@ -2,52 +2,97 @@ package dombrowser
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/airlockrun/goai/tool"
+	"github.com/airlockrun/agentsdk"
+	"github.com/megamen32/dombrowser/adapters/airlock-client/internal/accounts"
 )
 
+func TestCurrentAccount(t *testing.T) {
+	for _, rows := range [][]accounts.ListRow{nil, {{Name: "missing"}}} {
+		if _, err := currentAccount(rows); err == nil {
+			t.Fatal("missing profile accepted")
+		}
+	}
+	a, err := currentAccount([]accounts.ListRow{{Name: "work", Profile: "selected"}, {Name: "default", Profile: "old"}})
+	if err != nil || a.profile != "selected" || strings.Join(a.Names, ",") != "work,default" {
+		t.Fatal(a, err)
+	}
+}
+
+func TestWorkspaceUsesOnlyPrivateAppRoutesAndEngine(t *testing.T) {
+	app := agentsdk.New(agentsdk.Config{Description: "Consumer"})
+	RegisterWorkspace(app, nil)
+	m := app.Manifest()
+	if len(m.Apps) != 0 || len(m.MCPServers) != 1 || m.MCPServers[0].Slug != "dombrowser" {
+		t.Fatal("workspace must run without a second Airlock application")
+	}
+	for _, r := range m.Routes {
+		if r.Path == "/browser" && string(r.Access) != string(agentsdk.AccessUser) {
+			t.Fatal("public browser route")
+		}
+	}
+}
+
 func TestWorkspaceUsesResolvedSiteForViewAndRead(t *testing.T) {
-	ctx := context.Background()
 	var opens int
-	c := Client{call: func(_ context.Context, name string, input any) (tool.Result, error) {
-		switch name {
-		case "browser_open":
-			opens++
-			if input != (OpenInput{URL: "https://example.test", Connection: "acme", Resume: true}) {
-				t.Fatal(input)
+	w := workspace{
+		resolve: func(_ context.Context, site string) (OpenInput, error) {
+			if site != "acme" {
+				return OpenInput{}, errors.New("unavailable")
 			}
-			return tool.Result{Output: `{"handle":"abc","viewer_url":"https://provider.test/view?handle=abc"}`}, nil
-		case "browser_snapshot":
-			if input != (ReadInput{Handle: "abc", Query: "needle"}) {
-				t.Fatal(input)
+			return OpenInput{URL: "https://example.test", Connection: site}, nil
+		},
+		accounts: func(_ context.Context, site, choice string) (account, error) {
+			if site != "acme" || choice != "" {
+				t.Fatal(site, choice)
 			}
-			return tool.Result{Output: `{"title":"Account"}`}, nil
-		}
-		t.Fatal(name)
-		return tool.Result{}, nil
-	}}
-	w := workspace{c, func(_ context.Context, site string) (OpenInput, error) {
-		if site != "acme" {
-			return OpenInput{}, errors.New("unavailable")
-		}
-		return OpenInput{URL: "https://example.test", Connection: site}, nil
-	}}
+			return account{profile: "private-profile", Names: []string{"work"}}, nil
+		},
+		call: func(_ context.Context, name string, args any) (*agentsdk.MCPToolCallResponse, error) {
+			v := args.(map[string]any)
+			switch name {
+			case "browser_open":
+				opens++
+				if v["profile"] != "private-profile" || v["url"] != "https://example.test" || v["resume"] != true {
+					t.Fatal(v)
+				}
+				return &agentsdk.MCPToolCallResponse{StructuredContent: json.RawMessage(`{"session_id":"viewer-id","viewer_url":"https://dombrowser.bezrabotnyi.com/view#example"}`)}, nil
+			case "browser_snapshot":
+				if v["session_id"] != "viewer-id" || v["query"] != "needle" {
+					t.Fatal(v)
+				}
+				return &agentsdk.MCPToolCallResponse{StructuredContent: json.RawMessage(`{"title":"Account","ax":[{"ref":"r1"}]}`)}, nil
+			}
+			t.Fatal(name)
+			return nil, nil
+		},
+	}
 	for _, site := range []string{"other", "acme"} {
 		r := httptest.NewRecorder()
-		if err := w.view(r, httptest.NewRequest("GET", "/browser?site="+site, nil)); err != nil {
+		if err := w.view(r, httptest.NewRequest("GET", "/browser?site="+site+"&profile=foreign", nil)); err != nil {
 			t.Fatal(err)
 		}
-		page, err := w.read(ctx, SiteQuery{SiteID: site, Query: "needle"})
+		page, err := w.read(context.Background(), SiteQuery{SiteID: site, Query: "needle"})
+		html := r.Body.String()
 		if site == "other" {
-			if opens != 0 || err == nil || strings.Contains(r.Body.String(), "<iframe") {
+			if opens != 0 || err == nil || strings.Contains(html, "<iframe") {
 				t.Fatal("unresolved site opened")
 			}
-		} else if err != nil || page.Title != "Account" || opens != 2 || !strings.Contains(r.Body.String(), `src="https://provider.test/view?handle=abc"`) {
-			t.Fatal(page, err, r.Body.String())
+		} else if err != nil || page.Title != "Account" || len(page.Nodes) != 1 || opens != 2 || !strings.Contains(html, `src="https://dombrowser.bezrabotnyi.com/view#example"`) || strings.Contains(html, "private-profile") || strings.Contains(html, `target="_blank"`) {
+			t.Fatal(page, err, html)
+		}
+	}
+}
+
+func TestEngineViewBoundary(t *testing.T) {
+	for raw, ok := range map[string]bool{"https://dombrowser.bezrabotnyi.com/view#test": true, "https://other.test/view#test": false, "https://dombrowser.bezrabotnyi.com/view": false, "https://dombrowser.bezrabotnyi.com/view?q=x#test": false, "https://name@dombrowser.bezrabotnyi.com/view#test": false} {
+		if validViewer(raw) != ok {
+			t.Error(raw)
 		}
 	}
 }

@@ -1,0 +1,10 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: 00001_browser.sql
+    queries: accounts.sql
+    gen:
+      go:
+        package: accounts
+        out: internal/accounts
+        sql_package: database/sql

@@ -11,6 +11,8 @@
 - `engine/viewer-style.css`
 - `engine/tab-strip.test.mjs`
 - `adapters/airlock-client/workspace.go`
+- `adapters/airlock-client/workspace.html`
+- `adapters/airlock-client/engine.go`
 - `adapters/airlock-client/embed.js`
 - `adapters/airlock-client/embed.test.mjs`
 - `adapters/airlock-client/README.md`
@@ -34,8 +36,9 @@ list, selection and keyboard navigation. New tabs and closing website tabs
 remain browser actions. An app may still have its own domain filters and views.
 
 Open **Настройки → Подключения** from the existing gear when the host provides
-connection management. The Airlock provider opens its own `/connections`
-dialog over the viewer. Do not add a persistent footer or an app-level
+connection management. Embedded apps own the Connections dialog inside
+their private browser frame; the standalone provider uses `/connections`.
+Do not add a persistent footer or an app-level
 switcher. Standalone DOMBrowser does not depend on Airlock.
 
 ## Consequences and alternatives

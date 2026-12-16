@@ -4,16 +4,20 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/airlockrun/agentsdk"
 	"github.com/airlockrun/goai/tool"
+	"github.com/megamen32/dombrowser/adapters/airlock-client/internal/accounts"
 )
 
-// SiteResolver maps a caller's site selection to an authorized home and profile.
-// Never pass a browser-supplied URL through as the home.
+// SiteResolver maps a caller's site selection to an authorized home and account namespace.
 type SiteResolver func(context.Context, string) (OpenInput, error)
 
 type SiteQuery struct {
@@ -21,9 +25,15 @@ type SiteQuery struct {
 	Query  string `json:"query,omitempty" description:"Optional text filter on visible page elements, not a search request to the website."`
 }
 
+type account struct {
+	profile string
+	Names   []string
+}
+
 type workspace struct {
-	client  Client
-	resolve SiteResolver
+	call     func(context.Context, string, any) (*agentsdk.MCPToolCallResponse, error)
+	resolve  SiteResolver
+	accounts func(context.Context, string, string) (account, error)
 }
 
 //go:embed embed.js
@@ -31,48 +41,84 @@ var embedJS []byte
 
 var script = fmt.Sprintf("dombrowser.%x.js", sha256.Sum256(embedJS))
 
-// RegisterWorkspace adds a private /browser frame and a read-only chat tool.
-// Keep the app's original page mounted alongside the frame.
+//go:embed workspace.html
+var layout string
+
+var viewer = template.Must(template.New("viewer").Parse(layout))
+var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+
+// RegisterWorkspace embeds the engine directly in the authenticated app.
+// Install 00001_browser.sql in the app's migrations before deploying.
 func RegisterWorkspace(app *agentsdk.Agent, resolve SiteResolver) {
-	w := workspace{Register(app), resolve}
+	engine := app.RegisterMCP(&agentsdk.MCP{Slug: "dombrowser", Name: "DOMBrowser Go", URL: engineOrigin + "/mcp",
+		AuthMode: agentsdk.MCPAuthToken, AuthInjection: agentsdk.AuthInjection{Type: agentsdk.AuthInjectBearer}, BindingMode: agentsdk.BindingShared})
+	w := workspace{engine.CallTool, resolve, accountStore(accounts.New(app.DB()))}
 	app.RegisterStaticAsset(&agentsdk.StaticAsset{Name: script, ContentType: "application/javascript", Data: embedJS})
-	app.RegisterRoute(&agentsdk.Route{Method: "GET", Path: "/browser", Handler: w.view, Access: agentsdk.AccessUser, Logging: agentsdk.LoggingOff, Description: "Open the original site in the current user's browser"})
+	app.RegisterRoute(&agentsdk.Route{Method: "GET", Path: "/browser", Handler: w.view, Access: agentsdk.AccessUser, Logging: agentsdk.LoggingOff, Description: "Open the current user's website tab"})
+	app.RegisterRoute(&agentsdk.Route{Method: "POST", Path: "/browser", Handler: w.selectAccount, Access: agentsdk.AccessUser, Logging: agentsdk.LoggingOff, Description: "Select a personal browser connection for this site"})
 	app.RegisterTool(tool.Typed[SiteQuery, Page]("read_site").Description("Read the current user's original website tab. Use the app's domain tools for structured data.").Execute(w.read).Build(), agentsdk.AccessUser)
 }
 
-func (w workspace) open(ctx context.Context, site string) (Opened, error) {
-	in, err := w.resolve(ctx, site)
-	if err != nil {
-		return Opened{}, err
+func accountStore(db *accounts.Queries) func(context.Context, string, string) (account, error) {
+	return func(ctx context.Context, site, choice string) (account, error) {
+		user, ok := agentsdk.CallerFromContext(ctx).User()
+		if !ok || user.ID == "" || site == "" {
+			return account{}, errors.New("no personal browser context")
+		}
+		if choice != "" {
+			if err := db.SelectAccount(ctx, accounts.SelectAccountParams{Person: user.ID, Site: site, Name: choice}); err != nil {
+				return account{}, err
+			}
+		} else if err := db.EnsureDefault(ctx, accounts.EnsureDefaultParams{Person: user.ID, Site: site}); err != nil {
+			return account{}, err
+		}
+		rows, err := db.List(ctx, accounts.ListParams{Person: user.ID, Site: site})
+		if err != nil {
+			return account{}, err
+		}
+		return currentAccount(rows)
 	}
-	in.Resume = true
-	return w.client.Open(ctx, in)
 }
 
-func (w workspace) read(ctx context.Context, q SiteQuery) (Page, error) {
-	tab, err := w.open(ctx, q.SiteID)
-	if err != nil {
-		return Page{}, err
+func currentAccount(rows []accounts.ListRow) (account, error) {
+	if len(rows) == 0 || rows[0].Profile == "" {
+		return account{}, errors.New("no browser profile")
 	}
-	return w.client.Snapshot(ctx, ReadInput{Handle: tab.Handle, Query: q.Query})
+	a := account{profile: rows[0].Profile}
+	for _, row := range rows {
+		a.Names = append(a.Names, row.Name)
+	}
+	return a, nil
 }
 
-var viewer = template.Must(template.New("viewer").Parse(`<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>DOMBrowser</title><script defer src="/static/` + script + `"></script>
-<style>body{margin:0;color-scheme:light dark;font:16px system-ui}iframe,section{position:fixed;inset:0;border:0;width:100%;height:100%}section{z-index:1;background:Canvas;color:CanvasText;text-align:center;padding-top:12vh}a{padding:10px;display:inline-block}</style></head>
-<body>{{if .}}<section id="signin" hidden><p>Для первого входа откройте DOMBrowser в отдельной вкладке.</p>
-<a href="{{.}}" target="_blank" rel="noopener noreferrer">Открыть DOMBrowser</a><a href="">Я вошёл, продолжить</a></section>
-<iframe id="provider" title="DOMBrowser" src="{{.}}" allow="fullscreen; autoplay"></iframe>
-{{else}}<section>Не удалось открыть сайт. Проверьте подключение и выбор проекта.<br><a href="">Повторить</a></section>{{end}}</body></html>`))
+func (w workspace) selectAccount(rw http.ResponseWriter, r *http.Request) error {
+	name := strings.TrimSpace(r.PostFormValue("connection"))
+	if !accountName.MatchString(name) {
+		http.Error(rw, "Проверьте название подключения", http.StatusBadRequest)
+		return nil
+	}
+	site := r.URL.Query().Get("site")
+	in, err := w.resolve(r.Context(), site)
+	if err == nil {
+		_, err = w.accounts(r.Context(), in.Connection, name)
+	}
+	if err != nil {
+		http.Error(rw, "Подключение недоступно", http.StatusForbidden)
+		return nil
+	}
+	http.Redirect(rw, r, "/browser?site="+url.QueryEscape(site), http.StatusSeeOther)
+	return nil
+}
 
 func (w workspace) view(rw http.ResponseWriter, r *http.Request) error {
 	rw.Header().Set("Cache-Control", "private, no-store")
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-	tab, err := w.open(r.Context(), r.URL.Query().Get("site"))
+	tab, a, err := w.open(r.Context(), r.URL.Query().Get("site"))
 	if err != nil {
 		rw.WriteHeader(http.StatusBadGateway)
-		return viewer.Execute(rw, "")
 	}
-	return viewer.Execute(rw, tab.ViewerURL)
+	return viewer.Execute(rw, struct {
+		Script, Viewer string
+		Names          []string
+	}{script, tab.Viewer, a.Names})
 }

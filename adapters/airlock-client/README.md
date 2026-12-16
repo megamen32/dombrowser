@@ -1,7 +1,28 @@
 # DOMBrowser client for Airlock
 
-Requires AgentSDK v0.15.0 (app runtime v5) and an installed DOMBrowser provider.
+Requires AgentSDK v0.15.0 (app runtime v5).
 Import `github.com/megamen32/dombrowser/adapters/airlock-client` as `dombrowser`.
+
+## In-app browser (v0.4.0)
+
+Call `RegisterWorkspace(app, resolve)` to add a private `/browser` frame and
+the `read_site` tool. Bind the existing DOMBrowser **MCP server** to the
+`dombrowser` slot. Copy `00001_browser.sql` into the app's `db/migrations/`
+using the next migration number. Each app owns its account names and random
+profile assignments. When upgrading an existing deployment, migrate only
+its own mappings by person and original site slot before the first launch.
+No additional Airlock application or browser login is required.
+
+Resolve the optional `site` against the human's authorized sites on every
+request. Return an HTTPS home and a stable site key in `OpenInput.Connection`.
+Keep the original form mounted in a fixed, opaque `inset:0` sibling marked
+`data-workspace-app="Tasks"` above a full-size `<iframe src="/browser">`.
+The form may include a hidden retry button with `data-workspace-fallback`.
+The viewer supplies its insets, tabs, address, gear and local Connections
+dialog. Never log the rendered viewer HTML. Rebuild database accessors with
+`sqlc generate` from this module after changing `accounts.sql`.
+
+## Optional application provider for tool consumers
 
 ```go
 // In newAgent, register once and inject this client into your handlers.
@@ -35,15 +56,3 @@ link for first sign-in: Airlock's login frame expects the dashboard as its
 immediate parent, so a nested iframe alone cannot start login. Calls without
 a human initiator are refused. Re-read after an uncertain click; never replay
 it automatically. The client contains no browser process or credentials.
-Use `RegisterWorkspace(app, resolve)` instead of `Register` to add both an
-authenticated `/browser` iframe and the `read_site` tool beside an existing
-app. Resolve the optional `site` parameter against the caller's own sites;
-return a stable per-site `Connection` and an HTTPS home. Keep the original
- UI mounted in a fixed, opaque `inset:0` sibling with `data-workspace-app="Tasks"`
- above the full-size `/browser` iframe. The label becomes a pinned tab in the
- native strip. Use `data-workspace-fallback` on a direct link to `/browser`
- while loading or signing in. Use `target="_blank"` on this link. The client
- updates it for provider sign-in and reloads only `/browser` on return. If the
- app does not regain focus, select **Я вошёл, продолжить**. Leave
- the form's insets to the viewer: the site URL, settings and tabs stay usable
- on the pinned tab. Do not add a separate tab switcher or footer.

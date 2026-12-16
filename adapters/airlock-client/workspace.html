@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOMBrowser</title><script defer src="/static/{{.Script}}"></script>
+<style>
+body{margin:0;color-scheme:dark;font:16px system-ui;background:#101114;color:#f6f6f7}
+iframe{position:fixed;inset:0;border:0;width:100%;height:100%}section{text-align:center;padding:12vh 1rem}
+dialog{width:min(380px,85vw);box-sizing:border-box;padding:22px;border:1px solid #44454a;border-radius:20px;background:#1c1e22;color:inherit}
+dialog::backdrop{background:#0009}h2{font-size:20px;margin:0}form{display:flex;align-items:center;justify-content:space-between;gap:12px}
+form[method=post]{margin-top:16px;flex-direction:column;align-items:stretch}label{display:grid;gap:8px}small{color:#c4c6cc}
+button,input{font:inherit;border:1px solid #505258;border-radius:10px;padding:10px;background:#292b31;color:inherit;min-width:0}
+button{cursor:pointer}form[method=post] button{background:#e8eefb;color:#161719;font-weight:600}a{color:inherit}
+</style></head>
+<body>{{if .Viewer}}
+<iframe id="engine" title="DOMBrowser" src="{{.Viewer}}" allow="microphone; fullscreen; autoplay" referrerpolicy="no-referrer"></iframe>
+<dialog id="connections" aria-label="Подключения">
+<form method="dialog"><h2>Подключения</h2><button aria-label="Закрыть">×</button></form>
+<form method="post"><label>Профиль на этом сайте<input name="connection" list="accounts" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" value="{{index .Names 0}}"></label>
+<datalist id="accounts">{{range .Names}}<option value="{{.}}"></option>{{end}}</datalist>
+<small>Выберите сохранённый профиль или введите новое имя латиницей для отдельного входа.</small>
+<button>Открыть</button></form></dialog>
+{{else}}<section>Не удалось открыть сайт. Проверьте подключение и выбор проекта.<br><a href="">Повторить</a></section>{{end}}</body></html>
