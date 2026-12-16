@@ -44,7 +44,9 @@ reloading either document. The pinned app is a UI entry, not a remote Chromium
 tab or a WebMCP target. This keeps the authenticated form on its own origin;
 opening the form inside remote Chromium would require a separate login.
 
-The host and viewer coordinate selection and strip height across frames.
+The host and viewer coordinate selection and the space for the tab strip,
+address bar and settings menu across frames. Keep the website address and
+settings usable on the pinned form. Navigating from it selects the site.
 Only the designated frames exchange UI messages; the host retains identity
 and connection management. The form must remain usable while the browser is
 starting or unavailable. The [integration contract](../airlock-integration-spec.md)
@@ -57,4 +59,5 @@ describes the embedding path.
 - Run the provider's [dashboard check](https://github.com/megamen32/airlock-dombrowser/blob/main/deployment/yc44/check.py)
   on both original apps. Verify one row, one selected tab, a working Connections
   dialog from the gear, no footer, and the same draft and viewer after switching
-  back. Check the strip at narrow and desktop widths.
+  back. Check the address and gear on both tabs, and on the direct Lexis
+  Voice viewer. Check the strip at narrow and desktop widths.

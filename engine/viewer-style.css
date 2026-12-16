@@ -101,7 +101,10 @@ body[data-tabs-hidden] #tabbar,body[data-chrome-collapsed] #tabbar,body[data-chr
 body[data-server-viewer] #tabbar{opacity:0;transform:translateY(-110%);pointer-events:none;transition:opacity .18s ease,transform .18s ease}
 body[data-server-viewer][data-tabs-peek] #tabbar:not([hidden]){display:flex;opacity:1;transform:translateY(0);pointer-events:auto}
 body[data-server-viewer][data-app-active] #tabbar:not([hidden]){display:flex;opacity:1;transform:none;pointer-events:auto}
-body[data-app-active] :is(#tabs-hide,#tabs-reveal,#chrome-restore,#nav,.foot){display:none!important}
+body[data-app-active] :is(#tabs-hide,#tabs-reveal,#chrome-restore,.foot){display:none!important}
+body[data-server-viewer][data-app-active] #nav{display:flex}
+body[data-app-active][data-address-position=top] #nav{top:calc(44px + env(safe-area-inset-top))}
+body[data-app-active] #surface{visibility:hidden}
 #tabs-reveal{position:fixed;top:0;left:0;width:100%;height:max(10px,env(safe-area-inset-top,0px));z-index:10000;border:0;padding:0;background:transparent;cursor:pointer}
 /* In collapsed mode this is a restore control, not a tab-strip hover target. */
 body[data-chrome-collapsed] #tabs-reveal{z-index:10002}

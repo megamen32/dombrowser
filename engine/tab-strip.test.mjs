@@ -11,7 +11,7 @@ const html=readFileSync(resolve(directory,'widget.html'),'utf8');
 const update=widget.slice(widget.indexOf('  function updateTabs(batch){'),widget.indexOf('  function installWebMCP(){'));
 assert.ok(update.startsWith('  function updateTabs(batch){'),'Extract the actual shared tab renderer');
 
-function fixture({preferences={},local=false}={}){
+function fixture({preferences={},local=false,embedded=false}={}){
  const nodes=new Map(),windowEvents=new Map(),timers=new Map(),actions=[],scrolled=[];
  let clock=0,nextTimer=0,context;
  const attributeKey=name=>name.slice(5).replace(/-([a-z])/g,(_m,c)=>c.toUpperCase());
@@ -60,7 +60,7 @@ function fixture({preferences={},local=false}={}){
   addEventListener:(name,fn)=>{const list=windowEvents.get(name)||[];list.push(fn);windowEvents.set(name,list);},MutationObserver:class{observe(){}},
   DOMBrowserModes:{subscribe(){}},console,requestAnimationFrame:fn=>fn(),
   action:value=>actions.push(JSON.parse(JSON.stringify(value))),inputSync:{reset(){}},root:nodes.get('surface')};
- context.window=context;vm.createContext(context);vm.runInContext(chrome,context);
+ context.window=context;context.parent=embedded?{}:context;vm.createContext(context);vm.runInContext(chrome,context);
  vm.runInContext('let webTabs=[],webTabIds=new Map(),nextWebTab=0,activeTab,resizeEpoch=0,lastSize="",session="owned",tabNodes=new Map();\n'+update+'\nglobalThis.publish=updateTabs;',context);
  function advance(ms){const end=clock+ms;while(true){const next=[...timers].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;clock=next[1].at;timers.delete(next[0]);next[1].fn();}clock=end;}
  return{context,body,bar,strip,nodes,actions,scrolled,advance,originalSaved,saved:()=>saved,
@@ -80,6 +80,8 @@ test('only the embedding parent can add a pinned app to the native strip and exp
  assert.equal(f.buttons().length,1);
  f.emitWindow('message',config);f.publish(batch);
  const [app,site]=f.buttons();assert.equal(app.textContent,'Аналитика');
+ assert.equal(f.nodes.get('nav').inert,false);
+ f.advance(10001);assert.equal(f.body.hasAttribute('data-chrome-idle'),false);
  assert.equal(app.getAttribute('aria-selected'),'true');assert.equal(site.getAttribute('aria-selected'),'false');
  assert.equal(f.body.hasAttribute('data-single-tab-only'),false);
  app.fire('keydown',{key:'Delete'});site.fire('click');
@@ -89,6 +91,13 @@ test('only the embedding parent can add a pinned app to the native strip and exp
  assert.deepEqual(events.at(-1),['dombrowser.connections',config.origin]);
  app.fire('click');f.publish(batch);assert.deepEqual(events.at(-1),['dombrowser.app',config.origin]);
  assert.equal(f.buttons()[0],app);assert.equal(app.getAttribute('aria-selected'),'true');
+});
+
+test('embedded viewers start with a persistent address, auto-hide remains opt-in',()=>{
+ for(const [preferences,hidden] of [[{},false],[{fade:false},false],[{fade:true},true]]){
+  const f=fixture({preferences,embedded:true});f.advance(10001);
+  assert.equal(f.body.hasAttribute('data-chrome-idle'),hidden);
+ }
 });
 
 test('server markup supplies a horizontal accessible list and retains the Local select',()=>{
