@@ -269,6 +269,15 @@ func (t *Tab) onFrameTargetEvent(ref *frameTarget, event any) {
 		if h.frameTargetCurrentLocked(ref) {
 			d := h.documentLocked(p.Frame.ID, ref == h.main && p.Frame.ID == h.mainID)
 			if d != nil {
+				// A top-level document commit replaces the entire previous tree.
+				// Chrome may clear its contexts without detaching each descendant.
+				if ref == h.main && d.id == h.mainID {
+					for id, child := range h.docs {
+						if child.parent == d.id {
+							h.removeDocumentLocked(id)
+						}
+					}
+				}
 				d.url = p.Frame.URL
 				if p.Frame.ParentID != "" {
 					d.parent = p.Frame.ParentID

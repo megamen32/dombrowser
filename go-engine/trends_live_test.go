@@ -39,6 +39,13 @@ func TestTrendsIcons(t *testing.T) {
 		t.Fatal(err)
 	}
 	const url = "https://trends.google.com/trending?geo=US&q=brooke"
+	if err = tab.Navigate("https://trends.google.com/"); err != nil {
+		t.Fatal(err)
+	}
+	// The application checkpoints the initial profile before exposing its viewer.
+	if _, err = s.StorageState(); err != nil {
+		t.Fatal("initial profile", err)
+	}
 	if err = tab.Navigate(url); err != nil {
 		t.Fatal(err)
 	}
