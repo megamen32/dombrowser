@@ -12,10 +12,8 @@
  globalThis.fetch=function(input,init){
   const pending=original.apply(this,arguments);
   pending.then(async response=>{
-   const method=init?.method??input?.method??'GET';
    const type=response.headers.get('content-type');
-   const image=/^image\//i.test(type);
-   if(!image&&(/^(GET|HEAD|OPTIONS)$/i.test(method)||!/^application\/json(?:;|$)/i.test(type)))return;
+   if(!/^(?:image\/|application\/json(?:;|$))/i.test(type))return;
    const length=response.headers.get('content-length');
    if(Number(length)>65536 || !response.body)return;
    const reader=response.clone().body.getReader();
