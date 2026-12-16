@@ -450,6 +450,10 @@ func (s *stage) canonicalHTTP(w http.ResponseWriter, r *http.Request) bool {
 		s.canonicalSSE(w, r, c)
 		return true
 	}
+	if path == "/view-api/workspace" {
+		s.workspaceHTTP(w, r, c)
+		return true
+	}
 	st, err := s.lockView(c)
 	if err != nil {
 		if path == "/view-api/hello" && !c.client && c.Mode == "control" {

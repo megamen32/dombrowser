@@ -20,6 +20,7 @@ import (
 )
 
 type toolArgs struct {
+	pageArgs    map[string]any
 	OperationID string `json:"operation_id,omitempty"`
 	Connection  string `json:"connection,omitempty"`
 	grants      connections
@@ -443,7 +444,16 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 		}
 		st.mu.Lock()
 		defer st.mu.Unlock()
-		r, err := observation(id, st, a)
+		s.mu.Lock()
+		appActive := st.workspace.active
+		s.mu.Unlock()
+		var r *mcp.CallToolResult
+		if appActive {
+			// Reopening the viewer must not depend on the previous viewer still polling.
+			r = result(map[string]any{"session_id": id, "active_tab": "app", "allowedModes": st.allowedModes()}, "Application tab selected")
+		} else {
+			r, err = observation(id, st, a)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -464,13 +474,13 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 		}
 		return r, nil
 	}
-	if name == "browser_wait" {
-		return s.waitTool(ctx, a)
-	}
-	if a.boundSite == "" && a.SessionID != "" && (name == "browser_snapshot" || name == "browser_click" || name == "browser_type" || name == "browser_key" || name == "browser_scroll" || name == "browser_navigate" || name == "browser_tabs") {
+	if a.boundSite == "" && a.SessionID != "" && !(name == "browser_tabs" && a.Action == "close_session") {
 		if v, err := s.localTool(ctx, name, a); v != nil || err != nil {
 			return v, err
 		}
+	}
+	if name == "browser_wait" {
+		return s.waitTool(ctx, a)
 	}
 	st, err := s.lockGrantedMCP(a.SessionID, a.grants)
 	if err != nil {
@@ -566,22 +576,19 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	if a.Observe == "" && name != "browser_snapshot" && name != "browser_read" && name != "browser_eval" && name != "browser_screenshot" {
 		a.Observe = "diff"
 	}
-	if tab.HasContextWorker() {
-		switch name {
-		case "browser_click", "browser_type", "browser_key", "browser_scroll":
-			status, err := st.coreAction(ctx, name, a)
-			if err != nil {
-				return nil, err
-			}
-			r, err := observation(a.SessionID, st, a)
-			if err != nil {
-				return result(map[string]any{"status": status, "observation": "unavailable"}, status), nil
-			}
-			if v, ok := r.StructuredContent.(map[string]any); ok {
-				v["status"] = status
-			}
-			return r, nil
+	if tab.HasContextWorker() && a.pageArgs != nil {
+		status, err := st.coreAction(ctx, name, a)
+		if err != nil {
+			return nil, err
 		}
+		r, err := observation(a.SessionID, st, a)
+		if err != nil {
+			return result(map[string]any{"status": status, "observation": "unavailable"}, status), nil
+		}
+		if v, ok := r.StructuredContent.(map[string]any); ok {
+			v["status"] = status
+		}
+		return r, nil
 	}
 	switch name {
 	case "browser_eval":
@@ -892,72 +899,32 @@ func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string
 			return result(map[string]any{"connections": ids}, ""), nil, nil
 		})
 	}
-	// Use the official SDK for Streamable HTTP, initialize, schema validation
-	// and tool results. The Go preview advertises only implemented operations.
-	type spec struct {
-		name, desc string
-		fields     map[string]string
-		required   []string
-	}
-	specs := []spec{
-		{"browser_open", "Open an isolated browser with the original DOM viewer. Registered sites or guarded public HTTP(S); optional persistent profile.", map[string]string{"service": "string", "url": "string", "profile": "string", "resume": "boolean"}, nil},
-		{"browser_snapshot", "Read compact AX refs, DOM events or JPEG.", map[string]string{"query": "string", "role": "string", "view": "string", "offset": "integer", "limit": "integer", "after": "integer"}, []string{"session_id"}},
-		{"browser_click", "Click AX ref/find or viewport x,y.", map[string]string{"ref": "string", "find": "string", "role": "string", "x": "number", "y": "number", "button": "string", "double": "boolean"}, []string{"session_id"}},
-		{"browser_type", "Type into focused field or AX ref/find.", map[string]string{"ref": "string", "find": "string", "role": "string", "text": "string", "clear": "boolean", "submit": "boolean"}, []string{"session_id", "text"}},
-		{"browser_key", "Press a supported native key.", map[string]string{"ref": "string", "find": "string", "role": "string", "key": "string", "repeat": "integer"}, []string{"session_id", "key"}},
-		{"browser_scroll", "Scroll page or bring an AX ref into view.", map[string]string{"ref": "string", "find": "string", "role": "string", "direction": "string", "pages": "number"}, []string{"session_id"}},
-		{"browser_navigate", "Navigate within the session policy, or back/forward/reload.", map[string]string{"url": "string", "go": "string"}, []string{"session_id"}},
-		{"browser_read", "Read visible page or element text, paginated.", map[string]string{"ref": "string", "find": "string", "role": "string", "offset": "integer", "max_chars": "integer"}, []string{"session_id"}},
-		{"browser_screenshot", "JPEG of the viewport, full page or element.", map[string]string{"ref": "string", "find": "string", "role": "string", "full_page": "boolean", "quality": "integer"}, []string{"session_id"}},
-		{"browser_wait", "Wait for text, absence, or URL substring (max 60s).", map[string]string{"text": "string", "gone": "string", "url": "string", "timeout_ms": "integer"}, []string{"session_id"}},
-		{"browser_eval", "Evaluate a bounded JavaScript expression in the owned page.", map[string]string{"expression": "string", "max_chars": "integer"}, []string{"session_id", "expression"}},
-		{"browser_action", "Original viewer input channel, DOM, media, navigation and tab actions.", map[string]string{"action": "string", "target": "string", "value": "string", "key": "string", "url": "string", "tab_id": "string", "expected_tab": "string", "ui_ack": "boolean", "x": "number", "y": "number", "dx": "number", "dy": "number", "width": "integer", "height": "integer", "edit_id": "string", "media_time": "number", "media_rate": "number", "media_volume": "number", "media_muted": "boolean"}, []string{"session_id", "action"}},
-		{"browser_tabs", "List/new/select/close tabs or close_session.", map[string]string{"action": "string", "tab_id": "string", "url": "string"}, []string{"session_id"}},
-	}
-	for _, sp := range specs {
-		properties := map[string]any{}
-		for k, v := range sp.fields {
-			properties[k] = map[string]any{"type": v}
-		}
-		if sp.name == "browser_open" && siteName != "" {
+	for _, entry := range s.catalog() {
+		tool := &entry.Tool
+		name := tool.Name
+		schema := tool.InputSchema.(map[string]any)
+		properties := schema["properties"].(map[string]any)
+		if name == "browser_open" && siteName != "" {
 			delete(properties, "profile")
 			delete(properties, "resume")
 			properties["service"] = map[string]any{"type": "string", "enum": []string{siteName}}
 		}
-		if sp.name == "browser_open" && scoped {
-			sp.desc = "Open a granted connection. Omit connection only if exactly one is available."
-			properties = map[string]any{"connection": map[string]any{"type": "string", "minLength": 1}}
+		if name == "browser_open" && scoped {
+			tool.Description = "Open a granted connection. Omit connection only if exactly one is available."
+			schema["properties"] = map[string]any{"connection": map[string]any{"type": "string", "minLength": 1}}
 		}
-		if sp.name != "browser_open" {
-			properties["session_id"] = map[string]any{"type": "string"}
+		if len(s.appPage) == 0 || scoped {
+			tool.Meta = nil
 		}
-		switch sp.name {
-		case "browser_click", "browser_type", "browser_key", "browser_scroll":
-			properties["operation_id"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 160}
-		}
-		if sp.name != "browser_open" && sp.name != "browser_read" && sp.name != "browser_screenshot" && sp.name != "browser_snapshot" && sp.name != "browser_eval" {
-			properties["observe"] = map[string]any{"type": "string", "enum": []string{"diff", "snapshot", "none"}}
-		}
-		required := sp.required
-		if required == nil {
-			required = []string{}
-		}
-		schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
-		name := sp.name
-		tool := &mcp.Tool{Name: name, Description: sp.desc, InputSchema: schema}
-		if len(s.appPage) > 0 && !scoped {
-			switch name {
-			case "browser_open":
-				tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": appResourceURI, "visibility": []string{"app", "model"}}, "openai/outputTemplate": appResourceURI, "openai/widgetAccessible": true}
-			case "browser_snapshot":
-				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"app", "model"}}, "openai/widgetAccessible": true}
-			case "browser_action":
-				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}, "openai/widgetAccessible": true}
-			default:
-				tool.Meta = mcp.Meta{"ui": map[string]any{"visibility": []string{"model"}}}
+		mcp.AddTool(srv, tool, func(ctx context.Context, req *mcp.CallToolRequest, a toolArgs) (*mcp.CallToolResult, any, error) {
+			if entry.PageAction {
+				if err := json.Unmarshal(req.Params.Arguments, &a.pageArgs); err != nil {
+					return nil, nil, err
+				}
+				for _, key := range []string{"session_id", "operation_id", "observe"} {
+					delete(a.pageArgs, key)
+				}
 			}
-		}
-		mcp.AddTool(srv, tool, func(ctx context.Context, _ *mcp.CallToolRequest, a toolArgs) (*mcp.CallToolResult, any, error) {
 			if scoped {
 				access, _ := ctx.Value(grantKey{}).(approvedAccess)
 				grants := access.grants

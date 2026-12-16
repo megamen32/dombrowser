@@ -65,7 +65,7 @@
   }catch{}
  }
  const restored=takeSwitch();
- const serverTabs=body.hasAttribute('data-server-viewer')||!!restored;
+ const serverTabs=body.hasAttribute('data-server-viewer')||!!restored||window.parent!==window&&body.hasAttribute('data-client-first');
  if(restored)body.setAttribute('data-workspace','');
  const tabEdge=serverTabs?button('tabs-reveal','Показать вкладки',''):null;
  if(tabEdge){tabEdge.hidden=true;tabEdge.setAttribute('aria-controls','tabbar');body.append(tabEdge);}
@@ -83,9 +83,10 @@
  let tabsTimer,tabsHovered=false,tabsPointer=null;
  let tabPolicy='',tabCount=0,tabPolicyAction=null,policyPending=false;
  const workspace={label:'',active:false,render:null,saveSwitch(){
-  const {origin,label,active}=workspace;
-  if(origin)try{sessionStorage.setItem(switchKey,JSON.stringify({origin,label,active}))}catch{}
+  const {origin,label,active,tab}=workspace;
+  if(origin)try{sessionStorage.setItem(switchKey,JSON.stringify({origin,label,active,url:tab?.url}))}catch{}
  }};
+ const navigation=workspace.navigation=createTabNavigation(workspace);
  const singleOnly=()=>!workspace.label&&tabPolicy==='single'&&tabCount<=1;
  function connectWorkspace(event,initial=true){
   if(event.source!==window.parent||window.parent===window||!event.origin?.startsWith('https://')||event.data?.type!=='dombrowser.workspace')return;
@@ -104,13 +105,32 @@
    settings.insertBefore(connections,multi);
   }
   const label=event.data.label;
-  if(workspace.label||typeof label!=='string'||!label.trim()||label.length>80)return;
+  if(typeof label!=='string'||!label.trim()||label.length>80)return;
+  let url;
+  try{url=new URL(event.data.url||event.origin+'/app')}catch{return}
+  if(url.origin!==event.origin||url.username||url.password)return;
+  if(body.hasAttribute('data-client-first'))body.setAttribute('data-workspace','');
+  workspace.tab={id:'app',title:label,url:url.href,can_back:event.data.can_back===true,can_forward:event.data.can_forward===true};
+  workspace.execute=(action,url)=>event.source.postMessage({type:'dombrowser.navigate',action,url},event.origin);
+  workspace.tool=command=>new Promise((resolve,reject)=>{
+   const {port1,port2}=new MessageChannel();
+   const finish=reply=>{
+    clearTimeout(timer);port1.close();
+    if(!reply||reply.failed||reply.id!==command.id)reject(Error('Application document unavailable'));
+    else resolve(reply);
+   };
+   const timer=setTimeout(()=>finish(null),6500);
+   port1.onmessage=e=>finish(e.data);
+   event.source.postMessage({type:'dombrowser.tool',command:{...command.args,...command}},event.origin,[port2]);
+  });
+  if(workspace.label){workspace.render?.();navigation.paint();paintNavigation();return}
   workspace.select=active=>{
    workspace.active=active;body.toggleAttribute('data-app-active',active);
    for(const el of [foot,document.querySelector('#surface')])el.inert=active;
    nav.inert=false;
-   workspace.render?.();revealTabs();wake();
+   workspace.render?.();navigation.paint(true);paintNavigation();revealTabs();wake();
    notify(active?'dombrowser.app':'dombrowser.site');
+   workspace.changed?.();
   };
   storageKey+=':'+workspace.origin;
   workspace.label=label;prefs=load();apply();workspace.select(initial);
@@ -122,10 +142,6 @@
    window.addEventListener('resize',layout);
    new MutationObserver(layout).observe(body,{attributes:true,attributeFilter:['data-address-position']});
   }
-  // Navigation belongs to the website, even when the form currently has focus.
-  const showSite=()=>{if(workspace.active)workspace.select(false)};
-  nav.addEventListener('submit',showSite,true);
-  for(const id of ['demo','back','forward','reload','chrome-hide'])document.getElementById(id)?.addEventListener('click',showSite,true);
  }
  if(serverTabs)window.addEventListener('message',event=>connectWorkspace(event));
  function applyTabPolicy(){
@@ -213,8 +229,12 @@
  }
  function setNavigation(back,forward,hasPage=true){
   navState={back:!!back,forward:!!forward,hasPage:!!hasPage};
-  const home=body.hasAttribute('data-home-open');
-  for(const [id,allowed] of [['back',home?navState.hasPage:navState.back],['forward',!home&&navState.forward]]){
+  paintNavigation();
+ }
+ function paintNavigation(){
+  const home=!workspace.active&&body.hasAttribute('data-home-open');
+  const tab=workspace.active?navigation.active():null;
+  for(const [id,allowed] of [['back',tab?tab.can_back:home?navState.hasPage:navState.back],['forward',tab?tab.can_forward:!home&&navState.forward]]){
    const el=document.getElementById(id);el.hidden=!allowed;el.disabled=!allowed;
   }
  }
@@ -288,7 +308,7 @@
  for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title','hidden']});
  globalThis.DOMBrowserModes?.subscribe(sync);
  new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
- globalThis.DOMBrowserChrome=Object.freeze({workspace,setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
+ globalThis.DOMBrowserChrome=Object.freeze({workspace,navigation,setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
  page(false,false);setNavigation(false,false,false);sync();apply();
- if(restored)connectWorkspace({source:window.parent,origin:restored.origin,data:{type:'dombrowser.workspace',label:restored.label}},restored.active===true);
+ if(restored)connectWorkspace({source:window.parent,origin:restored.origin,data:{type:'dombrowser.workspace',label:restored.label,url:restored.url}},restored.active===true);
 })();

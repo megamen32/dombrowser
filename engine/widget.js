@@ -43,7 +43,8 @@
     if(returningClient)return;
     const navigation=globalThis.DOMBrowserNavigation;
     const ticket=['navigate','reload','back','forward'].includes(params.action)?navigation?.begin('Загрузка страницы…'):null;
-    void inputSync.action(params).then(result=>{
+    return inputSync.action(params).then(result=>{
+      if(result?.structuredContent?.tabs)updateTabs(result.structuredContent);
       if(ticket!=null)navigation.finish(ticket,result===undefined?'Переход отменён':'Подключено',result===undefined);
     }).catch(e=>{if(ticket!=null)navigation.finish(ticket,'Не удалось открыть страницу. '+(e.message||'Ошибка соединения'),true)});
   }
@@ -68,6 +69,7 @@
   // The host's standard WebUI inspector selects this marked iframe. Its
   // refs remain the SDK's own; only the execution of actions is adapted.
   const localTransport=window.DOMBrowserTransport;
+  const tabNavigation=globalThis.DOMBrowserChrome?.navigation||createTabNavigation();
   let surfaceVersion=0,displayURL='',surfaceKey='';
   function markSurface(f){
     if(!localTransport||!f)return;
@@ -209,9 +211,10 @@
     });
     const list=document.querySelector('#tab-list');
     const workspace=globalThis.DOMBrowserChrome?.workspace;
+    const selectSite=id=>{if(session&&activeTab!==id)return action({action:'tab_select',tab_id:id})};
+    if(!workspace||!list)tabNavigation.update(batch.tabs,activeTab,selectSite);
     function renderTabs(){
-      renderBrowserTabs(list,tabNodes,batch.tabs,activeTab,workspace,
-        id=>{if(session&&activeTab!==id)action({action:'tab_select',tab_id:id})},
+      renderBrowserTabs(list,tabNodes,batch.tabs,activeTab,workspace,selectSite,
         id=>{if(session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:id})});
     }
     if(list){
@@ -292,7 +295,41 @@
         throw Error('Unsupported action');
       }};
     webRegistering=true;
-    void api.register(context,driver).then(reg=>{webRegistration=reg;window.addEventListener('pagehide',()=>reg.dispose(),{once:true})}).catch(e=>console.warn('WebMCP registration failed:',e.message)).finally(()=>{webRegistering=false});
+    void api.register(context,tabNavigation.driver(driver)).then(reg=>{webRegistration=reg;window.addEventListener('pagehide',()=>reg.dispose(),{once:true})}).catch(e=>console.warn('WebMCP registration failed:',e.message)).finally(()=>{webRegistering=false});
+  }
+  function connectTools(id){
+    const workspace=globalThis.DOMBrowserChrome?.workspace;
+    if(!workspace||!localTransport?.workspace||document.body.hasAttribute('data-readonly'))return;
+    const viewer=crypto.randomUUID(),ctl=new AbortController();
+    const send=body=>localTransport.workspace({viewer,...body},ctl.signal);
+    const current=()=>session===id&&!disposed&&!returningClient&&!ctl.signal.aborted;
+    let synced=Promise.resolve(),started=false;
+    async function serve(){
+      while(current()){
+        try{
+          await synced;
+          const cmd=await send({});
+          if(!current()||!cmd.id)continue;
+          let reply;
+          try{
+            reply=await tabNavigation.command(cmd,op=>action({action:op.action==='new'?'tab_new':'tab_close',url:op.url,tab_id:op.tabId}));
+          }catch{reply={failed:true}}
+          await synced;
+          await send({reply:{...reply,id:cmd.id}});
+        }catch(e){
+          if(!current()||e.message==='HTTP 409')return;
+          await new Promise(resolve=>setTimeout(resolve,1500));
+        }
+      }
+    }
+    workspace.changed=()=>{
+      if(!current())return;
+      const {active,origin}=workspace;
+      synced=synced.then(()=>send({active,origin})).catch(()=>{});
+      if(!started){started=true;void serve()}
+    };
+    if(workspace.tab)workspace.changed();
+    window.addEventListener('pagehide',()=>ctl.abort(),{once:true});
   }
   function attach(result){
     modePolicy?.restrict(result?.structuredContent?.allowedModes);
@@ -302,7 +339,8 @@
     inputSync.reset();resizeEpoch++;lastSize='';activeTab=undefined;
     if(localTransport){releasePixelURLs();lastPixels=[];if(player)player.destroy();player=null;root.replaceChildren();surfaceKey='';surfaceVersion++;}
     session=id;cursor=undefined;generation=undefined;updateTabs(result.structuredContent);
-    address.value=result.structuredContent.url||'';
+    connectTools(id);
+    tabNavigation.setURL(result.structuredContent.url||'');
     startPage?.merge(result.structuredContent.recent);
     globalThis.DOMBrowserChrome?.restorePreferences(result.structuredContent.chrome);
     if(startPage&&!document.body.hasAttribute('data-readonly')){
@@ -791,7 +829,7 @@
       if(!lastPixels.length){if(!displayRequest){error.textContent=' Не удалось получить изображение';renderDisplayStatus();}return;}
       if(!pixelMode){inputSync.reset();if(player)player.destroy();player=null;root.replaceChildren();pixelMode=true;domReady=false;domPresentation=null;}
       drawPixels(document,root,lastPixels,true);cursor=batch.cursor;generation=batch.generation;
-      if(document.activeElement!==address)address.value=batch.url;
+      tabNavigation.setURL(batch.url);
       if(!displayError)error.textContent='';
       const label=batch.fallback_reason==='manual'?'Графический режим (вручную)':'Графический режим (авто: DOM ещё недоступен)';
       const img=root.querySelector('[data-dom-mirror-pixel]');
@@ -822,7 +860,7 @@
     for(const e of batch.events)player.addEvent(e);
     if(batch.viewport){const f=root.querySelector('iframe');if(f){f.style.width=batch.viewport.width+'px';f.style.height=batch.viewport.height+'px';}}
     cursor=batch.cursor;
-    if(document.activeElement!==address)address.value=batch.url;
+    tabNavigation.setURL(batch.url);
     if(!inputSync.failed()&&!displayError&&!globalThis.DOMBrowserNavigation?.hasError())error.textContent='';
     bind();retryAssets(batch);refreshPixels();if(domReady)presented(batch,'Подключено','dom');
   }
@@ -843,10 +881,19 @@
   document.querySelector('#tabs')?.addEventListener('change',e=>{if(session&&e.target.value!==activeTab)action({action:'tab_select',tab_id:e.target.value});});
   document.querySelector('#tab-new')?.addEventListener('click',()=>{if(session)action({action:'tab_new'});});
   document.querySelector('#tab-close')?.addEventListener('click',()=>{if(session&&activeTab)action({action:'tab_close',tab_id:activeTab});});
-  document.querySelector('#nav').addEventListener('submit',e=>{e.preventDefault();if(session){let url=address.value;if(startPage?.visible()){try{url=startPage.address(url)}catch{return}if(!url)return;startPage.hide()}action({action:'navigate',url});}});
   const homeButton=document.querySelector('#demo');
   if(startPage&&homeButton){homeButton.title='Домой';homeButton.setAttribute('aria-label','Домой')}
-  homeButton?.addEventListener('click',()=>{
+  tabNavigation.bind((name,url)=>{
+    if(name==='navigate'){
+      if(!session)return;
+      if(startPage?.visible()){try{url=startPage.address(url)}catch{return}if(!url)return;startPage.hide()}
+      return action({action:'navigate',url});
+    }
+    if(name!=='home'){
+      if(!session)return;
+      if(startPage?.visible()){startPage.hide();if(name==='back')return}
+      return action({action:name});
+    }
     if(localTransport?.homeURL){
       if(session&&!document.body.hasAttribute('data-readonly')){startPage?.hide();action({action:'navigate',url:localTransport.homeURL})}
       return;
@@ -854,7 +901,6 @@
     if(startPage){startPage.show(session?'':'Открой действующую ссылку запуска браузера');return}
     if(session)action({action:'navigate',url:'https://demo.invalid/fixture'});
   });
-  for(const name of ['back','forward','reload'])document.querySelector('#'+name)?.addEventListener('click',()=>{if(session){if(startPage?.visible()){startPage.hide();if(name==='back')return}action({action:name});}});
   if(foot)new MutationObserver(renderDisplayStatus).observe(foot,{childList:true,subtree:true,characterData:true});
   renderDisplayStatus();
   modePolicy?.subscribe(renderDisplayStatus);

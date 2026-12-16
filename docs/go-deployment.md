@@ -13,6 +13,10 @@ node go-engine/build-assets.mjs /opt/dombrowser/go-assets
 (cd go-engine && go build -trimpath -o /opt/dombrowser/bin/dombrowser-go ./cmd/stage)
 ```
 
+Ship `tools.json` from this build with the viewer. The MCP server reads it on
+startup. Route POST `/view-api/workspace` to the Go service alongside `hello`,
+`rpc` and `events`; allow the viewer's 15-second command poll to finish.
+
 The example installation root is `/opt/dombrowser`; it must contain this checkout's `engine`, `adapters/scramjet` and `pool` directories. Generate assets before switching a service. Run `node adapters/scramjet/build-cookie-bridge.mjs --check` to verify the committed cookie runtime against its pinned upstream dependency. The assets include the original viewer and MCP App, resource rewriter, frame/media helpers and the shared version-two storage codec. The Scramjet host verifies the exact four upstream asset hashes before applying its compatibility transforms; a different npm build requires review, not a best-effort patch. The Go worker needs Chromium and these files at runtime, but it does not start Node. The optional client host and gateway are still Node processes.
 
 Alternatively, build the opt-in combined image:

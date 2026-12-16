@@ -7,10 +7,12 @@ import {pixelGeometry} from '../engine/pixel-geometry.mjs';
 import {remapEvent} from '../engine/frame-dom.mjs';
 import {nativeMediaControl} from '../engine/media-control.mjs';
 import {buildLiveViewer,buildViewer} from '../engine/viewer-bundle.mjs';
+import {specs} from '../engine/mcp-catalog.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../engine');
 const out=process.argv[2];if(!out)throw Error('Usage: node go-engine/build-assets.mjs OUTPUT_DIR');
 mkdirSync(out,{recursive:true});
+writeFileSync(join(out,'tools.json'),JSON.stringify(specs));
 writeFileSync(join(out,'viewer.html'),buildLiveViewer(true));
 writeFileSync(join(out,'widget.html'),buildViewer());
 writeFileSync(join(out,'pixel-geometry.js'),pixelGeometry.toString());

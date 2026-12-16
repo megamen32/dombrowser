@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	engine "github.com/megamen32/dombrowser/go-engine"
@@ -115,7 +116,14 @@ func (st *session) coreAction(ctx context.Context, name string, a toolArgs) (str
 		}
 		c.receipts[op] = receipt
 	}
-	status, err := st.dispatchCore(ctx, name, op, c.last, map[string]any{"ref": a.Ref, "name": a.Find, "role": a.Role, "text": args.Text, "clear": args.Clear, "submit": args.Submit, "key": args.Key, "direction": args.Direction, "pages": args.Pages})
+	payload := maps.Clone(a.pageArgs)
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payload["ref"], payload["name"], payload["role"] = a.Ref, a.Find, a.Role
+	payload["text"], payload["clear"], payload["submit"] = args.Text, args.Clear, args.Submit
+	payload["key"], payload["direction"], payload["pages"] = args.Key, args.Direction, args.Pages
+	status, err := st.dispatchCore(ctx, name, op, c.last, payload)
 	if a.OperationID != "" {
 		receipt.status = status
 		c.receipts[op] = receipt

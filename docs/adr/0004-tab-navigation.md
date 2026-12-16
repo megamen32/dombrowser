@@ -4,7 +4,7 @@
 
 **Status:** Accepted
 
-**Touches:** `engine/tab-strip.ts`, `engine/mode-picker.js`, `engine/widget.js`, `adapters/scramjet/viewer.js`, `adapters/airlock-client/embed.js`, `adapters/airlock-client/shell.html`, `go-engine/cmd/stage/local_tools.go`, `go-engine/cmd/stage/mcp.go`, `engine/tab-strip.test.mjs`, `adapters/airlock-client/embed.test.mjs`
+**Touches:** `engine/tab-strip.ts`, `engine/mode-picker.js`, `engine/widget.js`, `adapters/scramjet/viewer.js`, `adapters/airlock-client/embed.js`, `adapters/airlock-client/shell.html`, `go-engine/cmd/stage/local_tools.go`, `go-engine/cmd/stage/mcp.go`, `engine/tab-strip.test.mjs`, `adapters/airlock-client/embed.test.mjs`, `engine/mcp-catalog.mjs`, `go-engine/build-assets.mjs`, `go-engine/cmd/stage/workspace.go`, `go-engine/cmd/stage/catalog.go`
 
 ## Decision
 
@@ -38,6 +38,14 @@ in a second Chromium would read the login relay. Reading a hidden vendor tab
 or a separate copy of the form is not an acceptable fallback. This replaces
 0001's exclusion of the pinned document from agent tools.
 
+The host builds `tools.json` from the pinned BezBrowser WebMCP registrations
+and DOMBrowser's session and rendering capabilities. Go loads that asset at
+startup, narrows it for the site or connection grant and uses the official
+SDK for discovery, validation and calls. Do not copy the catalog into Go.
+Session refs and opaque tab IDs replace page selectors and numeric IDs at this
+boundary. Only advertise capabilities the embedded executor can run; desktop
+extension and daemon tools do not belong to an embedded browser context.
+
 ## Acceptance
 
 In both original apps run the [signed-in dashboard check](https://github.com/megamen32/airlock-dombrowser/blob/main/deployment/yc44/check.py).
@@ -46,3 +54,5 @@ the website, return by URL and verify the draft. Press Enter again: observe
 the application's own GET and refreshed form, the same website viewer and no
 extra login. Repeat after a Local round trip. Test routing with
 `node --test engine/tab-strip.test.mjs adapters/airlock-client/embed.test.mjs`.
+`TestViewerCatalogDiscoveryAndCall` supplies a new page action and verifies
+that the same Go server lists it and delivers its custom argument to the viewer.

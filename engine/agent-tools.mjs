@@ -5,41 +5,8 @@ import {act,withSession,sessionTabs} from './browser.mjs';
 import {collectAX} from './ax-frames.mjs';
 import {nativeAction} from './native-actions.mjs';
 
-// ---------- schemas ----------
-const str=(description,extra={})=>({type:'string',...(description?{description}:{}),...extra});
-const int=(description,min,max)=>({type:'integer',minimum:min,...(max?{maximum:max}:{}),description});
-const fields=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
-const sid=str('Session from browser_open.');
-// Every element-taking tool locates the element the same way.
-const locator={
-  ref:str('Element ref from browser_snapshot, e.g. e123 or e45@1.'),
-  find:str('Instead of ref: text of the element\'s accessible name (case-insensitive substring; exact match wins).'),
-  role:str('With find: restrict to a role such as button, link, textbox.'),
-};
-const observe={type:'string',enum:['diff','snapshot','none'],description:'What to return after acting: diff (default, changed lines only), snapshot (first page) or none.'};
-
-export const agentSpecs=[
-  {name:'browser_click',description:'Click an element (by ref or find) or viewport point x,y. Returns what changed on the page.',
-    inputSchema:fields({session_id:sid,...locator,x:{type:'number'},y:{type:'number'},button:{type:'string',enum:['left','right','middle']},double:{type:'boolean'},observe},['session_id'])},
-  {name:'browser_type',description:'Type text. With ref/find the field is focused and cleared first (clear:false appends); for a <select> the option is chosen by value or label. Without a target, types into the focused element. submit:true presses Enter afterwards.',
-    inputSchema:fields({session_id:sid,...locator,text:str(undefined,{maxLength:4096}),clear:{type:'boolean'},submit:{type:'boolean'},observe},['session_id','text'])},
-  {name:'browser_key',description:'Press a key or chord (Enter, Escape, Tab, ArrowDown, PageDown, Control+a, Meta+Enter...). With ref/find the element is focused first.',
-    inputSchema:fields({session_id:sid,...locator,key:str('Playwright key name, chords with +.'),repeat:int('Times to press, default 1.',1,50),observe},['session_id','key'])},
-  {name:'browser_scroll',description:'Scroll the page or the scrollable area under ref/find. Without direction, a ref/find target is scrolled into view.',
-    inputSchema:fields({session_id:sid,...locator,direction:{type:'string',enum:['down','up','left','right','top','bottom']},pages:{type:'number',minimum:0.1,maximum:20,description:'Viewport heights, default 0.8.'},observe},['session_id'])},
-  {name:'browser_navigate',description:'Go to url, or back/forward/reload.',
-    inputSchema:fields({session_id:sid,url:str(),go:{type:'string',enum:['back','forward','reload']},observe},['session_id'])},
-  {name:'browser_read',description:'Read visible page text (or the text of one element), paginated. Cheaper than a snapshot for reading content.',
-    inputSchema:fields({session_id:sid,...locator,offset:int('Character offset.',0),max_chars:int('Default 4000.',200,20000)},['session_id'])},
-  {name:'browser_screenshot',description:'JPEG of the viewport, the full page, or one element. Use for charts, canvases and layout.',
-    inputSchema:fields({session_id:sid,...locator,full_page:{type:'boolean'},quality:int('JPEG quality, default 60.',10,95)},['session_id'])},
-  {name:'browser_wait',description:'Wait until text appears/disappears or the URL contains a string. Returns the diff since the last observation.',
-    inputSchema:fields({session_id:sid,text:str(),gone:str('Text that must disappear.'),url:str('Substring the URL must contain.'),timeout_ms:int('Default 10000.',100,60000),observe},['session_id'])},
-  {name:'browser_tabs',description:'List, open, switch or close tabs; close_session ends the whole browser session.',
-    inputSchema:fields({session_id:sid,action:{type:'string',enum:['list','new','select','close','close_session']},tab_id:str(),url:str(),observe},['session_id'])},
-  {name:'browser_eval',description:'Evaluate a JavaScript expression in the page (await allowed) and return its JSON value, truncated. Good for extracting data, e.g. chart series.',
-    inputSchema:fields({session_id:sid,expression:str(),max_chars:int('Default 4000.',100,50000)},['session_id','expression'])},
-].map(spec=>({...spec,annotations:{readOnlyHint:['browser_read','browser_screenshot','browser_wait'].includes(spec.name),openWorldHint:true}}));
+import {specs} from './mcp-catalog.mjs';
+export const agentSpecs=specs.filter(spec=>spec._meta.ui.visibility.length===1&&spec._meta.ui.visibility[0]==='model');
 export const agentToolNames=new Set(agentSpecs.map(s=>s.name));
 
 // ---------- pure: AX nodes -> lines ----------

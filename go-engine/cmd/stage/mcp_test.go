@@ -4,10 +4,19 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func init() {
+	var err error
+	fixtureCatalog, err = exec.Command("node", "--input-type=module", "-e", `import {specs} from '../../../engine/mcp-catalog.mjs'; process.stdout.write(JSON.stringify(specs))`).Output()
+	if err != nil {
+		panic(err)
+	}
+}
 
 type withBearer struct{ http.RoundTripper }
 
@@ -43,11 +52,41 @@ func TestMCPTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Fatalf("expected 13 tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != len(st.catalog()) {
+		t.Fatalf("tools/list diverged from the viewer catalog: %d", len(tools.Tools))
 	}
 	call, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "browser_snapshot", Arguments: map[string]any{"session_id": "missing"}})
 	if err != nil || !call.IsError {
 		t.Fatalf("unknown session should be a tool error: %v", err)
+	}
+}
+
+func TestViewerCatalogDiscoveryAndCall(t *testing.T) {
+	st := &stage{sessions: map[string]*session{"live": {mcpOwned: true}}}
+	st.setWorkspace("live", "viewer", "https://app.test", true)
+	st.toolCatalog = []byte(`[{"name":"browser_test_edit","description":"Viewer-owned tool","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"caption":{"type":"string"}},"required":["session_id","caption"],"additionalProperties":false},"pageAction":true}]`)
+	h, err := st.newMCP("fixture-test-only-credential-00000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := connectFixtureMCP(t, srv.URL, ctx)
+	defer conn.Close()
+	list, err := conn.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != 1 || list.Tools[0].Name != "browser_test_edit" {
+		t.Fatalf("discovery: %v %v", list, err)
+	}
+	go func() {
+		cmd, err := st.workspaceExchange(ctx, "live", "viewer", nil)
+		if err == nil {
+			_, _ = st.workspaceExchange(ctx, "live", "viewer", &localReply{ID: cmd.ID, Failed: cmd.Name != "browser_test_edit" || cmd.Args["caption"] != "draft", Status: "verified"})
+		}
+	}()
+	res, err := conn.CallTool(ctx, &mcp.CallToolParams{Name: "browser_test_edit", Arguments: map[string]any{"session_id": "live", "caption": "draft"}})
+	if err != nil || res.IsError {
+		t.Fatalf("call: %v %v", res, err)
 	}
 }

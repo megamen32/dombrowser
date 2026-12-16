@@ -60,7 +60,7 @@ function fixture({preferences={},local=false,embedded=false,storage,sessionStora
   addEventListener:(name,fn)=>{const list=windowEvents.get(name)||[];list.push(fn);windowEvents.set(name,list);},MutationObserver:class{observe(){}},
   DOMBrowserModes:{subscribe(){}},console,requestAnimationFrame:fn=>fn(),
   action:value=>actions.push(JSON.parse(JSON.stringify(value))),inputSync:{reset(){}},root:nodes.get('surface')};
- context.sessionStorage=sessionStorage;context.location={ancestorOrigins:[origin]};
+ context.URL=URL;context.crypto=globalThis.crypto;context.sessionStorage=sessionStorage;context.location={ancestorOrigins:[origin]};
  context.window=context;context.parent=embedded?{postMessage(){}}:context;vm.createContext(context);vm.runInContext(chrome,context);
  vm.runInContext('let webTabs=[],webTabIds=new Map(),nextWebTab=0,activeTab,resizeEpoch=0,lastSize="",session="owned",tabNodes=new Map();\n'+update+'\nglobalThis.publish=updateTabs;',context);
  function advance(ms){const end=clock+ms;while(true){const next=[...timers].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;clock=next[1].at;timers.delete(next[0]);next[1].fn();}clock=end;}
@@ -92,6 +92,25 @@ test('only the embedding parent can add a pinned app to the native strip and exp
  assert.deepEqual(events.at(-1),['dombrowser.connections',config.origin]);
  app.fire('click');f.publish(batch);assert.deepEqual(events.at(-1),['dombrowser.app',config.origin]);
  assert.equal(f.buttons()[0],app);assert.equal(app.getAttribute('aria-selected'),'true');
+});
+
+test('one selected tab owns the address, Enter, reload and history even during background updates',()=>{
+ const f=fixture({embedded:true}),sent=[],web=[],origin='https://app.test';
+ const parent=f.context.parent={postMessage:msg=>sent.push(msg)};
+ const url=origin+'/issue?key=QA',site=tab('a'),address=f.nodes.get('address');
+ const publish=()=>f.publish({tabs:[site],active_tab:'a'});
+ f.context.DOMBrowserChrome.navigation.bind((action,url)=>web.push([action,url]));
+ f.emitWindow('message',{source:parent,origin,data:{type:'dombrowser.workspace',label:'Tasks',url,can_back:true}});
+ publish();assert.equal(address.value,url);assert.equal(f.nodes.get('back').hidden,false);
+ f.nodes.get('nav').fire('submit');assert.equal(sent.at(-1).action,'reload');assert.deepEqual(web,[]);
+ f.nodes.get('back').fire('click');assert.equal(sent.at(-1).action,'back');
+ address.focus();address.value='https://new.test/';publish();assert.equal(address.value,'https://new.test/');
+ f.nodes.get('nav').fire('submit');assert.deepEqual(web,[['navigate','https://new.test/']]);
+ assert.equal(f.buttons()[1].getAttribute('aria-selected'),'true');
+ address.value=url;f.nodes.get('nav').fire('submit');assert.equal(sent.at(-1).type,'dombrowser.app');
+ assert.equal(web.length,1);assert.equal(address.value,url);
+ f.buttons()[1].fire('click');assert.equal(address.value,site.url);
+ f.nodes.get('reload').fire('click');assert.equal(web.at(-1)[0],'reload');
 });
 
 test('switches retain the pinned app and selected website only in the same embedding origin',()=>{
@@ -214,6 +233,22 @@ test('single-tab policy hides the strip but keeps a real popup accessible',async
  assert.equal(f.buttons()[1].getAttribute('aria-selected'),'true');
  assert.equal(f.nodes.get('tab-new').hasAttribute('hidden'),true);
  assert.equal(f.buttons().length,2);
+});
+test('tool selection and address bar use the same mounted document',async()=>{
+ const f=fixture({embedded:true}),origin='https://app.test',url=origin+'/app';
+ const parent=f.context.parent={postMessage(){}};
+ f.emitWindow('message',{source:parent,origin,data:{type:'dombrowser.workspace',label:'Search',url}});
+ f.publish({tabs:[tab('a')],active_tab:'a'});
+ const nav=f.context.DOMBrowserChrome.navigation,seen=[];
+ const driver=nav.driver({tabs:()=>[{tabId:1,active:true}],remote:()=>{throw Error('wrong document')}});
+ f.context.DOMBrowserChrome.workspace.tool=async cmd=>{seen.push(cmd.name);return {text:'Search'}};
+ const app=driver.tabs().find(t=>t.active);
+ assert.equal(app.url,url);assert.equal((await driver.remote(app.tabId,'browser_snapshot',{})).text,'Search');
+ assert.equal((await nav.command({name:'browser_tabs',action:'select',tabId:'a'})).active_tab,'a');
+ assert.equal(f.nodes.get('address').value,tab('a').url);
+ await nav.command({name:'browser_navigate',url});
+ assert.equal((await nav.command({name:'browser_read'})).text,'Search');
+ assert.deepEqual(seen,['browser_snapshot','browser_read']);
 });
 test('collapsed top edge stays clickable through hover, pointer down and focus',()=>{
  const f=fixture();f.publish({tabs:[tab('a'),tab('b')],active_tab:'a',tab_policy:'multi'});

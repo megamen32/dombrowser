@@ -40,6 +40,7 @@ type session struct {
 	last                          time.Time
 	closed                        bool
 	mcpOwned                      bool
+	workspace                     workspaceOwner // guarded by stage.mu, like localCalls
 	handoff                       bool
 	adapterOwned                  bool
 	sessionStorageTransferVersion int
@@ -78,6 +79,7 @@ type stage struct {
 	reapAfter           string // last pending-disposal ID attempted; guarded by mu
 	stopping            bool
 	mcpHandler          http.Handler
+	toolCatalog         []byte
 	connectionsHandler  http.Handler
 	connectionsClient   *http.Client
 	bezHandler          http.Handler
@@ -996,6 +998,7 @@ func main() {
 	if *canonicalAssets != "" {
 		st.viewPage = read(filepath.Join(*canonicalAssets, "viewer.html"))
 		st.appPage = read(filepath.Join(*canonicalAssets, "widget.html"))
+		st.toolCatalog = read(filepath.Join(*canonicalAssets, "tools.json"))
 		if _, err := rand.Read(st.viewKey[:]); err != nil {
 			log.Fatal(err)
 		}

@@ -175,6 +175,7 @@
   const url=hello.structuredContent?.return_url;
   if(!url)return false;
   if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
+  globalThis.DOMBrowserChrome?.workspace?.saveSwitch();
   stop();location.replace(url);return true;
  }
  async function startStream(){
@@ -214,6 +215,7 @@
  function stop(){clearTimeout(retry);const s=stream;stream=null;s?.abort();}
  window.DOMBrowserTransport=Object.freeze({
   subscribe(fn){listener=fn;},
+  async workspace(body,signal){return (await request('/view-api/workspace',body,signal)).json()},
   async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
   async returnClient(){
    if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');

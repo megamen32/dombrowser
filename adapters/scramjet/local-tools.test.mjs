@@ -4,6 +4,13 @@ import vm from 'node:vm';
 import {chromium} from 'playwright-core';
 import {readFile} from 'node:fs/promises';
 const source=await readFile(new URL('viewer.js',import.meta.url),'utf8');
+const navigation=await readFile(new URL('../../engine/tab-strip.js',import.meta.url),'utf8');
+function mountTools(context){
+ context.URL=URL;
+ context.document={querySelector:()=>({addEventListener(){}}),getElementById:()=>null};
+ vm.runInNewContext(navigation+'\nvar tabNavigation=createTabNavigation();\n'+source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP(')),context);
+ context.tabNavigation.update([context.active],context.active.id,()=>{});
+}
 test('Local chat types, toggles real and custom controls and shows the action cursor',{skip:!process.env.CHROME_BIN},async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,chromiumSandbox:true});
  try{
@@ -11,7 +18,7 @@ test('Local chat types, toggles real and custom controls and shows the action cu
   await page.route('https://viewer.test/',route=>route.fulfill({contentType:'text/html',body:'<iframe width="600" height="360"></iframe>'}));
   await page.goto('https://viewer.test/');
   await page.addScriptTag({path:new URL('../../engine/vendor/bezbrowser-webmcp.js',import.meta.url).pathname});
-  await page.addScriptTag({content:source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP('))});
+  await page.addScriptTag({content:navigation+'\n'+source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP('))});
   const result=await page.evaluate(async()=>{
    const frame=document.querySelector('iframe'),doc=frame.contentDocument;
    doc.body.innerHTML=`<label>Сценарий<textarea></textarea></label><input type="checkbox" aria-label="Голос"><div role="checkbox" aria-checked="false">Базовый анализ разговора</div><div style="cursor:pointer"><span>Критерий</span></div><input disabled placeholder="Disabled"><input type="password" placeholder="Password">`;
@@ -26,6 +33,9 @@ test('Local chat types, toggles real and custom controls and shows the action cu
     const [name,label]=steps.shift();last=nodes.find(n=>n.name===label&&n.ref);
     return {json:()=>({id:String(steps.length),name,ref:last?.ref,text:'Продажа Lexis Voice',clear:true})};
    }});
+   document.body.insertAdjacentHTML('beforeend','<form id="nav"><input id="address"></form>');
+   window.tabNavigation=createTabNavigation();
+   tabNavigation.update([active],active.id,()=>{});
    await serveLocalTools(BezBrowserWebMCP);
    if(failed)throw Error('Local dispatch failure: '+JSON.stringify(nodes));
    for(const label of ['Голосовые маркеры','Текст разговора'])if(!nodes.some(n=>n.name===label&&n.ref))throw Error('Missing '+label);
@@ -49,9 +59,10 @@ test('Local MCP can navigate a newly created blank tab before its first document
    if(!commands.length){context.phase='done';return {json:()=>({})}}
    return {json:()=>({id:String(commands.length),name:commands.shift(),url:'https://example.org/'})};
   }};
- vm.runInNewContext(source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP(')),context);
+ mountTools(context);
  let destination;
- await context.serveLocalTools({dispatch:(_,name,args)=>{destination=args.url}},{tabs:()=>[{tabId:2,active:true}],tabAction:()=>{}});
+ context.tabNavigation.bind((name,url)=>{if(name==='navigate')destination=url});
+ await context.serveLocalTools({});
  assert.equal(replies[0].active_tab,'2');assert.equal(destination,'https://example.org/');assert.equal(replies[1].status,'applied');
 });
 test('Local MCP uses the active document and refuses a replaced target',async()=>{
@@ -66,7 +77,7 @@ test('Local MCP uses the active document and refuses a replaced target',async()=
    if(commands.length===1)el={};
    return {json:()=>({id:String(commands.length),name:commands.shift(),ref:replies.at(-1)?.nodes?.[0].ref})};
   }};
- vm.runInNewContext(source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP(')),context);
+ mountTools(context);
  const original=el;
  await context.serveLocalTools({snapshot:()=>({text:'История'}),connect:()=>({
   snapshot:()=>({nodes:[{name:'Главная',role:'link',ref:'home',actions:['click']},{name:'Disabled',role:'button',actions:[]}]}),

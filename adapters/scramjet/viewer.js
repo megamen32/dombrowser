@@ -54,13 +54,14 @@ function updateTabs(){
  if(active)select.value=active.id;
  tabbar.hidden=!tabs.length;
  const workspace=globalThis.DOMBrowserChrome?.workspace;
- if(workspace?.label){
+ if(workspace){
   const added=active&&!tabNodes.has(active.id);
   workspace.render=()=>renderBrowserTabs(document.querySelector('#tab-list'),tabNodes,tabs,active?.id,workspace,
    id=>{if(phase==='client'&&active?.id!==id)selectTab(tabs.find(t=>t.id===id))},
    id=>{if(phase==='client')closeTab(tabs.find(t=>t.id===id))});
-  workspace.render();
-  if(added)globalThis.DOMBrowserChrome.revealTabs();
+  if(workspace.label)workspace.render();
+  else tabNavigation.update(tabs,active?.id,id=>selectTab(tabs.find(t=>t.id===id)));
+  if(added&&workspace.label)globalThis.DOMBrowserChrome.revealTabs();
  }
  document.querySelector('#tab-new').disabled=tabs.length>=8;
 }
@@ -155,7 +156,7 @@ function refreshTab(tab,traverse=false,loaded=false){
   }
   recordNavigation(tab,tab.url,traverse);
   tab.title=tab.element.contentDocument?.title||tab.url;void rememberTab(tab,tab.url);
-  if(tab===active){if(document.activeElement!==address)address.value=tab.url;if(!tab.navigationTicket&&!tab.navigationError)say('Клиент управляет: '+new URL(tab.url).hostname,false,true)}
+  if(tab===active&&!tab.navigationTicket&&!tab.navigationError)say('Клиент управляет: '+new URL(tab.url).hostname,false,true);
  }catch{}
  updateTabs();refreshNavigation(tab);
 }
@@ -173,7 +174,7 @@ function selectTab(tab){
  if(active!==tab)globalThis.BezBrowserWebMCP?.paintCursor?.('clear');
  active=tab;
  for(const t of tabs){t.element.hidden=t!==tab;if(t===tab)t.element.id='page';else t.element.removeAttribute('id')}
- address.value=tab.url||'';updateTabs();refreshNavigation(tab);
+ updateTabs();refreshNavigation(tab);
  if(tab.home||!tab.url){startPage?.show();}else startPage?.hide();
 }
 function newTab(url=''){
@@ -245,10 +246,10 @@ const transport={ready:true,async init(){},
 };
 function go(raw){
  if(phase!=='client'||!active){say(phase==='starting'?'Браузер ещё подключается…':'Нет действующей сессии. Открой ссылку запуска браузера.',true);return;}
- try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');address.value=u.href;active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();beginNavigation(active,u.href);active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
+ try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();beginNavigation(active,u.href);active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
  catch(e){say(e.message,true)}
 }
-document.querySelector('#nav').onsubmit=e=>{e.preventDefault();go(address.value)};
+const tabNavigation=globalThis.DOMBrowserChrome.navigation;
 let embeddedHome='';
 if(window.parent!==window)try{
  const url=new URL(sessionStorage.getItem('dombrowser:integration-home'));
@@ -258,10 +259,11 @@ function showNative(url){
  globalThis.DOMBrowserChrome?.workspace.saveSwitch();
  location.replace(embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url);
 }
-document.querySelector('#demo').onclick=()=>{if(embeddedHome)return go(embeddedHome);if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');
-for(const name of ['back','forward','reload'])document.querySelector('#'+name).onclick=()=>{
+tabNavigation.bind((name,url)=>{
+ if(name==='navigate')return go(url);
+ if(name==='home'){if(embeddedHome)return go(embeddedHome);if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера');return}
  if(phase!=='client'||!active?.url)return;
  if(startPage?.visible()){active.home=false;startPage.hide();if(name==='back')return}
  const tab=active,h=tab.history;
@@ -271,7 +273,7 @@ for(const name of ['back','forward','reload'])document.querySelector('#'+name).o
   h.pending={index,until:Date.now()+10000};tab.lastRequested=undefined;
  }
  beginNavigation(tab,tab.url);tab.frame[name]();refreshNavigation(tab);
-};
+});
 async function releaseLocalScope(){
  // A positive Go ownership response is required before retiring this copy.
  await confirmRetirements(true);
@@ -665,18 +667,17 @@ async function serveLocalTools(browser,driver){
   if(phase!=='client'||committedReturnCoordinator)return;
   const reply={id:command.id};
   try{
-   if(command.name==='browser_tabs'){
-    const action=command.action||'list';
-    if(action==='close'&&tabs.length===1)throw Error();
-    driver.tabAction({action:({new:'create',select:'update'})[action]||action,tabId:Number(command.tabId),url:command.url,update:{active:true}});
-    reply.tabs=driver.tabs().map(t=>({id:String(t.tabId),active:t.active,title:t.title,url:t.url}));reply.active_tab=active.id;
-   }else if(command.name==='browser_navigate'){
-    await browser.dispatch(driver,command.name,{url:command.url});reply.status='applied';
+   if(command.name==='browser_tabs'||command.name==='browser_navigate'||tabNavigation.current()==='app'){
+    Object.assign(reply,await tabNavigation.command(command,cmd=>{
+     if(cmd.action==='close'&&tabs.length===1)throw Error();
+     return driver.tabAction({action:cmd.action==='new'?'create':'close',tabId:Number(cmd.tabId),url:cmd.url});
+    }));
    }else{
    const doc=active.element.contentDocument,url=currentURL().href;
    if(!doc?.body||doc.readyState==='loading')throw Error();
    const page=localDriver(browser,active.element);
-   if(command.name==='browser_snapshot'){
+   if(command.name==='browser_read')reply.text=browser.snapshot(doc).text;
+   else if(command.name==='browser_snapshot'){
     observation=page.snapshot({limit:500});
     while(observation.nextOffset!=null&&observation.nodes.length<5000){
      const next=page.snapshot({offset:observation.nextOffset,limit:500});
@@ -688,7 +689,7 @@ async function serveLocalTools(browser,driver){
     reply.nodes=localNodes(observation,browser.snapshot(doc).text);
    }else{
     if(!command.ref)observation=page.snapshot();
-    const result=await page.execute({...observation,name:command.name,operationId:command.operationId||command.id,args:{...command,name:command.find}});
+    const result=await page.execute({...observation,name:command.name,operationId:command.operationId||command.id,args:{...command.args,...command,name:command.find}});
     reply.status=result.status;
     if(!['applied','verified'].includes(result.status))reply.failed=true;
    }
@@ -739,7 +740,7 @@ function installWebMCP(){
    throw Error('Unsupported tab action');
   }};
  if(returnSourceSessionId)void serveLocalTools(api,driver);
- if(context)void api.register(context,driver).then(reg=>window.addEventListener('pagehide',()=>reg.dispose(),{once:true})).catch(e=>console.warn('WebMCP registration failed:',e.message));
+ if(context)void api.register(context,tabNavigation.driver(driver)).then(reg=>window.addEventListener('pagehide',()=>reg.dispose(),{once:true})).catch(e=>console.warn('WebMCP registration failed:',e.message));
 }
 function bounded(promise,ms,message){
  let timer;
