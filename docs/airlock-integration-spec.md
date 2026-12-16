@@ -4,6 +4,32 @@ Approved direction, 2026-12-16. Implementation and acceptance are separate. The
 identity/embedding experiment below gates the routing design, not the removal
 of the unwanted UI. This document is the handoff and acceptance contract.
 
+## Optional native provider pilot (2026-12-16)
+
+Airlock can run without the browser. One separately deployed DOMBrowser app
+registers the engine MCP resource; other apps register only the
+[Go client](../adapters/airlock-client/README.md) (`v0.1.0`). An administrator
+binds each consumer to that deployment after deploying it. `RegisterApp` is
+not an installer. A provider source or image change invalidated both pilot
+bindings until the new deployment was assessed and selected again.
+
+Native `CallTool` preserved both the calling application and initiating human.
+The provider maps those identities and a named account slot to an opaque
+handle and a separate random engine profile in PostgreSQL. Only the human can
+list their connections at `/connections` and open `/view?handle=…`. The
+application receives no raw engine control URL. The initial login must be able
+to open the provider as a top-level page because the Airlock relay expects a
+dashboard parent. The browser has no model or chat dependency.
+
+Two separate pilot apps using the same `primary` slot read the Lexis Voice
+sign-in form and the Google Trends trending page with different handles.
+The IANA test connection reopened `/domains` rather than its home page after
+the provider container was replaced. This proves provider persistence with
+the engine still running. It does not establish vendor login, cross-app
+account sharing, or automatic installation. The pilot uses an existing external
+engine; packaging Chromium inside this rootless Docker deployment still needs
+a supported execution environment. No Kubernetes deployment was tested.
+
 ## User experience and ownership
 
 See [DOMBrowser Connections](dombrowser-connections.md) for the proposed
@@ -21,8 +47,7 @@ independent of the nested Airlock HTML experiment below.
   and navigation operations as a third-party site. No second control protocol.
 - Each product owns its own private repo, domain logic, API client, prompts,
   authorized tools and optional HTML. The first is `airlock-lexisvoice`;
-  a second independent site is to be supplied by the owner. Its absence does
-  not block work on the first integration. No OpenUI, agent-generated screens,
+  the second pilot is Google Trends. No OpenUI, agent-generated screens,
   UI builder or new tool family for creating interfaces in this scope.
 
 ## One origin, ordinary routes

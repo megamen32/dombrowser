@@ -15,14 +15,23 @@ if err != nil { return err }
 page, err := browser.Snapshot(ctx, dombrowser.ReadInput{Handle: tab.Handle})
 ```
 
-Bind the `dombrowser` app slot to the exact installed deployment in Airlock
-settings, or use `air deploy --bind app:dombrowser=PROVIDER_RUNTIME_UUID`
-with the normal deployment options. Registration does not install an app or
-grant access. Use one provider deployment for all consumers. Do not register
-the underlying engine or pass profile keys or user IDs from the consumer.
+Deploy the consumer first. In Airlock settings, an administrator of both apps
+selects the installed DOMBrowser deployment for the `dombrowser` slot with user
+access. Run `air resources bindings --target production --json` and check
+`appDependency.ready` before calling it. Use the same provider for subsequent
+consumers. Registration neither installs an app nor grants access. Do not
+register the underlying engine or supply profile keys or user IDs.
+
+On the tested v0.15.0 stack, inline `deploy --bind` rejects application
+selections and the stock CLI does not expose `--provider-runtime` in its
+public flag list. Use Settings. A provider source or image change can require
+reassessment even if the tool signatures are identical. Check every consumer
+after a provider upgrade and review the new deployment before accepting it.
 
 Connections belong to the verified initiating human and consuming app. Use a
 different connection name for a second account. The human opens `tab.ViewerURL`
-with their Airlock account and needs access to the provider UI. Calls without
+with their Airlock account and needs access to the provider UI. Offer a direct
+link for first sign-in: Airlock's login frame expects the dashboard as its
+immediate parent, so a nested iframe alone cannot start login. Calls without
 a human initiator are refused. Re-read after an uncertain click; never replay
 it automatically. The client contains no browser process or credentials.
