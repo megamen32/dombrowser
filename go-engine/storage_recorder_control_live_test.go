@@ -7,6 +7,27 @@ import (
 	"time"
 )
 
+func TestBlankSandboxRecorderLive(t *testing.T) {
+	_, tab := controlledFrameTab(t)
+	// An opaque sandbox cannot read parent.document, even in a blank helper frame.
+	if _, err := tab.Evaluate(`(()=>{const f=document.createElement('iframe');f.sandbox='allow-scripts';document.body.appendChild(f);return true})()`); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := tab.returnStateDocuments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range docs {
+		if d.url == "about:blank" {
+			if got := lifecycleEval(t, tab, d, `document.__dombrowserRecorderController('state').owned`); string(got) != "false" {
+				t.Fatalf("blank helper started a nested recorder: %s", got)
+			}
+			return
+		}
+	}
+	t.Fatal("sandbox document missing")
+}
+
 func TestStorageReturnRecorderControlLive(t *testing.T) {
 	s, tab := controlledFrameTab(t)
 	awaitReturnFixtureIdle(t, s)

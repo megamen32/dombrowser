@@ -29,7 +29,9 @@ const recorderInit = `
  let token='', binding, stopRecorder=null, paused=false, busy=false, failed=false;
  let ownsRecorder=true;
  if(window.top!==window){
-  if(!globalThis.__dombrowserFrameDOM)ownsRecorder=false;
+  // rrweb probes native prototypes with blank iframes. In an opaque sandbox
+  // each probe would start its own recorder and recursively create more probes.
+  if(!globalThis.__dombrowserFrameDOM||location.href==='about:blank')ownsRecorder=false;
   else{try{if(window.parent.document)ownsRecorder=false}catch{}}
  }
  function epoch(){
