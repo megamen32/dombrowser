@@ -4,7 +4,7 @@
 
 **Status:** Accepted
 
-**Touches:** `engine/tab-strip.ts`, `engine/mode-picker.js`, `engine/widget.js`, `adapters/scramjet/viewer.js`, `adapters/airlock-client/embed.js`, `engine/tab-strip.test.mjs`, `adapters/airlock-client/embed.test.mjs`
+**Touches:** `engine/tab-strip.ts`, `engine/mode-picker.js`, `engine/widget.js`, `adapters/scramjet/viewer.js`, `adapters/airlock-client/embed.js`, `adapters/airlock-client/shell.html`, `go-engine/cmd/stage/local_tools.go`, `go-engine/cmd/stage/mcp.go`, `engine/tab-strip.test.mjs`, `adapters/airlock-client/embed.test.mjs`
 
 ## Decision
 
@@ -28,6 +28,15 @@ whether it can navigate. Only executors know how to load a document.
 - Keep app authentication in the host. Validate the sending window and origin
   on both ends. Never pass the app URL to a remote browser to simulate login.
   The cost is a small navigation contract for each host, not another browser.
+
+DOMBrowser owns both tabs, including the app. The container serves ordinary
+HTTP; the app tab's local executor loads `/app` in the authenticated origin.
+The shared tab model drives the human controls **and DOMBrowser MCP**. List,
+select, read, snapshot and input must address the same live document, using
+the existing Local command exchange and BezBrowser core. Reopening the URL
+in a second Chromium would read the login relay. Reading a hidden vendor tab
+or a separate copy of the form is not an acceptable fallback. This replaces
+0001's exclusion of the pinned document from agent tools.
 
 ## Acceptance
 

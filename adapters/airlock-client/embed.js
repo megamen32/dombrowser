@@ -15,6 +15,26 @@ const app = host?.parentElement.querySelector('[data-workspace-app]');
 const fallback = host?.parentElement.querySelector('[data-workspace-fallback]');
 const frame = document.getElementById('engine');
 
+let observation;
+async function localTool(command) {
+  const doc = app.contentDocument;
+  if (app.hidden || !doc?.body || doc.location.origin !== location.origin) throw Error('Inactive tab');
+  const page = BezBrowserWebMCP.connect({document:doc, sessionId:'workspace', tabId:'app',storage:sessionStorage});
+  const {name,id} = command;
+  if (name === 'browser_read') return {id,text:BezBrowserWebMCP.snapshot(doc).text};
+  if (name === 'browser_snapshot') {
+    observation = page.snapshot({limit:500});
+    const nodes = observation.nodes.map(({role,name,flags,ref,actions})=>({role,name,flags,...(actions.length?{ref}:{})}));
+    const text = BezBrowserWebMCP.snapshot(doc).text;
+    for (const name of text.split('\n').filter(Boolean)) nodes.push({role:'StaticText',name});
+    return {id,url:doc.location.href,title:doc.title,nodes,truncated:observation.nextOffset!=null};
+  }
+  const scope = command.ref ? observation : page.snapshot();
+  if (!scope) throw Error('Read the tab first');
+  const result = await page.execute({...scope,name,operationId:command.operationId||id,args:{...command,name:command.find}});
+  return {id,status:result.status};
+}
+
 function publishTab() {
   if (!frame) return;
   const win = app?.contentWindow;
@@ -50,7 +70,10 @@ function navigate(win, {action, url}) {
 
 addEventListener('message', event => {
   if (!frame || !fromEngine(frame, event)) return;
-  if (app?.contentWindow && event.data?.type === 'dombrowser.navigate') {
+  if (app?.contentWindow && event.data?.type === 'dombrowser.tool' && event.ports[0]) {
+    const port = event.ports[0], command = event.data.command;
+    localTool(command).then(reply=>port.postMessage(reply),()=>port.postMessage({id:command.id,failed:true})).finally(()=>port.close());
+  } else if (app?.contentWindow && event.data?.type === 'dombrowser.navigate') {
     navigate(app.contentWindow, event.data);
   } else if (event.data?.type === 'dombrowser.connections') {
     const dialog = document.getElementById('connections');

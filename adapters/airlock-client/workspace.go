@@ -39,6 +39,11 @@ type workspace struct {
 //go:embed embed.js
 var embedJS []byte
 
+//go:embed bezbrowser-webmcp.js
+var coreJS []byte
+
+var coreScript = fmt.Sprintf("bezbrowser.%x.js", sha256.Sum256(coreJS))
+
 var script = fmt.Sprintf("dombrowser.%x.js", sha256.Sum256(embedJS))
 
 //go:embed workspace.html
@@ -79,6 +84,7 @@ func RegisterWorkspace(app *agentsdk.Agent, resolve SiteResolver) {
 		AuthMode: agentsdk.MCPAuthToken, AuthInjection: agentsdk.AuthInjection{Type: agentsdk.AuthInjectBearer}, BindingMode: agentsdk.BindingShared})
 	w := workspace{engine.CallTool, resolve, accountStore(accounts.New(app.DB()))}
 	app.RegisterStaticAsset(&agentsdk.StaticAsset{Name: script, ContentType: "application/javascript", Data: embedJS})
+	app.RegisterStaticAsset(&agentsdk.StaticAsset{Name: coreScript, ContentType: "application/javascript", Data: coreJS})
 	app.RegisterRoute(&agentsdk.Route{Method: "GET", Path: "/browser", Handler: w.view, Access: agentsdk.AccessUser, Logging: agentsdk.LoggingOff, Description: "Open the current user's website tab"})
 	app.RegisterRoute(&agentsdk.Route{Method: "POST", Path: "/browser", Handler: w.selectAccount, Access: agentsdk.AccessUser, Logging: agentsdk.LoggingOff, Description: "Select a personal browser connection for this site"})
 	app.RegisterTool(tool.Typed[SiteQuery, Page]("read_site").Description("Read the current user's original website tab. Use the app's domain tools for structured data.").Execute(w.read).Build(), agentsdk.AccessUser)
@@ -143,7 +149,7 @@ func (w workspace) view(rw http.ResponseWriter, r *http.Request) error {
 		rw.WriteHeader(http.StatusBadGateway)
 	}
 	return viewer.Execute(rw, struct {
-		Script, Viewer string
+		Core, Script, Viewer string
 		Names          []string
-	}{script, tab.Viewer, a.Names})
+	}{coreScript, script, tab.Viewer, a.Names})
 }
