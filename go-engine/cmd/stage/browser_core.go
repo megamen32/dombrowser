@@ -23,6 +23,7 @@ type agentCursor struct {
 	Height      float64 `json:"height"`
 }
 type coreSnapshot struct {
+	Truncated  bool   `json:"truncated"`
 	DocumentID string `json:"documentId"`
 	Revision   int    `json:"revision"`
 	TabID      string `json:"tabId"`
@@ -31,12 +32,16 @@ type coreSnapshot struct {
 		Actions []string `json:"actions"`
 	} `json:"nodes"`
 }
+type coreReceipt struct {
+	request [32]byte
+	status  string
+}
 type coreState struct {
 	last       coreSnapshot
 	cursor     *agentCursor
 	generation uint64
 	until      time.Time
-	receipts   map[string]string
+	receipts   map[string]coreReceipt
 }
 
 func (c *coreState) visibleCursor(tab string, generation uint64, now time.Time) *agentCursor {
@@ -71,7 +76,20 @@ func (c *coreState) snapshot(ctx context.Context, tab *engine.Tab, id string) ([
 func (st *session) coreAction(ctx context.Context, name string, a toolArgs) (string, error) {
 	c := &st.core
 	tab := st.tabs[st.active]
-	if status, ok := c.receipts[a.OperationID]; ok {
+	args, ok := pageRequest(st.active, name, a)
+	if !ok {
+		return "", errors.New("unsupported BezBrowser arguments; use a current ref")
+	}
+	data, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	receipt := coreReceipt{request: sha256.Sum256(data), status: "unknown"}
+	if saved, ok := c.receipts[a.OperationID]; ok {
+		if saved.request != receipt.request {
+			return "blocked", errors.New("operation_id already used for a different request")
+		}
+		status := saved.status
 		if status == "verified" || status == "applied" {
 			return status, nil
 		}
@@ -85,10 +103,6 @@ func (st *session) coreAction(ctx context.Context, name string, a toolArgs) (str
 	if c.last.TabID != st.active {
 		return "", errors.New("stale tab; read browser_snapshot")
 	}
-	args, ok := pageRequest("", name, a)
-	if !ok {
-		return "", errors.New("unsupported BezBrowser arguments; use a current ref")
-	}
 	op := a.OperationID
 	if op == "" {
 		op = token()
@@ -97,13 +111,14 @@ func (st *session) coreAction(ctx context.Context, name string, a toolArgs) (str
 			return "", errors.New("session receipt limit reached")
 		}
 		if c.receipts == nil {
-			c.receipts = make(map[string]string)
+			c.receipts = make(map[string]coreReceipt)
 		}
-		c.receipts[op] = "unknown"
+		c.receipts[op] = receipt
 	}
 	status, err := st.dispatchCore(ctx, name, op, c.last, map[string]any{"ref": a.Ref, "name": a.Find, "role": a.Role, "text": args.Text, "clear": args.Clear, "submit": args.Submit, "key": args.Key, "direction": args.Direction, "pages": args.Pages})
 	if a.OperationID != "" {
-		c.receipts[op] = status
+		receipt.status = status
+		c.receipts[op] = receipt
 	}
 	return status, err
 }

@@ -124,6 +124,7 @@ func (s *stage) detachLocalProfile(id, owner string) (localProfileLease, error) 
 }
 
 type localReply struct {
+	Truncated bool      `json:"truncated,omitempty"`
 	ID        string    `json:"id"`
 	URL       string    `json:"url"`
 	Title     string    `json:"title"`
@@ -191,7 +192,7 @@ func (s *stage) localTool(ctx context.Context, name string, a toolArgs) (*mcp.Ca
 		}
 		all := filterAX(reply.Nodes, a.Query, a.Role)
 		page := paginate(all, a.Offset, a.Limit)
-		return result(map[string]any{"session_id": a.SessionID, "url": reply.URL, "title": reply.Title, "nodes": page, "ax": page, "total": len(all)}, compact(page)), nil
+		return result(map[string]any{"session_id": a.SessionID, "url": reply.URL, "title": reply.Title, "nodes": page, "ax": page, "total": len(all), "truncated": reply.Truncated}, compact(page)), nil
 	}
 }
 

@@ -34,6 +34,26 @@ test('Local chat types, toggles real and custom controls and shows the action cu
   assert.deepEqual(result,['Продажа Lexis Voice',1,true,'true',1,4,2,false]);
  }finally{await browser.close()}
 });
+test('a live media track keeps Local ownership even after the signalling socket closes',()=>{
+ const detect=vm.runInNewContext(`(localSockets,active)=>{${source.slice(source.indexOf('function hasLiveSource('),source.indexOf('async function transfer(mode)'))}return hasLiveSource()}`);
+ for(const [size,streams,want] of [[1,[],true],[0,[null,{active:true}],true],[0,[{active:false}],false],[0,[],false]]){
+  const media=streams.map(srcObject=>({srcObject}));
+  assert.equal(detect({size},{element:{contentDocument:{querySelectorAll:()=>media}}}),want);
+ }
+});
+test('Local MCP can navigate a newly created blank tab before its first document loads',async()=>{
+ const replies=[],commands=['browser_tabs','browser_navigate'];
+ const context={phase:'client',active:{id:'2',element:{}},tabs:[{},{}],committedReturnCoordinator:null,
+  currentURL(){throw Error('blank')},async api(path,{reply}={}){
+   if(reply){replies.push(reply);return}
+   if(!commands.length){context.phase='done';return {json:()=>({})}}
+   return {json:()=>({id:String(commands.length),name:commands.shift(),url:'https://example.org/'})};
+  }};
+ vm.runInNewContext(source.slice(source.indexOf('function localNodes('),source.indexOf('function installWebMCP(')),context);
+ let destination;
+ await context.serveLocalTools({dispatch:(_,name,args)=>{destination=args.url}},{tabs:()=>[{tabId:2,active:true}],tabAction:()=>{}});
+ assert.equal(replies[0].active_tab,'2');assert.equal(destination,'https://example.org/');assert.equal(replies[1].status,'applied');
+});
 test('Local MCP uses the active document and refuses a replaced target',async()=>{
  let el={},clicks=0;
  const replies=[],commands=['browser_snapshot','browser_snapshot','browser_click','browser_snapshot','browser_click'];

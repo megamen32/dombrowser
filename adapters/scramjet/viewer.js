@@ -209,7 +209,7 @@ const transport={ready:true,async init(){},
    if(connected)return message(event.data);
    const hello=JSON.parse(event.data);connected=true;open(hello.protocol,'');
   };
-  ws.onclose=event=>{localSockets.delete(ws);if(!localSockets.size&&liveStop)restoreLiveSource();if(!connected)onerror('WebSocket handshake failed');else close(event.code,event.reason)};
+  ws.onclose=event=>{localSockets.delete(ws);if(liveStop&&!hasLiveSource())restoreLiveSource();if(!connected)onerror('WebSocket handshake failed');else close(event.code,event.reason)};
   return [data=>ws.send(data),(code,reason)=>ws.close(code,reason)];
  },
  async request(url,method,body,requestHeaders,signal){
@@ -434,8 +434,12 @@ async function transferCommitted(mode){
   say('Журнал и резервные данные сохранены. '+(error.message||'Окончательные данные ещё сохраняются.'),true);
  }
 }
+function hasLiveSource(){
+ const media=active?.element.contentDocument?.querySelectorAll('audio,video')||[];
+ return localSockets.size>0||Array.from(media).some(el=>el.srcObject?.active===true);
+}
 async function transfer(mode){
- if(localSockets.size){await presentLive(mode);return;}
+ if(hasLiveSource()){await presentLive(mode);return;}
  if(committedReturnCoordinator){say('Завершается восстановление страницы. Повторите переключение через несколько секунд.',true);return;}
  if(!modeAllowed(mode)||!modeAllowed('scramjet')){say('Этот режим отключён в приложении.',true);return;}
  if(committedStorageTransferVersion===1)return transferCommitted(mode);
@@ -609,7 +613,7 @@ async function presentLive(mode){
  if(phase!=='client'||!active||!modeAllowed(mode)||committedReturnCoordinator)return;
  if(!returnSourceSessionId){say('Активное соединение остаётся на устройстве.',true);return}
  const {presentationRoute,startPresentation}=await import('/live-presentation.mjs');
- if(presentationRoute(mode,localSockets.size)!=='mirror'||phase!=='client')return;
+ if(presentationRoute(mode,hasLiveSource())!=='mirror'||phase!=='client')return;
  restoreLiveSource();
  (mode==='dom'?domButton:display).setAttribute('aria-busy','true');
  liveStop=startPresentation({source:active.element,root,mode,request:api,
@@ -645,14 +649,7 @@ async function serveLocalTools(browser,driver){
   if(phase!=='client'||committedReturnCoordinator)return;
   const reply={id:command.id};
   try{
-   const doc=active.element.contentDocument,url=currentURL().href;
-   if(!doc?.body||doc.readyState==='loading')throw Error();
-   const page=localDriver(browser,active.element);
-   if(command.name==='browser_snapshot'){
-    observation=page.snapshot({limit:500});
-    reply.url=url;reply.title=observation.title;
-    reply.nodes=localNodes(observation,browser.snapshot(doc).text);
-   }else if(command.name==='browser_tabs'){
+   if(command.name==='browser_tabs'){
     const action=command.action||'list';
     if(action==='close'&&tabs.length===1)throw Error();
     driver.tabAction({action:({new:'create',select:'update'})[action]||action,tabId:Number(command.tabId),url:command.url,update:{active:true}});
@@ -660,10 +657,25 @@ async function serveLocalTools(browser,driver){
    }else if(command.name==='browser_navigate'){
     await browser.dispatch(driver,command.name,{url:command.url});reply.status='applied';
    }else{
+   const doc=active.element.contentDocument,url=currentURL().href;
+   if(!doc?.body||doc.readyState==='loading')throw Error();
+   const page=localDriver(browser,active.element);
+   if(command.name==='browser_snapshot'){
+    observation=page.snapshot({limit:500});
+    while(observation.nextOffset!=null&&observation.nodes.length<5000){
+     const next=page.snapshot({offset:observation.nextOffset,limit:500});
+     if(next.revision!==observation.revision)throw Error('Document changed');
+     observation.nodes.push(...next.nodes);observation.nextOffset=next.nextOffset;
+    }
+    reply.truncated=observation.nextOffset!=null;
+    reply.url=url;reply.title=observation.title;
+    reply.nodes=localNodes(observation,browser.snapshot(doc).text);
+   }else{
     if(!command.ref)observation=page.snapshot();
     const result=await page.execute({...observation,name:command.name,operationId:command.operationId||command.id,args:{...command,name:command.find}});
     reply.status=result.status;
     if(!['applied','verified'].includes(result.status))reply.failed=true;
+   }
    }
   }catch{reply.failed=true}
   try{await api('/local-tool',{reply})}catch{ /* Never retry an action after a lost reply. */ }
@@ -679,11 +691,18 @@ function installWebMCP(){
   const tab=find(id),u=new URL(url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Expected HTTP(S) URL');
   selectTab(tab);go(u.href);return {ok:true,tabId:id,url:u.href,accepted:true};
  }
- const driver={tabs:list,navigate,document:id=>{const tab=find(id);if(tab!==active)throw Error('Select the tab first');return tab.element.contentDocument},
-  async action(id,doc,op,args){
-   const frame=find(id).element;if(frame.contentDocument!==doc)throw Error('Document changed');
+ const observations=new WeakMap();
+ const driver={tabs:list,navigate,
+  async remote(id,name,args){
+   const tab=find(id);if(tab!==active)throw Error('Select the tab first');
+   const frame=tab.element,doc=frame.contentDocument;if(!doc?.body)throw Error('Document not ready');
    const page=localDriver(api,frame);
-   const r=await page.execute({...page.snapshot(),operationId:crypto.randomUUID(),name:'browser_'+op,args});
+   if(name==='browser_snapshot'){
+    observations.set(tab,page.snapshot());
+    return {tabId:id,url:tab.url,...api.snapshot(doc)};
+   }
+   const observed=observations.get(tab)??page.snapshot();
+   const r=await page.execute({...observed,operationId:crypto.randomUUID(),name,args});
    return {ok:['applied','verified'].includes(r.status),status:r.status};
   },
   tabAction(args){

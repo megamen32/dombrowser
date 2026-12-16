@@ -368,6 +368,7 @@ func observation(id string, st *session, a toolArgs) (*mcp.CallToolResult, error
 		v["driver"] = "BezBrowser"
 		if v["url"] != "about:blank" {
 			all, err = st.core.snapshot(context.Background(), tab, st.active)
+			v["truncated"] = st.core.last.Truncated
 		}
 	} else {
 		all, err = lines(tab)

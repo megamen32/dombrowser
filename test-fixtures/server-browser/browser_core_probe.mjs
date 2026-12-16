@@ -87,6 +87,20 @@ try{
  }
  await page.reload();await field.waitFor();assert.equal(await field.inputValue(),'BezBrowser');
  console.log('PASS six DOM/Screen switches, native arrow in JPEG, one projection, reconnect retained form');
+ await call('browser_eval',{session_id,expression:`(()=>{for(let i=0;i<510;i++){const b=document.createElement('button');b.textContent='Late '+i;document.body.append(b)}return true})()`});
+ const late=await call('browser_snapshot',{session_id,query:'Late 509'});
+ assert.equal(late.nodes.length,1,'controls beyond first observation page');
+ await assert.rejects(call('browser_type',{...command,text:'another command'}),/operation_id/);
+ assert.equal((await call('browser_type',command)).status,'verified');
+ assert.equal((await call('browser_key',{session_id,find:'Поиск',key:'End'})).status,'applied');
+ assert.equal((await call('browser_scroll',{session_id,ref:late.nodes[0].ref})).status,'applied');
+ assert.equal((await call('browser_eval',{session_id,expression:'window.scrollY>0'})).value,true);
+ const added=await call('browser_tabs',{session_id,action:'new'});
+ assert.equal(added.tabs.length,2);
+ await call('browser_navigate',{session_id,go:'reload'});
+ await call('browser_tabs',{session_id,action:'close',tab_id:added.active_tab});
+ assert.equal((await call('browser_tabs',{session_id})).tabs.length,1);
+ console.log('PASS paged controls, receipt conflict, native key, scroll, tabs and navigation');
  await call('browser_tabs',{session_id,action:'close_session'});
 }finally{
  await browser?.close();await cli.close();proc.kill('SIGTERM');await exit;await rm(dir,{recursive:true,force:true});

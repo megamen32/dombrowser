@@ -122,6 +122,32 @@ profile directory.
 Routes: authenticated `GET /health`, `POST /rpc` and `POST /events`
 (SSE). See [Airlock adapter instructions](adapters/airlock/README.md).
 
+## Shared browser core (Go and Scramjet)
+
+The viewer embeds [BezBrowser v1.0.1](https://github.com/megamen32/bezbrowser/tree/2a0bbde/packages/browser-core/v1).
+To update it, review the digest in `scripts/vendor-browser-core.mjs`, then pass the upstream
+`packages/browser-core/v1/bezbrowser.js` path to that script. Running without a path verifies the pin.
+Build the split extension from the matching BezBrowser checkout with
+`node scripts/context-extension.mjs /absolute/new-directory`. Set `DOMBROWSER_CONTEXT_EXTENSION`
+on the Go service to that directory, without the legacy single-session extension. Rebuild and
+ship the viewer HTML, Local HTML, and `/viewer.js` together. Roll back those assets, the worker
+directory and the two service versions together. Keep the existing profile and journal paths.
+
+With this driver, take a fresh snapshot after a page or control changes. Refs identify controls
+in one document and tab. Snapshots omit field values, collect at most 5,000 controls before
+host filtering, and indicate truncation. Use `ref` for Local. Native input supports a single
+left click, type, single select, a single key or viewport scroll. A scroll with a ref brings
+the target into view. Pass a unique `operation_id` for these actions and reuse it only for the
+same command. An uncertain reply is not permission to repeat a write. Navigation and tabs
+belong to the host. Local uses synthetic input and requires the owning viewer to be open.
+During a Local socket or active media stream, switching views projects the original document.
+An unsaved form can prevent a storage transfer; the current owner retains it.
+
+Run `node test-fixtures/server-browser/browser_core_probe.mjs` at the repository root with
+`CHROME_BIN`, `DOMBROWSER_TEST_BINARY`, `DOMBROWSER_TEST_ASSETS` and the extension path set.
+It uses an isolated server, checks both MCP entry points, cursor coordinates and pixels,
+six view changes, reconnect, late controls, receipts, keys, scrolling and tab lifecycle.
+
 ## Verification
 
 Run `cd engine && npm test` with Chrome and the sandbox available (as an
