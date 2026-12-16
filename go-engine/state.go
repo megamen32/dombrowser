@@ -592,7 +592,7 @@ func (t *Tab) CanReturnToClient(versions ...int) (bool, error) {
 			return err
 		}
 		for _, v := range targets.TargetInfos {
-			if v.BrowserContextID == s.id && (v.Type == "service_worker" || v.Type == "shared_worker") {
+			if v.BrowserContextID == s.id && !s.pages.ownsWorker(v) && (v.Type == "service_worker" || v.Type == "shared_worker") {
 				return nil
 			}
 		}

@@ -173,6 +173,8 @@ type canonicalPixels struct {
 	Full     bool              `json:"full"`
 }
 type canonicalFrame struct {
+	BrowserCore        bool              `json:"browser_core,omitempty"`
+	AgentCursor        *agentCursor      `json:"agent_cursor,omitempty"`
 	AllowedModes       []string          `json:"allowedModes"`
 	SessionID          string            `json:"session_id"`
 	Generation         uint64            `json:"generation"`
@@ -268,6 +270,7 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 	port := viewPort{info.Width, info.Height}
 	f = canonicalFrame{AllowedModes: st.allowedModes(), SessionID: id, Generation: v.generation, URL: info.URL, Cursor: v.base + b.Cursor, Reset: reset, Events: b.Events, More: b.More, ActiveTab: st.active, Tabs: tabs, Viewport: port, Pixels: canonicalPixels{Regions: []canonicalRegion{}, Viewport: port}, DisplayRevision: v.displayRevision, ResourceOrigin: origin}
 	f.TabPolicy = st.browser.ViewerTabPolicy()
+	f.BrowserCore = t.HasContextWorker()
 	f.NativeMedia = s.engine.NativeMediaEnabled()
 	f.MicrophoneRequests = t.MicrophoneRequests()
 	f.ResourceRevision = t.ResourceRevision()
@@ -280,6 +283,7 @@ func (s *stage) batch(id string, st *session, after *int, origin string) (canoni
 		return f, err
 	}
 	if !fullPixels {
+		f.AgentCursor = st.core.visibleCursor(st.active, b.Generation, time.Now())
 		// Draw only the real graphical regions on top of the DOM mirror.
 		regions, err := t.PixelRegions()
 		if err == nil {
@@ -595,6 +599,11 @@ func (st *session) viewAction(id string, a viewArgs) (map[string]any, error) {
 	reply := map[string]any{"ok": true, "session_id": id, "generation": v.generation}
 	var err error
 	switch a.Action {
+	case "webmcp":
+		if !t.HasContextWorker() || a.ExpectedTab != st.active {
+			return nil, errors.New("WebMCP tab unavailable")
+		}
+		return st.webAction(a.Value)
 	case "tab_policy":
 		if err := st.browser.SetViewerTabPolicy(a.Value); err != nil {
 			return nil, err

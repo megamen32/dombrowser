@@ -30,6 +30,7 @@ unset DOM_GO_TEST_BINARY DOM_GO_TEST_ASSETS STAGE_BINARY STAGE_URL
 unset DOMBROWSER_ENABLE_SCRAMJET DOMBROWSER_ENABLE_DOM DOMBROWSER_ENABLE_SCREEN DOMBROWSER_PUBLIC_LAUNCH
 
 npm run check:cookie-bridge --prefix adapters/scramjet
+node scripts/vendor-browser-core.mjs
 
 assets="$(mktemp -d "${TMPDIR:-/tmp}/dombrowser-check-assets.XXXXXX")"
 trap 'rm -rf -- "$assets"' EXIT

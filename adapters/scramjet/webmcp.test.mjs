@@ -105,7 +105,23 @@ test('native Chrome WebMCP and roundtrip handoff restore cookies and storage wit
   const typed=await invoke(page,'browser_type',{tabId,selector:'#input',text:'local text',clear:true});assert.equal(typed.ok,true,JSON.stringify(typed));
   await page.frameLocator('#page').locator('#typed').filter({hasText:'local text'}).waitFor({timeout:8000});
   console.log('PASS native WebMCP: seven tools, Scramjet snapshot, click, type');
-  if(process.env.SCRAMJET_LOCAL_ACTIONS_ONLY==='1')return;
+  if(process.env.SCRAMJET_LOCAL_ACTIONS_ONLY==='1'){
+   const field=page.frameLocator('#page').locator('#input');
+   await invoke(page,'browser_snapshot',{tabId});
+   await field.evaluate(el=>el.replaceWith(el.cloneNode(true)));
+   const stale=await invoke(page,'browser_type',{tabId,selector:'#input',text:'wrong'});
+   assert.equal(stale.status,'stale');assert.notEqual(await field.inputValue(),'wrong');
+   await page.locator('#page').evaluate(el=>{el.style.transformOrigin='0 0';el.style.transform='scale(0.75)'});
+   await field.evaluate(el=>{el.style.marginTop='150vh';el.addEventListener('keydown',e=>el.dataset.last=e.key)});
+   await invoke(page,'browser_snapshot',{tabId});
+   assert.equal((await invoke(page,'browser_scroll',{tabId,selector:'#input'})).ok,true);
+   assert.equal((await invoke(page,'browser_key',{tabId,selector:'#input',key:'End'})).ok,true);
+   assert.equal(await field.getAttribute('data-last'),'End');
+   await page.waitForFunction(()=>document[Symbol.for('bezbrowser.actionCursor')]?.frame===undefined);
+   const box=await field.boundingBox(),[x,y]=await page.evaluate(()=>{const s=document[Symbol.for('bezbrowser.actionCursor')];return [s.x,s.y]});
+   assert.ok(x>=box.x&&x<=box.x+box.width&&y>=box.y&&y<=box.y+box.height,JSON.stringify({box,x,y}));
+   console.log('PASS Local stale selector, scroll and key with a scaled cursor');return;
+  }
   await page.locator('#tabs-hide').click();
   assert.equal(await page.locator('#tabbar').isVisible(),false);
   await page.locator('#mode-toggle').click();

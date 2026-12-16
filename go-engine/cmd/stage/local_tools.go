@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"time"
+	"unicode/utf8"
 
+	engine "github.com/megamen32/dombrowser/go-engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,22 +30,65 @@ func recoveredProfiles(records map[string]transferRecord, now time.Time) map[str
 }
 
 type localCommand struct {
-	ID     string `json:"id,omitempty"`
-	Name   string `json:"name,omitempty"`
-	Ref    string `json:"ref,omitempty"`
-	Text   string `json:"text,omitempty"`
-	Clear  bool   `json:"clear,omitempty"`
-	Submit bool   `json:"submit,omitempty"`
+	Find        string  `json:"find,omitempty"`
+	Role        string  `json:"role,omitempty"`
+	ID          string  `json:"id,omitempty"`
+	Name        string  `json:"name,omitempty"`
+	Ref         string  `json:"ref,omitempty"`
+	Text        string  `json:"text"`
+	Clear       bool    `json:"clear"`
+	Submit      bool    `json:"submit,omitempty"`
+	Key         string  `json:"key,omitempty"`
+	Direction   string  `json:"direction,omitempty"`
+	Pages       float64 `json:"pages,omitempty"`
+	URL         string  `json:"url,omitempty"`
+	Action      string  `json:"action,omitempty"`
+	TabID       string  `json:"tabId,omitempty"`
+	OperationID string  `json:"operationId,omitempty"`
 }
 
 func localRequest(id, name string, a toolArgs) (localCommand, bool) {
-	cmd := localCommand{ID: id, Name: name, Ref: a.Ref}
+	if a.Find != "" {
+		return localCommand{}, false
+	}
+	return pageRequest(id, name, a)
+}
+func pageRequest(id, name string, a toolArgs) (localCommand, bool) {
+	cmd := localCommand{ID: id, Name: name, Ref: a.Ref, OperationID: a.OperationID, Find: a.Find, Role: a.Role}
+	if len(a.OperationID) > 160 {
+		return localCommand{}, false
+	}
 	switch name {
 	case "browser_type":
 		cmd.Text, cmd.Clear, cmd.Submit = a.Text, a.Clear == nil || *a.Clear, a.Submit
-		return cmd, a.Ref != "" && a.Find == "" && len(a.Text) <= 4096*4
+		return cmd, (a.Ref != "" || a.Find != "") && utf8.RuneCountInString(a.Text) <= 4096
+	case "browser_key":
+		cmd.Key = a.Key
+		return cmd, a.Key != "" && len(a.Key) <= 64 && a.Repeat >= 0 && a.Repeat <= 1
+	case "browser_scroll":
+		cmd.Direction, cmd.Pages = a.Direction, a.Pages
+		if cmd.Direction == "" {
+			cmd.Direction = "down"
+		}
+		if cmd.Pages == 0 {
+			cmd.Pages = 1
+		}
+		return cmd, a.Pages >= 0 && a.Pages <= 50 && (a.Direction == "" || a.Direction == "down" || a.Direction == "up" || a.Direction == "left" || a.Direction == "right")
+	case "browser_navigate":
+		cmd.URL = a.URL
+		return cmd, a.Go == "" && engine.ValidatePublicURL(a.URL) == nil
+	case "browser_tabs":
+		cmd.Action, cmd.TabID, cmd.URL = a.Action, a.TabID, a.URL
+		switch a.Action {
+		case "", "list":
+			return cmd, true
+		case "select", "close":
+			return cmd, a.TabID != ""
+		case "new":
+			return cmd, a.URL == "" || engine.ValidatePublicURL(a.URL) == nil
+		}
 	case "browser_click":
-		return cmd, a.Ref != "" && !a.Double && (a.Button == "" || a.Button == "left") && a.X == nil && a.Y == nil
+		return cmd, (a.Ref != "" || a.Find != "") && !a.Double && (a.Button == "" || a.Button == "left") && a.X == nil && a.Y == nil
 	case "browser_snapshot":
 		return cmd, a.View == "" || a.View == "ax"
 	}
@@ -79,11 +124,15 @@ func (s *stage) detachLocalProfile(id, owner string) (localProfileLease, error) 
 }
 
 type localReply struct {
-	ID     string   `json:"id"`
-	URL    string   `json:"url"`
-	Title  string   `json:"title"`
-	Nodes  []axLine `json:"nodes"`
-	Failed bool     `json:"failed"`
+	Truncated bool      `json:"truncated,omitempty"`
+	ID        string    `json:"id"`
+	URL       string    `json:"url"`
+	Title     string    `json:"title"`
+	Nodes     []axLine  `json:"nodes"`
+	Failed    bool      `json:"failed"`
+	Status    string    `json:"status,omitempty"`
+	Tabs      []viewTab `json:"tabs,omitempty"`
+	ActiveTab string    `json:"active_tab,omitempty"`
 }
 type localCall struct {
 	command localCommand
@@ -128,18 +177,22 @@ func (s *stage) localTool(ctx context.Context, name string, a toolArgs) (*mcp.Ca
 	case <-time.After(8 * time.Second):
 		return nil, errLocalUnavailable
 	case reply := <-call.reply:
+		if reply.Status != "" && reply.Status != "applied" && reply.Status != "verified" {
+			return nil, errors.New("Local browser action: " + reply.Status)
+		}
 		if reply.Failed {
 			return nil, errLocalUnavailable
 		}
-		if name == "browser_click" {
-			return result(map[string]any{"clicked": true}, "clicked"), nil
+		if name == "browser_tabs" {
+			return result(map[string]any{"tabs": reply.Tabs, "active_tab": reply.ActiveTab}, "tabs"), nil
 		}
-		if name == "browser_type" {
-			return result(map[string]any{"typed": true}, "typed"), nil
+		if name != "browser_snapshot" {
+			verb := map[string]string{"browser_click": "clicked", "browser_type": "typed", "browser_key": "pressed", "browser_scroll": "scrolled", "browser_navigate": "navigated"}[name]
+			return result(map[string]any{verb: true, "status": reply.Status}, verb), nil
 		}
 		all := filterAX(reply.Nodes, a.Query, a.Role)
 		page := paginate(all, a.Offset, a.Limit)
-		return result(map[string]any{"session_id": a.SessionID, "url": reply.URL, "title": reply.Title, "nodes": page, "ax": page, "total": len(all)}, compact(page)), nil
+		return result(map[string]any{"session_id": a.SessionID, "url": reply.URL, "title": reply.Title, "nodes": page, "ax": page, "total": len(all), "truncated": reply.Truncated}, compact(page)), nil
 	}
 }
 

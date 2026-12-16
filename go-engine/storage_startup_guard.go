@@ -144,6 +144,22 @@ func (g *pageGuard) observeFrameStartup(s *Session, parent *frameTarget, event *
 
 func (g *pageGuard) observeWorkerStartup(event *target.EventAttachedToTarget, parent *frameTarget) {
 	info := event.TargetInfo
+	if g.ownsWorker(info) {
+		// Keep the browser's attachment for the lifetime of the private worker.
+		// It has no site timers or network; the session lock fences input.
+		if parent == nil {
+			go func() {
+				ctx, done := context.WithTimeout(g.root, timeout)
+				defer done()
+				if g.bootstrap.call(ctx, event.SessionID, "Runtime.runIfWaitingForDebugger", cdp.Empty{}, nil) != nil {
+					g.reject(event)
+				}
+			}()
+		} else {
+			go g.resumeWorkerStartup(&storageStartupSession{event: event, parent: parent})
+		}
+		return
+	}
 	g.mu.Lock()
 	start := g.startups[info.TargetID]
 	if start == nil {

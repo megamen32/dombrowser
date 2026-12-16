@@ -37,6 +37,9 @@ func liveStage(t *testing.T) *httptest.Server {
 	html := read(filepath.Join("..", "..", "..", "engine", "fixture.html"))
 	next := read(filepath.Join("..", "..", "..", "engine", "next.html"))
 	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(next)}
+	if path := os.Getenv("BEZ_CONTEXT_TEST"); path != "" {
+		opts = append(opts, engine.WithContextWorker(path))
+	}
 	canonicalAssets := os.Getenv("CANONICAL_ASSETS")
 	if canonicalAssets != "" {
 		opts = append(opts, engine.WithPixelGeometry(read(filepath.Join(canonicalAssets, "pixel-geometry.js"))))
@@ -96,6 +99,13 @@ func TestMCPBrowserLive(t *testing.T) {
 	id := opened.ID
 	defer conn.CallTool(context.Background(), &mcp.CallToolParams{Name: "browser_tabs", Arguments: map[string]any{"session_id": id, "action": "close_session"}})
 	call("browser_type", map[string]any{"session_id": id, "find": "Поиск", "role": "textbox", "text": "Go MCP migration"})
+	if os.Getenv("BEZ_CONTEXT_TEST") != "" {
+		frame := call("browser_snapshot", map[string]any{"session_id": id, "view": "dom"})
+		b, _ := json.Marshal(frame.Meta["mirror"])
+		if !bytes.Contains(b, []byte(`"agent_cursor"`)) || !bytes.Contains(b, []byte(`"action":"type"`)) {
+			t.Fatal("missing BezBrowser cursor in DOM stream")
+		}
+	}
 	call("browser_click", map[string]any{"session_id": id, "find": "Выполнить", "role": "button"})
 	r = call("browser_read", map[string]any{"session_id": id})
 	b, _ := json.Marshal(r.StructuredContent)

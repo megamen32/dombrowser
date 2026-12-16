@@ -27,7 +27,7 @@ function assemble(host,threeModes=false,{allowedModes=configuredModes(),canonica
  .replace('/* VIEWER_STYLE */',()=>read('viewer-style.css'))
  .replace('/* RRWEB_BUNDLE */',()=>escapeScript(read('node_modules/rrweb/dist/rrweb.umd.min.cjs')))
  .replace('/* DOM_INPUT_SYNC */',()=>escapeScript(read('input-sync.js')))
- .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> policyScript()+navigationScript()+(threeModes?homeScript()+modePickerScript()+webmcpScript():'')+'<script>'+escapeScript(read('widget.js'))+'</script>')
+ .replace('<script>/* DOM_MIRROR_VIEW */</script>',()=> policyScript()+navigationScript()+(threeModes?homeScript()+modePickerScript():'')+webmcpScript()+'<script>'+escapeScript(read('widget.js'))+'</script>')
  .replace('<script>/* DOM_LIVE_HOST */</script>',()=>host?'<script>'+escapeScript(host)+'</script>':'');
 }
 // Packaged assets negotiate the startup policy from native hello/batches.
@@ -55,7 +55,7 @@ export function buildLiveViewer(threeModes=false,options){
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
-  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','dev-console.js','widget.js'].map(read).join('\n;\n');
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','dev-console.js','vendor/bezbrowser-webmcp.js','widget.js'].map(read).join('\n;\n');
   const css=read('viewer-style.css');
   const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
   const js=asset('js',script),style=asset('css',css);

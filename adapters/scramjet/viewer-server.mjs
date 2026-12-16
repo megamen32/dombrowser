@@ -725,7 +725,8 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   if(host!==clientHost)return json(res,404,{error:'Unknown host'});
   if(localEnabled&&goBackend&&path==='/live-view'&&req.method==='POST'){
    const s=auth(req),data=await body(req,1024*1024);
-   if(!s||s.phase!=='client'||!s.sockets?.size||s.handoff||s.painting||s.instance!==req.headers['x-client-instance']||s.committedReturn?.nativeReceipt?.transfer_phase!=='acknowledged')return json(res,409,{error:'Live source unavailable'});
+   // A live WebRTC stream can outlive its signalling socket. The acknowledged owner lease authorizes rendering.
+   if(!s||s.phase!=='client'||s.handoff||s.painting||s.instance!==req.headers['x-client-instance']||s.committedReturn?.nativeReceipt?.transfer_phase!=='acknowledged')return json(res,409,{error:'Live source unavailable'});
    s.painting=true;
    try{return json(res,200,await goBackend.liveView(s.serverId,createHash('sha256').update(s.token).digest('hex'),data))}
    finally{s.painting=false}

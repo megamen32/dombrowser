@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,6 +18,42 @@ func TestRecoveredProfiles(t *testing.T) {
 	records["forward"] = transferRecord{Direction: "to-go", DestinationActivated: true, Binding: r.Binding}
 	if len(recoveredProfiles(records, now)) != 0 {
 		t.Fatal("resurrected a retired Local owner")
+	}
+}
+
+func TestPageActionProtocol(t *testing.T) {
+	now := time.Unix(40, 0)
+	c := coreState{cursor: &agentCursor{TabID: "mine"}, generation: 3, until: now.Add(time.Minute)}
+	for _, tc := range []struct {
+		tab        string
+		generation uint64
+		elapsed    time.Duration
+		visible    bool
+	}{{"mine", 3, 0, true}, {"mine", 2, 0, false}, {"other", 3, 0, false}, {"mine", 3, time.Minute, false}} {
+		if (c.visibleCursor(tc.tab, tc.generation, now.Add(tc.elapsed)) != nil) != tc.visible {
+			t.Fatal("stale cursor", tc)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		args    toolArgs
+		allowed bool
+	}{
+		{"browser_key", toolArgs{Key: "Enter", Ref: "r"}, true}, {"browser_key", toolArgs{Ref: "r"}, false},
+		{"browser_scroll", toolArgs{Ref: "r"}, true}, {"browser_scroll", toolArgs{Direction: "down"}, true},
+		{"browser_tabs", toolArgs{Action: "list"}, true}, {"browser_tabs", toolArgs{Action: "close_session"}, false},
+		{"browser_navigate", toolArgs{URL: "https://example.com/"}, true}, {"browser_navigate", toolArgs{URL: "javascript:alert()"}, false},
+		{"browser_type", toolArgs{Ref: "r", Text: strings.Repeat("🤝", 4096)}, true}, {"browser_type", toolArgs{Ref: "r", Text: strings.Repeat("x", 4097)}, false},
+	} {
+		if _, ok := localRequest("request", tc.name, tc.args); ok != tc.allowed {
+			t.Errorf("%s: %v", tc.name, ok)
+		}
+	}
+	clear := false
+	cmd, _ := localRequest("id", "browser_type", toolArgs{Ref: "r", Clear: &clear})
+	raw, _ := json.Marshal(cmd)
+	if !strings.Contains(string(raw), `"text":""`) || !strings.Contains(string(raw), `"clear":false`) {
+		t.Fatalf("omitted empty text or false clear: %s", raw)
 	}
 }
 

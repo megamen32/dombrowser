@@ -20,6 +20,7 @@ import (
 )
 
 type toolArgs struct {
+	OperationID string `json:"operation_id,omitempty"`
 	Connection  string `json:"connection,omitempty"`
 	grants      connections
 	viewGrant   string
@@ -361,7 +362,17 @@ func observation(id string, st *session, a toolArgs) (*mcp.CallToolResult, error
 	if a.Observe == "none" {
 		return result(v, "ok"), nil
 	}
-	all, err := lines(tab)
+	var all []axLine
+	var err error
+	if tab.HasContextWorker() {
+		v["driver"] = "BezBrowser"
+		if v["url"] != "about:blank" {
+			all, err = st.core.snapshot(context.Background(), tab, st.active)
+			v["truncated"] = st.core.last.Truncated
+		}
+	} else {
+		all, err = lines(tab)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +467,7 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	if name == "browser_wait" {
 		return s.waitTool(ctx, a)
 	}
-	if a.boundSite == "" && a.SessionID != "" && (name == "browser_snapshot" || name == "browser_click" || name == "browser_type") {
+	if a.boundSite == "" && a.SessionID != "" && (name == "browser_snapshot" || name == "browser_click" || name == "browser_type" || name == "browser_key" || name == "browser_scroll" || name == "browser_navigate" || name == "browser_tabs") {
 		if v, err := s.localTool(ctx, name, a); v != nil || err != nil {
 			return v, err
 		}
@@ -554,6 +565,23 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 	}
 	if a.Observe == "" && name != "browser_snapshot" && name != "browser_read" && name != "browser_eval" && name != "browser_screenshot" {
 		a.Observe = "diff"
+	}
+	if tab.HasContextWorker() {
+		switch name {
+		case "browser_click", "browser_type", "browser_key", "browser_scroll":
+			status, err := st.coreAction(ctx, name, a)
+			if err != nil {
+				return nil, err
+			}
+			r, err := observation(a.SessionID, st, a)
+			if err != nil {
+				return result(map[string]any{"status": status, "observation": "unavailable"}, status), nil
+			}
+			if v, ok := r.StructuredContent.(map[string]any); ok {
+				v["status"] = status
+			}
+			return r, nil
+		}
 	}
 	switch name {
 	case "browser_eval":
@@ -902,6 +930,10 @@ func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string
 		}
 		if sp.name != "browser_open" {
 			properties["session_id"] = map[string]any{"type": "string"}
+		}
+		switch sp.name {
+		case "browser_click", "browser_type", "browser_key", "browser_scroll":
+			properties["operation_id"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 160}
 		}
 		if sp.name != "browser_open" && sp.name != "browser_read" && sp.name != "browser_screenshot" && sp.name != "browser_snapshot" && sp.name != "browser_eval" {
 			properties["observe"] = map[string]any{"type": "string", "enum": []string{"diff", "snapshot", "none"}}
