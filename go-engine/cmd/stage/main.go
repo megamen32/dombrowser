@@ -31,6 +31,7 @@ const maxTabs = 8
 const cookie = "dombrowser_go_stage"
 
 type session struct {
+	core                          coreState
 	modes                         *displayModes
 	mu                            sync.Mutex
 	browser                       *engine.Session
@@ -957,6 +958,9 @@ func main() {
 	// profiles have been checkpointed, then close the engine explicitly.
 	if extension := os.Getenv("DOMBROWSER_BEZBROWSER_EXTENSION"); extension != "" {
 		opts = append(opts, engine.WithBezBrowser(extension))
+	}
+	if extension := os.Getenv("DOMBROWSER_CONTEXT_EXTENSION"); extension != "" {
+		opts = append(opts, engine.WithContextWorker(extension))
 	}
 	e, err := engine.New(context.Background(), *chrome, read(*fixture), admission.SessionLimit, maxTabs, opts...)
 	if err != nil {

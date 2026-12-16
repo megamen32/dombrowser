@@ -86,12 +86,35 @@ func (e *Engine) launchLocked(sessionProxy string) error {
 		startupBudget = e.browserStartupTimeout
 		opts = append(opts, chromedp.WSURLReadTimeout(startupBudget))
 	}
+	var pipe *extensionPipe
+	if e.contextExtension != "" {
+		var err error
+		pipe, err = newExtensionPipe()
+		if err != nil {
+			return err
+		}
+		opts = append(opts, chromedp.Flag("disable-extensions", false), chromedp.Flag("disable-component-extensions-with-background-pages", true), chromedp.Flag("enable-unsafe-extension-debugging", true), chromedp.Flag("remote-debugging-pipe", true), chromedp.ModifyCmdFunc(pipe.configure))
+	}
 	alloc, stopAlloc := chromedp.NewExecAllocator(e.parent, opts...)
 	root, stopRoot := chromedp.NewContext(alloc)
-	stop := func() { stopRoot(); stopAlloc() }
+	stop := func() {
+		stopRoot()
+		stopAlloc()
+		if pipe != nil {
+			pipe.close()
+		}
+	}
 	if err := initializeWithStartupBudget(root, stopRoot, startupBudget, func() error { return chromedp.Do(root) }); err != nil {
 		stop()
 		return fmt.Errorf("start Chrome: %w", err)
+	}
+	if pipe != nil {
+		url, err := pipe.load(e.contextExtension, startupBudget)
+		if err != nil {
+			stop()
+			return err
+		}
+		e.workerURL = url
 	}
 	if e.bezBrowser != "" {
 		if err := waitBezBrowser(root); err != nil {

@@ -21,6 +21,7 @@ import (
 // independent of Session.mu: window.open may synchronously wait for a paused
 // child while the opener's trusted input action still holds Session.mu.
 type pageGuard struct {
+	workerURL     string
 	bootstrap     *bootstrapTransport
 	root          context.Context
 	mu            sync.Mutex
@@ -139,6 +140,7 @@ func (g *pageGuard) dropTab(tab *Tab) {
 
 func (e *Engine) startTargetGuard() error {
 	g := &pageGuard{root: e.root, bootstrap: e.bootstrap, explicit: map[cdp.BrowserContextID]*pagePermit{}, owners: map[cdp.BrowserContextID]*pageOwner{}, storageLeases: map[cdp.BrowserContextID]*storageStartupLease{}, startups: map[target.ID]*storageStartup{}}
+	g.workerURL = e.workerURL
 	e.pages = g
 	if err := chromedp.ListenBrowser(g.root, func(ev any) {
 		switch p := ev.(type) {

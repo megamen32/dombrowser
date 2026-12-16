@@ -193,7 +193,7 @@ func (s *Session) returnWorkersModeLocked(committed bool) error {
 		return err
 	}
 	for _, info := range result.TargetInfos {
-		if info.BrowserContextID == s.id && (info.Type == "service_worker" || info.Type == "shared_worker" || committed && info.Type == "worker") {
+		if info.BrowserContextID == s.id && !s.pages.ownsWorker(info) && (info.Type == "service_worker" || info.Type == "shared_worker" || committed && info.Type == "worker") {
 			return errors.New("independent browser workers are still active; retry storage transfer after they stop")
 		}
 	}
