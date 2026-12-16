@@ -145,3 +145,28 @@ the following experiment**. App root and integration Home are distinct.
 - A real chat question invoked preparation, catalog and two API reads. The
   configured provider advertised 27 operations. The current UI panel, poller
   and template-specific logic remain pending removal at this baseline.
+
+### Routing experiment, 2026-12-16
+
+**Direct URL launch does not inherit the dashboard login.** In an authenticated
+Airlock dashboard, a temporary `AccessUser` HTML form at `/app/` accepted input
+and returned the submitted value via a same-origin GET. The signed-out HTML
+request also returned HTTP 200, but served the authentication relay, not the
+form. The relay expects the dashboard origin as its messaging peer.
+
+The same dashboard then embedded an isolated DOMBrowser viewer launched by
+the app's existing MCP binding with that exact URL. In both DOM and Screen,
+`browser_snapshot` returned the dashboard's `/login` page (six nodes), not
+the form. The dashboard run switched to Local but sampled the viewer before
+the handoff finished. In a separate run of the app-issued viewer, waiting for
+the Local address bar to become editable and navigating to `/app/` returned
+to `/login` (Airlock title, zero accessible nodes in `browser_snapshot`).
+The current Local MCP dispatch in
+`go-engine/cmd/stage/mcp.go` also only forwards snapshot and click, not type.
+No protected field was available for MCP input. Identity continuity, second-user
+isolation and successful nested readback remain unproven.
+
+Keep the application workspace optional. Before enabling it, establish a
+supported, scoped Airlock launch or delegation with the platform owner. A
+different URL path alone does not solve authentication. The ordinary website
+and chat-only integration do not depend on this feature.
