@@ -30,6 +30,51 @@ func TestPublicAddressPolicy(t *testing.T) {
 		}
 	}
 }
+func TestNetworkPolicy(t *testing.T) {
+	for _, bad := range []string{`null`, `{"allow":["bad"]}`, `{"deny":["bad"]}`, `{"dnsServers":["bad"]}`, `{"connectTimeoutMs":0}`, `{"unknown":true}`, `{} {}`} {
+		if _, err := parseNetworkPolicy([]byte(bad), ""); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	cfg, err := parseNetworkPolicy([]byte(`{"allow":["203.0.113.1/32"],"deny":["8.8.8.0/24"],"dnsServers":["::1"]}`), "")
+	if err != nil || len(cfg.servers) != 1 || cfg.servers[0] != "[::1]:53" {
+		t.Fatal(cfg, err)
+	}
+	for ip, want := range map[string]bool{"203.0.113.1": true, "203.0.113.2": false, "127.0.0.1": false, "8.8.8.8": false, "1.1.1.1": true} {
+		if cfg.permits(netip.MustParseAddr(ip), true) != want {
+			t.Error(ip)
+		}
+	}
+}
+
+func TestNetworkPolicyReload(t *testing.T) {
+	path := t.TempDir() + "/network.json"
+	t.Setenv("DOM_MIRROR_NETWORK_CONFIG", path)
+	t.Setenv("DOM_MIRROR_ALLOW_ADDRESSES", "203.0.113.1/32")
+	p := newPublicProxy()
+	defer p.Close()
+	answer := netip.MustParseAddr("203.0.113.1")
+	p.lookup = func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{answer}, nil }
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{}`, true}, {`{"allow":[]}`, false}, {`{"allow":["203.0.113.1"]}`, true},
+		{`{"deny":["203.0.113.0/24"]}`, false}, {`{"dnsServers":["bad"]}`, false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.resolve(context.Background(), "fonts.example.org")
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.body, err)
+		}
+		if _, err = p.resolve(context.Background(), answer.String()); err == nil {
+			t.Fatal("literal accepted")
+		}
+	}
+}
+
 func TestPublicProxyMixedDNS(t *testing.T) {
 	p := newPublicProxy()
 	defer p.Close()

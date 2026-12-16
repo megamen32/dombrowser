@@ -1,13 +1,14 @@
 import http from 'node:http';
 import net from 'node:net';
-import {lookup} from 'node:dns/promises';
+import {lookup,Resolver} from 'node:dns/promises';
+import {readFile} from 'node:fs/promises';
 import ipaddr from 'ipaddr.js';
 
 // The ordinary Web mode uses the actual browser network stack (TLS, cookies,
 // redirects and WebSocket), not fetch/fulfill. Resolve once, validate and dial
 // the selected IP. The listener is loopback-only and lives with this process.
 // Operator-trusted extra destinations, e.g. a local SNI proxy that the
-// network's resolver answers with (DOM_MIRROR_ALLOW_ADDRESSES=203.0.113.1/32).
+// network's resolver answers with.
 export function parseAllowList(raw){
   return String(raw||'').split(/[\s,]+/).filter(Boolean).map(c=>{
     const [addr,bits]=c.includes('/')?ipaddr.parseCIDR(c):[ipaddr.parse(c),ipaddr.parse(c).kind()==='ipv4'?32:128];
@@ -15,6 +16,25 @@ export function parseAllowList(raw){
   });
 }
 const operatorAllow=parseAllowList(process.env.DOM_MIRROR_ALLOW_ADDRESSES);
+async function networkConfig(){
+  const file=process.env.DOM_MIRROR_NETWORK_CONFIG;
+  if(!file)return {allow:operatorAllow,deny:[]};
+  const cfg=JSON.parse(await readFile(file,'utf8'));
+  const {allow,deny=[],dnsServers=[],connectTimeoutMs=10000}=cfg;
+  if(!cfg||Array.isArray(cfg)||typeof cfg!=='object'||Object.keys(cfg).some(k=>!['allow','deny','dnsServers','connectTimeoutMs'].includes(k))||
+    !Number.isInteger(connectTimeoutMs)||connectTimeoutMs<1||connectTimeoutMs>120000||!Array.isArray(dnsServers)||dnsServers.some(ip=>!net.isIP(ip)))throw Error('Invalid network configuration');
+  const ranges=list=>list.map(value=>{
+    if(typeof value!=='string'||!net.isIP(value.split('/')[0])||!/^[^/\s,]+(?:\/\d+)?$/.test(value))throw Error('Invalid network range');
+    return parseAllowList(value)[0];
+  });
+  return {allow:allow===undefined?operatorAllow:ranges(allow),deny:ranges(deny),dnsServers,connectTimeoutMs};
+}
+async function configuredLookup(name,servers,timeout){
+  const resolver=new Resolver({timeout,tries:2});
+  resolver.setServers(servers);
+  const results=await Promise.allSettled([resolver.resolve4(name),resolver.resolve6(name)]);
+  return results.flatMap((r,i)=>r.status==='fulfilled'?r.value.map(address=>({address,family:i?6:4})):[]);
+}
 export function isPublicAddress(value,allowPrivate=false,allowList=operatorAllow) {
   try {
     const address=ipaddr.process(value);
@@ -51,9 +71,14 @@ export async function resolvePublic(host,lookupFn=lookup,allowPrivate=process.en
     if(/^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(name))throw Error('Non-public or protected address is not allowed by the browser network policy');
     return {address:name,family:0,upstream:true};
   }
-  const answers=net.isIP(name)?[{address:name,family:net.isIP(name)}]:await lookupFn(name,{all:true,verbatim:true});
-  if(!answers.length||answers.some(a=>!isPublicAddress(a.address,allowPrivate)))throw Error('Non-public or protected address is not allowed by the browser network policy');
-  return answers[0];
+  const cfg=await networkConfig();
+  const literal=net.isIP(name);
+  const answers=literal?[{address:name,family:literal}]:cfg.dnsServers?.length?await configuredLookup(name,cfg.dnsServers,cfg.connectTimeoutMs):await lookupFn(name,{all:true,verbatim:true});
+  if(!answers.length||answers.some(a=>{
+    const ip=ipaddr.process(a.address);
+    return cfg.deny.some(([range,bits])=>range.kind()===ip.kind()&&ip.match(range,bits))||!isPublicAddress(a.address,allowPrivate,literal?[]:cfg.allow);
+  }))throw Error('Non-public or protected address is not allowed by the browser network policy');
+  return cfg.connectTimeoutMs?{...answers[0],connectTimeoutMs:cfg.connectTimeoutMs}:answers[0];
 }
 // Opens a raw TCP stream to the destination, directly or as an HTTP CONNECT
 // tunnel through the upstream egress.
@@ -62,7 +87,7 @@ export function dialTunnel(addr,port){
   return new Promise((resolve,reject)=>{
     const direct=!(addr.upstream&&via);
     const socket=direct?net.connect({host:addr.address,port,family:addr.family}):net.connect({host:via.host,port:via.port});
-    socket.setTimeout(20000,()=>socket.destroy(Error('timeout')));
+    socket.setTimeout(addr.connectTimeoutMs??20000,()=>socket.destroy(Error('timeout')));
     socket.once('error',reject);
     socket.once('connect',()=>{
       if(direct){socket.setTimeout(0);socket.removeListener('error',reject);resolve(socket);return;}

@@ -102,6 +102,21 @@ access. Set `DOM_MIRROR_PUBLIC_URL` to the external HTTPS origin that forwards
 destinations the public-address check would refuse, e.g. a local SNI proxy
 that the network resolver returns for some hosts.
 
+Set `DOM_MIRROR_NETWORK_CONFIG` to the same absolute JSON path in the Go
+and Local services. Example (defaults, no installation-specific addresses):
+
+```json
+{"allow":[],"deny":[],"dnsServers":[],"connectTimeoutMs":10000}
+```
+
+Replace the file atomically. Each new direct connection reads it; existing
+tunnels and tabs keep running. `allow` overrides the legacy environment list
+for DNS answers only. `deny` wins, including for literal URLs. Use IPs or
+CIDRs for both. Empty `dnsServers` uses system DNS; otherwise supply resolver
+IPs (port 53). The timeout is for Go connection establishment and Local
+CONNECT tunnels. Invalid files fail new direct connections. A separately
+configured Local upstream proxy resolves names and enforces its own policy.
+
 ## Upstream egress
 
 `DOM_MIRROR_UPSTREAM_PROXY=http://[user:pass@]host:port` sends public-mode

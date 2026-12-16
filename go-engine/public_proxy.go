@@ -15,8 +15,7 @@ import (
 	"time"
 )
 
-// This is deliberately stricter than the production Node proxy: no operator
-// allowlist, upstream proxy or nonstandard ports. Only ordinary public HTTP/S.
+// Literal URLs always use the public baseline. DNS policy is applied at dial time.
 var errProtected = errors.New("non-public or protected destination")
 var deniedPrefixes = func() []netip.Prefix {
 	raw := []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "168.63.129.16/32", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"}
@@ -123,7 +122,7 @@ func newPublicProxy(sessionLimits ...int) *publicProxy {
 	if len(sessionLimits) > 0 {
 		limit = publicProxyLimit(sessionLimits[0])
 	}
-	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
 	p := &publicProxy{lookup: net.DefaultResolver.LookupNetIP, dialTCP: dialer.DialContext, slots: make(chan struct{}, limit), tunnels: map[net.Conn]struct{}{}}
 	p.transport = &http.Transport{
 		Proxy: nil, DialContext: p.dial, MaxIdleConns: 64, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 16,
@@ -146,14 +145,30 @@ func startPublicProxy(sessionLimits ...int) (*publicProxy, error) {
 }
 
 func (p *publicProxy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	cfg, err := networkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return p.resolveWith(ctx, host, cfg)
+}
+
+func (p *publicProxy) resolveWith(ctx context.Context, host string, cfg networkPolicy) ([]netip.Addr, error) {
 	name, err := cleanHost(host)
 	if err != nil {
 		return nil, err
 	}
 	if ip, err := netip.ParseAddr(name); err == nil {
+		if !cfg.permits(ip, false) {
+			return nil, errProtected
+		}
 		return []netip.Addr{ip.Unmap()}, nil
 	}
-	ips, err := p.lookup(ctx, "ip", name+".")
+	var ips []netip.Addr
+	if len(cfg.servers) > 0 {
+		ips, err = cfg.lookup(ctx, name+".")
+	} else {
+		ips, err = p.lookup(ctx, "ip", name+".")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("public DNS lookup failed: %w", err)
 	}
@@ -161,7 +176,7 @@ func (p *publicProxy) resolve(ctx context.Context, host string) ([]netip.Addr, e
 		return nil, errors.New("no DNS answer")
 	}
 	for _, ip := range ips {
-		if !publicIP(ip) {
+		if !cfg.permits(ip, true) {
 			return nil, errProtected
 		}
 	}
@@ -173,9 +188,13 @@ func (p *publicProxy) dial(ctx context.Context, network, addr string) (net.Conn,
 	if err != nil || (port != "80" && port != "443") {
 		return nil, errProtected
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	cfg, err := networkConfig()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.timeout)
 	defer cancel()
-	ips, err := p.resolve(ctx, host)
+	ips, err := p.resolveWith(ctx, host, cfg)
 	if err != nil {
 		return nil, err
 	}
