@@ -17,6 +17,15 @@ using Airlock's configuration UI. These are deployment settings, never committed
 files. The application derives owner identity from the authenticated Airlock
 caller. No separate browser login or external MCP registration is required.
 
-The standard Airlock WebUI Inspect protocol targets the replayed site DOM and
-maps supported actions into the shared input queue. Pixel-only mode reports an
-incomplete DOM view. Agent tools can still use the native AX tree.
+The viewer bundles the shared BezBrowser WebMCP driver. When the dashboard
+allows `tools` on the iframe, compatible Chrome versions can inspect and act
+on the replayed DOM even if the SDK only advertises location and auth recovery.
+This does not enable Local mode or transfer the dashboard login to other sites.
+To check typing and clicking against a real Chromium fixture, after generating
+the viewer run from `adapters/airlock`:
+
+```sh
+DOM_BROWSER_TEST_ENGINE="$(realpath ../../engine)" \
+AIRLOCK_WEBUI_DIR="$(go list -m -f '{{.Dir}}' github.com/airlockrun/agentsdk)/assets" \
+node viewer-src/inspect-test.mjs
+```
