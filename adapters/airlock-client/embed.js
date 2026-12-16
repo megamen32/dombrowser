@@ -44,9 +44,22 @@ addEventListener('load', () => {
     fallback.href = frame.src;
     fallback.rel = 'noopener noreferrer';
     fallback.textContent = 'Войти в DOMBrowser';
+    const appWindow = host.ownerDocument.defaultView;
+    const resume = () => {
+      appWindow.removeEventListener('focus', resume);
+      fallback.removeEventListener('click', proceed);
+      location.reload();
+    };
+    const proceed = event => {
+      event.preventDefault();
+      resume();
+    };
+    // A nested app does not always regain window focus when the login tab closes.
     fallback.addEventListener('click', () => {
-      host.ownerDocument.defaultView.addEventListener('focus', () => location.reload(), {once:true});
-    });
+      fallback.textContent = 'Я вошёл, продолжить';
+      fallback.addEventListener('click', proceed);
+      appWindow.addEventListener('focus', resume);
+    }, {once:true});
   }
   document.getElementById('signin').hidden = false;
   frame.contentWindow.postMessage('dombrowser.probe', new URL(frame.src).origin);

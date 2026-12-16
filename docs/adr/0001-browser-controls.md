@@ -12,6 +12,7 @@
 - `engine/tab-strip.test.mjs`
 - `adapters/airlock-client/workspace.go`
 - `adapters/airlock-client/embed.js`
+- `adapters/airlock-client/embed.test.mjs`
 - `adapters/airlock-client/README.md`
 - `docs/airlock-integration-spec.md`
 

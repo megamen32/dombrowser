@@ -43,6 +43,7 @@ return a stable per-site `Connection` and an HTTPS home. Keep the original
  above the full-size `/browser` iframe. The label becomes a pinned tab in the
  native strip. Use `data-workspace-fallback` on a direct link to `/browser`
  while loading or signing in. Use `target="_blank"` on this link. The client
- updates it for provider sign-in and reloads only `/browser` on return. Leave
+ updates it for provider sign-in and reloads only `/browser` on return. If the
+ app does not regain focus, select **Я вошёл, продолжить**. Leave
  the form's insets to the viewer: the site URL, settings and tabs stay usable
  on the pinned tab. Do not add a separate tab switcher or footer.
