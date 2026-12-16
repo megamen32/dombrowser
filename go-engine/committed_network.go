@@ -190,6 +190,15 @@ func (n *committedNetwork) trust(urls []string) func() {
 // Called only by the raw transport reader: record, then return immediately.
 // Continuations execute separately, so a paused request cannot deadlock that
 // reader. Unknown ownership remains counted until native inspection settles it.
+// Chrome may report a second, failed response when a media player closes
+// after its headers were already continued. Match the exact completed read.
+func lateMediaFailure(r *committedRequest, e fetch.EventRequestPaused) bool {
+	return r != nil && r.owned && r.resolved && r.complete && !r.redirect &&
+		e.ResourceType == network.ResourceTypeMedia && e.ResponseErrorReason != "" && e.ResponseStatusCode == 0 &&
+		r.network != "" && r.network == string(e.NetworkID) && r.frame == e.FrameID &&
+		e.Request != nil && r.method == "GET" && e.Request.Method == r.method && e.Request.URL == r.url
+}
+
 func (n *committedNetwork) observe(method string, raw []byte) {
 	if method == "Tracing.tracingComplete" {
 		n.mu.Lock()
@@ -253,6 +262,8 @@ func (n *committedNetwork) observe(method string, raw []byte) {
 				}
 			}
 		}
+	} else if r == nil && lateMediaFailure(n.history[event.RequestID], event) {
+		r = n.history[event.RequestID]
 	} else if r == nil || r.frame != event.FrameID || r.network != string(event.NetworkID) {
 		n.err = errors.Join(n.err, errors.New("committed response lost its native request identity"))
 	}

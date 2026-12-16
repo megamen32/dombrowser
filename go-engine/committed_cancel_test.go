@@ -21,3 +21,33 @@ func TestCancelledReadAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestLateMediaFailure(t *testing.T) {
+	r := committedRequest{method: "GET", network: "7.1", frame: "f", url: "https://example.org/a", owned: true, resolved: true, complete: true}
+	e := fetch.EventRequestPaused{NetworkID: "7.1", FrameID: "f", ResourceType: network.ResourceTypeMedia, ResponseErrorReason: network.ErrorReasonFailed, Request: &network.Request{URL: r.url, Method: "GET"}}
+	for _, tc := range []struct {
+		name   string
+		change func(*committedRequest, *fetch.EventRequestPaused)
+		ok     bool
+	}{
+		{"late playback failure", func(*committedRequest, *fetch.EventRequestPaused) {}, true},
+		{"other frame", func(_ *committedRequest, e *fetch.EventRequestPaused) { e.FrameID = "other" }, false},
+		{"other network", func(_ *committedRequest, e *fetch.EventRequestPaused) { e.NetworkID = "other" }, false},
+		{"other url", func(r *committedRequest, _ *fetch.EventRequestPaused) { r.url += "?other" }, false},
+		{"write", func(r *committedRequest, _ *fetch.EventRequestPaused) { r.method = "POST" }, false},
+		{"not complete", func(r *committedRequest, _ *fetch.EventRequestPaused) { r.complete = false }, false},
+		{"response", func(_ *committedRequest, e *fetch.EventRequestPaused) {
+			e.ResponseErrorReason = ""
+			e.ResponseStatusCode = 200
+		}, false},
+	} {
+		a, b := r, e
+		tc.change(&a, &b)
+		if lateMediaFailure(&a, b) != tc.ok {
+			t.Error(tc.name)
+		}
+	}
+	if lateMediaFailure(nil, e) {
+		t.Fatal("unknown request")
+	}
+}
