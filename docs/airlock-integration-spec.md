@@ -6,6 +6,10 @@ of the unwanted UI. This document is the handoff and acceptance contract.
 
 ## User experience and ownership
 
+See [DOMBrowser Connections](dombrowser-connections.md) for the proposed
+cross-host account model, developer interface and OAuth discovery. This is
+independent of the nested Airlock HTML experiment below.
+
 - Airlock owns chat, identity, authorization, the app origin and backend. Its
   right pane gives the browser the entire available area. No extra call bar,
   coaching panel, floating buttons or duplicate site controls.
