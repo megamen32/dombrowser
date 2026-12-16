@@ -80,7 +80,7 @@ func (s *stage) localTool(ctx context.Context, name string, a toolArgs) (*mcp.Ca
 	s.mu.Lock()
 	owner := ""
 	for key, l := range s.localProfiles {
-		if l.source == a.SessionID && l.operation == "" && time.Now().Before(l.until) {
+		if l.source == a.SessionID && l.operation == "" && time.Now().Before(l.until) && (a.grants == nil || a.grants.allows(l.profile, "public")) {
 			owner = key
 			break
 		}

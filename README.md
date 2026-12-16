@@ -17,6 +17,8 @@ network, browser, clock and filesystem operations at the edges.
 
 ## Architecture
 
+- **[connections/](connections/README.md)** — optional Rust OAuth issuer and
+  host-authorized account catalog for a dedicated native browser worker.
 - **engine/** — Playwright/Chromium, CDP accessibility, rrweb DOM event stream,
   graphical fallback, input synchronization, tabs, persistent per-owner profiles,
   and public-network request validation.

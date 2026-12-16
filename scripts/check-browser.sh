@@ -91,3 +91,6 @@ const [file,native,assets,provided,nativeRegression]=process.argv.slice(2);
 writeFileSync(file,JSON.stringify({profile:'canonical-launcher-build-timing-v1',provided_artifacts:provided==='true',native_build_seconds:Number(native),asset_build_seconds:Number(assets),native_regression_seconds:Number(nativeRegression),native_regression:'TestExplicitTabActivationLive + TestViewerTabPolicyLive'},null,2)+'\n',{flag:'wx',mode:0o600});
 NODE
 node test-fixtures/server-browser/canonical_launcher_probe.mjs
+if [[ -n "${DOMBROWSER_TEST_ISSUER:-}" ]]; then
+  node test-fixtures/server-browser/connections.mjs "$DOMBROWSER_TEST_ISSUER" "$DOMBROWSER_TEST_BINARY" "$DOMBROWSER_TEST_ASSETS"
+fi

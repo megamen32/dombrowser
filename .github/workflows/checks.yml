@@ -62,7 +62,16 @@ jobs:
         run: |
           npm ci --prefix engine --include=dev --no-audit --no-fund
           npm ci --prefix adapters/scramjet --include=dev --no-audit --no-fund
+      - name: Check Connections OAuth and build the private issuer
+        working-directory: connections
+        run: |
+          cargo +stable fmt --check
+          cargo +stable clippy --all-targets --locked -- -D warnings
+          cargo +stable test --locked
+          cargo +stable build --locked
       - name: Build and run the actual browser smoke
+        env:
+          DOMBROWSER_TEST_ISSUER: ${{ github.workspace }}/connections/target/debug/dombrowser-connections
         run: bash scripts/check-browser.sh
       - name: Publish observed timing summary
         if: always()

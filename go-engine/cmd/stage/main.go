@@ -76,6 +76,8 @@ type stage struct {
 	reapAfter           string // last pending-disposal ID attempted; guarded by mu
 	stopping            bool
 	mcpHandler          http.Handler
+	connectionsHandler  http.Handler
+	connectionsClient   *http.Client
 	bezHandler          http.Handler
 	sockets             chan struct{}
 	viewPage            []byte
@@ -681,6 +683,10 @@ func (s *stage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.metricsHTTP(w, r) {
 		return
 	}
+	if s.connectionsHandler != nil && (strings.HasPrefix(r.URL.Path, "/connections/") || strings.HasPrefix(r.URL.Path, "/.well-known/oauth-")) {
+		s.connectionsHandler.ServeHTTP(w, r)
+		return
+	}
 	if s.clientHTTP(w, r) {
 		return
 	}
@@ -856,6 +862,7 @@ func main() {
 	publicWeb := flag.Bool("public-web", false, "enable guarded public HTTP(S) browsing")
 	preview := flag.Bool("preview", false, "enable cookie-owned preview launcher on loopback")
 	mcpTokenFile := flag.String("mcp-token-file", credentialPath(), "optional dedicated MCP bearer credential file")
+	connectionsSocket := flag.String("connections-socket", "", "private DOMBrowser Connections OAuth socket")
 	clientTokenFile := flag.String("client-token-file", os.Getenv("DOM_GO_ENGINE_TOKEN_FILE"), "dedicated client-first adapter credential file")
 	publicBase := flag.String("public-base", os.Getenv("DOM_MIRROR_PUBLIC_URL"), "external viewer base URL")
 	sitesPath := flag.String("sites", os.Getenv("DOM_MIRROR_SITES"), "registered site definitions")
@@ -1011,6 +1018,12 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	if *connectionsSocket != "" {
+		if !filepath.IsAbs(*connectionsSocket) || st.profiles.root == "" || !*publicWeb || pool.enabled() || st.clientEnabled || st.mcpHandler != nil || *preview {
+			log.Fatal("connections requires a private absolute socket, profiles and a standalone public-web worker")
+		}
+		st.connectionsHandler = st.newConnectionsHandler(*connectionsSocket)
+	}
 	go st.reap(ctx)
 	go st.checkpointProfiles(ctx)
 	server := &http.Server{Addr: *listen, Handler: st, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 75 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
@@ -1020,7 +1033,7 @@ func main() {
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	log.Printf("DOMBrowser Go listening on %s (pool=%t)", *listen, pool.enabled())
+	log.Printf("DOMBrowser Go listening on %s (pool=%t)", listener.Addr(), pool.enabled())
 	if err = server.Serve(listener); err != nil && err != http.ErrServerClosed {
 		log.Print(fmt.Errorf("http server: %w", err))
 	}

@@ -1,0 +1,16 @@
+[Unit]
+Description=DOMBrowser Connections native browser worker
+Wants=dombrowser-connections.service
+After=dombrowser-connections.service
+
+[Service]
+WorkingDirectory=%h/.local/share/dombrowser/connections/current
+UMask=0077
+Environment=DOM_MIRROR_PROFILE_DIR=%h/.local/share/dombrowser/connections/profiles
+ExecStart=%h/.local/share/dombrowser/connections/current/bin/dombrowser-go --listen=127.0.0.1:37870 --public-web --fixture=engine/fixture.html --next=engine/next.html --rrweb=engine/rrweb.umd.min.cjs --canonical-assets=go-assets --connections-socket=%t/dombrowser-connections/issuer.sock
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=default.target

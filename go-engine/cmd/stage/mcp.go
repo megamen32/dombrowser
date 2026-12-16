@@ -20,6 +20,9 @@ import (
 )
 
 type toolArgs struct {
+	Connection  string `json:"connection,omitempty"`
+	grants      connections
+	viewGrant   string
 	Profile     string `json:"profile,omitempty"`
 	Resume      *bool  `json:"resume,omitempty"`
 	boundSite   string
@@ -318,6 +321,9 @@ func (st *session) checkMCPTransfer() error {
 }
 
 func (s *stage) lockMCP(id string) (*session, error) {
+	return s.lockGrantedMCP(id, nil)
+}
+func (s *stage) lockGrantedMCP(id string, grants connections) (*session, error) {
 	s.mu.Lock()
 	st := s.sessions[id]
 	s.mu.Unlock()
@@ -325,6 +331,10 @@ func (s *stage) lockMCP(id string) (*session, error) {
 		return nil, errors.New("unknown or expired MCP session")
 	}
 	st.mu.Lock()
+	if grants != nil && !grants.allows(st.profile, st.profileScope) {
+		st.mu.Unlock()
+		return nil, errors.New("unknown or expired MCP session")
+	}
 	if st.closed {
 		st.mu.Unlock()
 		return nil, errors.New("session closed")
@@ -428,11 +438,11 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 		}
 		if len(s.viewPage) > 0 {
 			if v, ok := r.StructuredContent.(map[string]any); ok {
-				v["viewer_url"] = s.viewerURL(id, "control")
-				v["watch_url"] = s.viewerURL(id, "watch")
+				v["viewer_url"] = s.grantedViewerURL(id, "control", a.viewGrant)
+				v["watch_url"] = s.grantedViewerURL(id, "watch", a.viewGrant)
 			}
 		}
-		if len(s.appPage) > 0 {
+		if len(s.appPage) > 0 && a.grants == nil {
 			services := []map[string]string{{"id": "demo", "start": engine.FixtureURL}}
 			if s.sites != nil {
 				if list, err := s.sites.services(a.boundSite); err == nil {
@@ -451,7 +461,7 @@ func (s *stage) tool(ctx context.Context, name string, a toolArgs) (*mcp.CallToo
 			return v, err
 		}
 	}
-	st, err := s.lockMCP(a.SessionID)
+	st, err := s.lockGrantedMCP(a.SessionID, a.grants)
 	if err != nil {
 		return nil, err
 	}
@@ -779,7 +789,7 @@ func (s *stage) waitTool(ctx context.Context, a toolArgs) (*mcp.CallToolResult, 
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		st, err := s.lockMCP(a.SessionID)
+		st, err := s.lockGrantedMCP(a.SessionID, a.grants)
 		if err != nil {
 			return nil, err
 		}
@@ -835,9 +845,24 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 	s.mcpKey = sha256.Sum256([]byte(secret))
 	s.viewKey = sha256.Sum256([]byte("dombrowser:view-key:v1\n" + secret))
 	expected := sha256.Sum256([]byte("Bearer " + secret))
+	handler, publicHost := s.mcpTransport(siteName, false)
+	return s.bearerHandler(handler, publicHost, expected, siteName), nil
+}
+
+func (s *stage) mcpTransport(siteName string, scoped bool) (http.Handler, string) {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "dom-mirror", Version: "1.0.0"}, nil)
-	if len(s.appPage) > 0 {
+	if len(s.appPage) > 0 && !scoped {
 		s.addAppResource(srv, siteName)
+	}
+	if scoped {
+		mcp.AddTool(srv, &mcp.Tool{Name: "browser_connections", Description: "List available connection names for browser_open."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			access, _ := ctx.Value(grantKey{}).(approvedAccess)
+			ids := make([]string, len(access.grants))
+			for i, c := range access.grants {
+				ids[i] = c.ID
+			}
+			return result(map[string]any{"connections": ids}, ""), nil, nil
+		})
 	}
 	// Use the official SDK for Streamable HTTP, initialize, schema validation
 	// and tool results. The Go preview advertises only implemented operations.
@@ -871,6 +896,10 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 			delete(properties, "resume")
 			properties["service"] = map[string]any{"type": "string", "enum": []string{siteName}}
 		}
+		if sp.name == "browser_open" && scoped {
+			sp.desc = "Open a granted connection. Omit connection only if exactly one is available."
+			properties = map[string]any{"connection": map[string]any{"type": "string", "minLength": 1}}
+		}
 		if sp.name != "browser_open" {
 			properties["session_id"] = map[string]any{"type": "string"}
 		}
@@ -884,7 +913,7 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 		schema := map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 		name := sp.name
 		tool := &mcp.Tool{Name: name, Description: sp.desc, InputSchema: schema}
-		if len(s.appPage) > 0 {
+		if len(s.appPage) > 0 && !scoped {
 			switch name {
 			case "browser_open":
 				tool.Meta = mcp.Meta{"ui": map[string]any{"resourceUri": appResourceURI, "visibility": []string{"app", "model"}}, "openai/outputTemplate": appResourceURI, "openai/widgetAccessible": true}
@@ -897,6 +926,22 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 			}
 		}
 		mcp.AddTool(srv, tool, func(ctx context.Context, _ *mcp.CallToolRequest, a toolArgs) (*mcp.CallToolResult, any, error) {
+			if scoped {
+				access, _ := ctx.Value(grantKey{}).(approvedAccess)
+				grants := access.grants
+				if len(grants) == 0 {
+					return nil, nil, errors.New("no approved connections")
+				}
+				if name == "browser_open" {
+					opened, err := grants.open(a.Connection)
+					if err != nil {
+						return nil, nil, err
+					}
+					a = opened
+				}
+				a.grants = grants
+				a.viewGrant = access.view
+			}
 			a.boundSite = siteName
 			r, err := s.tool(ctx, name, a)
 			return r, nil, err
@@ -913,6 +958,10 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 		opts.DisableLocalhostProtection = true
 	}
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, opts)
+	return handler, publicHost
+}
+
+func (s *stage) bearerHandler(handler http.Handler, publicHost string, expected [32]byte, siteName string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if publicHost != "" && !mcpHostAllowed(r.Host, publicHost) {
 			http.Error(w, "invalid Host", 403)
@@ -948,7 +997,7 @@ func (s *stage) newMCP(secret string, bound ...string) (http.Handler, error) {
 			return
 		}
 		handler.ServeHTTP(w, r)
-	}), nil
+	})
 }
 
 func mcpHostAllowed(host, publicHost string) bool {

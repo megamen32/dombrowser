@@ -87,7 +87,10 @@ func (st *session) touch() {
 }
 
 func (s *stage) viewerURL(id, mode string) string {
-	return s.publicBase + "/view#" + s.viewToken(id, mode)
+	return s.grantedViewerURL(id, mode, "")
+}
+func (s *stage) grantedViewerURL(id, mode, grant string) string {
+	return s.publicBase + "/view#" + signGrantedView(s.viewKey, id, mode, grant)
 }
 
 func (s *stage) shutdownSessions() {

@@ -1,0 +1,11 @@
+[Unit]
+Description=DOMBrowser Connections private OAuth issuer
+
+[Service]
+WorkingDirectory=%h/.local/share/dombrowser/connections/current
+RuntimeDirectory=dombrowser-connections
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=%h/.local/share/dombrowser/connections/current/bin/dombrowser-connections %h/.config/dombrowser-connections/host.json %h/.config/dombrowser-connections/client.json %t/dombrowser-connections/issuer.sock
+Restart=on-failure
+RestartSec=3s

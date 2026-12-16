@@ -28,6 +28,7 @@ type viewClaims struct {
 	Session string `json:"s"`
 	Mode    string `json:"m"`
 	Exp     int64  `json:"e"`
+	Grant   string `json:"g,omitempty"`
 	client  bool
 }
 type viewState struct {
@@ -67,7 +68,10 @@ func (s *stage) viewToken(id, mode string) string {
 	return signViewToken(s.viewKey, id, mode)
 }
 func signViewToken(key [32]byte, id, mode string) string {
-	body, _ := json.Marshal(viewClaims{Session: id, Mode: mode, Exp: time.Now().Add(12 * time.Hour).Unix()})
+	return signGrantedView(key, id, mode, "")
+}
+func signGrantedView(key [32]byte, id, mode, grant string) string {
+	body, _ := json.Marshal(viewClaims{Session: id, Mode: mode, Exp: time.Now().Add(12 * time.Hour).Unix(), Grant: grant})
 	raw := base64.RawURLEncoding.EncodeToString(body)
 	mac := hmac.New(sha256.New, key[:])
 	_, _ = mac.Write([]byte("dombrowser:view:v1\n" + raw))
@@ -113,6 +117,14 @@ func (s *stage) openState(id string, st *session) map[string]any {
 	return v
 }
 func (s *stage) lockView(c viewClaims) (*session, error) {
+	var grants connections
+	if c.Grant != "" {
+		var err error
+		grants, err = s.connectionView(c.Grant)
+		if err != nil {
+			return nil, errors.New("expired connection")
+		}
+	}
 	s.mu.Lock()
 	st := s.sessions[c.Session]
 	s.mu.Unlock()
@@ -120,7 +132,7 @@ func (s *stage) lockView(c viewClaims) (*session, error) {
 		return nil, errors.New("unknown session")
 	}
 	st.mu.Lock()
-	if st.closed || c.client != (st.handoff || st.adapterOwned) && !(st.localEligible && !c.client) || st.activationPending() {
+	if st.closed || grants != nil && !grants.allows(st.profile, st.profileScope) || c.client != (st.handoff || st.adapterOwned) && !(st.localEligible && !c.client) || st.activationPending() {
 		st.mu.Unlock()
 		return nil, errors.New("closed session")
 	}
