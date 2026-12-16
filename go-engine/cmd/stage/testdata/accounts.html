@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Account test</title>
+<h1></h1>
+<button onclick="login('Alice')">Sign in Alice</button>
+<button onclick="login('Bob')">Sign in Bob</button>
+<button onclick="login('')">Sign out</button>
+<script>
+function render() {
+  const account = document.cookie.match(/(?:^|; )account=(Alice|Bob)(?:;|$)/)?.[1] || '';
+  const consistent = account === (localStorage.getItem('user') || '');
+  document.querySelector('h1').textContent = 'Identity: ' + (consistent ? account || 'Guest' : 'Mismatch');
+}
+function login(name) {
+  document.cookie = `account=${name}; Path=/; Secure; SameSite=Lax; Max-Age=${name ? 3600 : 0}`;
+  if (name) localStorage.setItem('user', name);
+  else localStorage.removeItem('user');
+  render();
+}
+render();
+</script>
