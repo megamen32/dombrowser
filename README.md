@@ -17,6 +17,8 @@ network, browser, clock and filesystem operations at the edges.
 
 ## Architecture
 
+[Architecture decisions](docs/adr/AGENTS.md) · [One tab strip and settings menu](docs/adr/0001-browser-controls.md)
+
 - **[connections/](connections/README.md)** — optional Rust OAuth issuer and
   host-authorized account catalog for a dedicated native browser worker.
 - **engine/** — Playwright/Chromium, CDP accessibility, rrweb DOM event stream,

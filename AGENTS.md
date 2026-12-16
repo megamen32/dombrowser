@@ -9,3 +9,10 @@
 5. Правя старый код со смешанной логикой, сначала вынеси решение в чистую функцию за прежним интерфейсом, зафиксируй текущее поведение тестом, затем меняй. Одно правило за изменение.
 6. Новый код, нарушающий это правило, не мержим. Исполнитель обязан передать это правило каждому своему воркеру в брифе. Подробности и список долга: https://github.com/megamen32/agent-herder/blob/main/docs/functional-core.md и https://github.com/megamen32/agent-herder/blob/main/docs/plans/functional-refactor.md
 <!-- owner-rule:functional-style:2026-12-10:end -->
+
+## Architecture decisions
+
+ADRs: yes — `docs/adr/`
+
+See the [index and recording rules](docs/adr/AGENTS.md). For embedded app
+navigation and Connections, start with [ADR-0001](docs/adr/0001-browser-controls.md).

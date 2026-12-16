@@ -6,6 +6,8 @@ of the unwanted UI. This document is the handoff and acceptance contract.
 
 ## Existing Airlock applications (2026-12-16)
 
+Decision and rationale: [ADR-0001 — One browser tab strip and settings menu](adr/0001-browser-controls.md).
+
 Google Trends and Jira use `RegisterWorkspace` from the v0.3.0 Go client on
 their original deployments. Preserve their existing forms and data tools;
 pin the original form in the same native tab list as the website. Do not
