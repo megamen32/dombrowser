@@ -202,11 +202,11 @@ line counts alone do not establish that it would be cheaper.
 
 ## Delivery and acceptance
 
-1. **Browser first.** Test Jira and Google Trends in separate pilot launches
-   alongside their existing integrations. Verify the original UI, two accounts
+1. **Browser first.** Use the browser tab inside the existing Jira and Google
+   Trends applications. Verify the original UI, two accounts
    on one site, a clean third profile, restart, logout and profile switching.
    Check Local, DOM and Screen with the actual profile owner. Reject silent
-   account changes. Do not replace the existing integrations during this trial.
+   account changes. Keep each product on its existing deployment with its API tools.
 2. **Host access.** Demonstrate discovery and first grant from Airlock and
    BezHands, reconnect without another site login while valid, expiry, revocation
    and switching secrets profiles. A different principal must see only their

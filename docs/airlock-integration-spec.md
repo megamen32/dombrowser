@@ -4,7 +4,19 @@ Approved direction, 2026-12-16. Implementation and acceptance are separate. The
 identity/embedding experiment below gates the routing design, not the removal
 of the unwanted UI. This document is the handoff and acceptance contract.
 
-## Optional native provider pilot (2026-12-16)
+## Existing Airlock applications (2026-12-16)
+
+Google Trends and Jira use `RegisterWorkspace` from the v0.2.0 Go client on
+their original deployments. Preserve their existing forms and data tools;
+the second tab is the original website, not a generic page-text search.
+Google Trends keeps Analytics and the HasData connection. Jira resolves the
+selected cloud ID against the caller's authorized sites before opening its
+dedicated profile. Browser login is independent of the read-only Jira API.
+`read_site` reads the same personal tab. The browser iframe and the existing
+interface stay mounted when switching. Test the actual dashboard with
+`airlock-dombrowser/deployment/yc44/check.py`.
+
+## Optional native provider pilot (historical)
 
 Airlock can run without the browser. One separately deployed DOMBrowser app
 registers the engine MCP resource; other apps register only the
