@@ -6,9 +6,19 @@ export function fitLine(width,height,measured,size){
  return Math.min(size,height/1.15,measured>0?size*width/measured:size);
 }
 
+// The original live iframe sits directly below both presentations. Cut out
+// media locally so even protected images and video need no second download.
+export function mediaMask(rects){
+ const holes=rects.filter(r=>[r.left,r.top,r.width,r.height].every(Number.isFinite))
+  .map(r=>`<rect x="${r.left}" y="${r.top}" width="${r.width}" height="${r.height}"/>`).join('');
+ if(!holes)return 'none';
+ const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><mask id="m"><rect width="100%" height="100%" fill="white"/>${holes}</mask><rect width="100%" height="100%" mask="url(#m)"/></svg>`;
+ return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
 // Keep the original WebRTC peer on the device. Send only visible layout,
 // never page scripts, form values, URLs or browser storage.
-function paintList(doc){
+function paintList(doc,media){
  const nodes=[],range=doc.createRange(),win=doc.defaultView;
  const ctx=document.createElement('canvas').getContext('2d');
  const visible=r=>r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<win.innerWidth&&r.top<win.innerHeight;
@@ -21,10 +31,11 @@ function paintList(doc){
   if(s.display==='none'||s.visibility==='hidden'||s.opacity==='0'||el.matches('script,style,noscript,template,textarea,input,[contenteditable=true]'))return;
   const r=el.getBoundingClientRect();
   if(visible(r)){
+   if(el.matches('img,svg,video,canvas')||s.backgroundImage.includes('url('))media?.push(r);
    const border=s.borderTopStyle==='solid'?parseFloat(s.borderTopWidth):0;
    if(s.backgroundColor!=='rgba(0, 0, 0, 0)'||border)add(r,{bg:s.backgroundColor,border,stroke:s.borderTopColor,radius:parseFloat(s.borderTopLeftRadius)||0});
    const label=el.ariaLabel||el.title;
-   if(typeof label==='string'&&label.trim()&&!el.innerText?.trim()&&el.matches('button,[role=button]')){
+   if(typeof label==='string'&&label.trim()&&!el.innerText?.trim()&&el.matches('button,[role=button]')&&!el.querySelector('svg,img')){
     const words=label.trim().slice(0,80).split(/\s+/);
     ctx.font='500 12px system-ui';
     const widths=words.map(word=>ctx.measureText(word).width);
@@ -76,7 +87,8 @@ export function startPresentation({source,root,mode,request,ready,failed}){
   if(source.contentDocument!==doc||source.hidden||!source.isConnected){failed();return}
   try{
    const width=source.clientWidth,height=source.clientHeight;
-   const nodes=paintList(doc),raw=JSON.stringify(nodes);
+   const media=[],nodes=paintList(doc,media),raw=JSON.stringify(nodes);
+   layer.style.maskImage=mediaMask(media);
    if(raw!==previous){
     const result=await(await request('/live-view',{mode,width,height,nodes},ctl.signal)).json();
     if(ctl.signal.aborted)return;
