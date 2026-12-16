@@ -6,12 +6,12 @@ import vm from 'node:vm';
 
 const directory=resolve(process.env.DOM_TAB_STRIP_SOURCE||new URL('.',import.meta.url).pathname);
 const widget=readFileSync(resolve(directory,'widget.js'),'utf8');
-const chrome=readFileSync(resolve(directory,'mode-picker.js'),'utf8');
+const chrome=readFileSync(resolve(directory,'tab-strip.js'),'utf8')+'\n;'+readFileSync(resolve(directory,'mode-picker.js'),'utf8');
 const html=readFileSync(resolve(directory,'widget.html'),'utf8');
 const update=widget.slice(widget.indexOf('  function updateTabs(batch){'),widget.indexOf('  function installWebMCP(){'));
 assert.ok(update.startsWith('  function updateTabs(batch){'),'Extract the actual shared tab renderer');
 
-function fixture({preferences={},local=false,embedded=false,storage}={}){
+function fixture({preferences={},local=false,embedded=false,storage,sessionStorage,origin}={}){
  const nodes=new Map(),windowEvents=new Map(),timers=new Map(),actions=[],scrolled=[];
  let clock=0,nextTimer=0,context;
  const attributeKey=name=>name.slice(5).replace(/-([a-z])/g,(_m,c)=>c.toUpperCase());
@@ -60,7 +60,8 @@ function fixture({preferences={},local=false,embedded=false,storage}={}){
   addEventListener:(name,fn)=>{const list=windowEvents.get(name)||[];list.push(fn);windowEvents.set(name,list);},MutationObserver:class{observe(){}},
   DOMBrowserModes:{subscribe(){}},console,requestAnimationFrame:fn=>fn(),
   action:value=>actions.push(JSON.parse(JSON.stringify(value))),inputSync:{reset(){}},root:nodes.get('surface')};
- context.window=context;context.parent=embedded?{}:context;vm.createContext(context);vm.runInContext(chrome,context);
+ context.sessionStorage=sessionStorage;context.location={ancestorOrigins:[origin]};
+ context.window=context;context.parent=embedded?{postMessage(){}}:context;vm.createContext(context);vm.runInContext(chrome,context);
  vm.runInContext('let webTabs=[],webTabIds=new Map(),nextWebTab=0,activeTab,resizeEpoch=0,lastSize="",session="owned",tabNodes=new Map();\n'+update+'\nglobalThis.publish=updateTabs;',context);
  function advance(ms){const end=clock+ms;while(true){const next=[...timers].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;clock=next[1].at;timers.delete(next[0]);next[1].fn();}clock=end;}
  return{context,body,bar,strip,nodes,actions,scrolled,advance,originalSaved,saved:()=>saved,
@@ -91,6 +92,21 @@ test('only the embedding parent can add a pinned app to the native strip and exp
  assert.deepEqual(events.at(-1),['dombrowser.connections',config.origin]);
  app.fire('click');f.publish(batch);assert.deepEqual(events.at(-1),['dombrowser.app',config.origin]);
  assert.equal(f.buttons()[0],app);assert.equal(app.getAttribute('aria-selected'),'true');
+});
+
+test('switches retain the pinned app and selected website only in the same embedding origin',()=>{
+ const values=new Map(),sessionStorage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+ const origin='https://provider.test',options={embedded:true,origin,sessionStorage};
+ const first=fixture(options),workspace=first.context.DOMBrowserChrome.workspace;
+ first.emitWindow('message',{source:first.context.parent,origin,data:{type:'dombrowser.workspace',label:'Аналитика'}});
+ workspace.select(false);workspace.saveSwitch();
+ const local=fixture({...options,local:true}).context.DOMBrowserChrome.workspace;
+ assert.equal(local.label,'Аналитика');assert.equal(local.active,false);
+ local.saveSwitch();
+ const back=fixture(options);back.publish({tabs:[tab('a')],active_tab:'a',tab_policy:'single'});
+ assert.equal(back.buttons()[0].textContent,'Аналитика');assert.equal(back.buttons()[1].getAttribute('aria-selected'),'true');
+ back.context.DOMBrowserChrome.workspace.saveSwitch();
+ assert.equal(fixture({...options,origin:'https://different.test'}).context.DOMBrowserChrome.workspace.label,'');
 });
 
 test('one app opting into auto-hide does not hide another app’s address bar',()=>{

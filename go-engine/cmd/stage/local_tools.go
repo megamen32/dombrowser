@@ -18,7 +18,7 @@ func recoveredProfiles(records map[string]transferRecord, now time.Time) map[str
 		}
 		until := time.UnixMilli(r.CommittedAt).Add(transferAdmissionLifetime)
 		if now.Before(until) {
-			leases[r.Binding.OwnerCapabilityDigest] = localProfileLease{profile: r.Source.Profile, start: r.Source.StartURL, source: r.Source.SessionID, until: until}
+			leases[r.Binding.OwnerCapabilityDigest] = localProfileLease{grant: r.Source.Grant, profile: r.Source.Profile, start: r.Source.StartURL, source: r.Source.SessionID, until: until}
 		}
 	}
 	for _, r := range records {

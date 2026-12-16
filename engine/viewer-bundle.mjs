@@ -18,7 +18,7 @@ function policyShell(html,allowedModes,canonicalRoot=false){
   .replace(/<button\b[^>]*data-mode="([^"]+)"[^>]*>/g,(button,mode)=>modes.includes(mode)||/\shidden(?:[\s>])/.test(button)?button:button.slice(0,-1)+' hidden disabled>');
 }
 const policyScript=()=>'<script>'+escapeScript(read('mode-policy-client.js'))+'</script>';
-const navigationScript=()=>'<script>'+escapeScript(read('navigation-feedback.js'))+'</script>';
+const navigationScript=()=>'<script>'+escapeScript(read('navigation-feedback.js')+'\n;'+read('tab-strip.js'))+'</script>';
 const homeScript=()=>'<script>'+escapeScript(buildHomeScript())+'</script>';
 const modePickerScript=()=>'<script>'+escapeScript(read('mode-picker.js'))+'</script><script>'+escapeScript(read('dev-console.js'))+'</script>';
 const webmcpScript=()=>'<script>'+escapeScript(read('vendor/bezbrowser-webmcp.js'))+'</script>';
@@ -55,7 +55,7 @@ export function buildLiveViewer(threeModes=false,options){
 }
 export function writeAirlockViewer(dir){
   mkdirSync(dir,{recursive:true});
-  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','mode-picker.js','dev-console.js','vendor/bezbrowser-webmcp.js','widget.js'].map(read).join('\n;\n');
+  const script=['node_modules/rrweb/dist/rrweb.umd.min.cjs','mode-policy-client.js','input-sync.js','navigation-feedback.js','tab-strip.js','mode-picker.js','dev-console.js','vendor/bezbrowser-webmcp.js','widget.js'].map(read).join('\n;\n');
   const css=read('viewer-style.css');
   const asset=(kind,data)=>'viewer-'+createHash('sha256').update(data).digest('hex').slice(0,16)+'.'+kind;
   const js=asset('js',script),style=asset('css',css);

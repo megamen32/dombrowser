@@ -455,7 +455,20 @@ func (s *stage) activateCommittedTransfer(owner transferOwner, r transferRecord,
 	s.restoreLocalProfile(st)
 	st.touch()
 	st.expires = time.Now().Add(12 * time.Hour)
-	return r, map[string]any{"alive": true, "activation_state": "activated", "destination_document_id": document, "viewer_url": s.publicBase + "/view#" + signViewToken(s.clientViewKey, copy.SessionID, "control")}, nil
+	result := map[string]any{"alive": true, "activation_state": "activated", "destination_document_id": document}
+	if link := s.profileViewer(st, copy.SessionID); link != "" {
+		result["viewer_url"], result["profile_viewer"] = link, true
+	} else {
+		result["viewer_url"] = s.publicBase + "/view#" + signViewToken(s.clientViewKey, copy.SessionID, "control")
+	}
+	return r, result, nil
+}
+
+func (s *stage) profileViewer(st *session, id string) string {
+	if !st.localEligible || !st.canTransferProfile(viewClaims{Mode: "control"}) {
+		return ""
+	}
+	return s.grantedViewerURL(id, "control", st.localGrant)
 }
 
 func (s *stage) preparedTransferReply(copy transferNativeCopy) (map[string]any, error) {

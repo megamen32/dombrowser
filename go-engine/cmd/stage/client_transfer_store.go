@@ -46,6 +46,7 @@ type transferOwner struct {
 	Binding              transferBinding
 }
 type transferNativeCopy struct {
+	Grant           string `json:"grant,omitempty"`
 	Profile         string `json:"profile,omitempty"`
 	StartURL        string `json:"start_url,omitempty"`
 	OperationID     string `json:"operation_id,omitempty"`

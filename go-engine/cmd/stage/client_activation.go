@@ -108,6 +108,7 @@ func (s *stage) restoreLocalProfile(st *session) {
 		lease := s.localProfiles[st.localProfile]
 		delete(s.localProfiles, st.localProfile)
 		st.profile, st.profileScope = lease.profile, "public"
+		st.localGrant = lease.grant
 		st.profileDirty = true
 	}
 }

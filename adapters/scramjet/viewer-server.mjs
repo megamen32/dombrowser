@@ -567,7 +567,9 @@ function bindCommittedReceipt(s,value){
   if(s.serverId&&s.serverId!==value.session_id)serverSessions.delete(s.serverId);
   s.serverId=pending.serverId=value.session_id;serverSessions.set(s.serverId,s);
   s.returnURL=undefined;s.autoReturned=false;
-  pending.viewerURL=s.viewerURL=live.link(value.session_id);pending.status='completed';s.phase='transferred';pending.finalSealed=true;
+  // Adopted profiles return to the same embedding origin and grant.
+  pending.viewerURL=s.viewerURL=value.profile_viewer===true?value.viewer_url:live.link(value.session_id);
+  pending.status='completed';s.phase='transferred';pending.finalSealed=true;
  }else if(value.transfer_phase==='prepared'){pending.status='prepared';s.phase='handoff-prepared';}
  else{pending.status='committed';s.phase='handoff-committed';}
  pending.activationState=value.activation_state||'prepared';

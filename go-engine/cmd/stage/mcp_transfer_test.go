@@ -1,9 +1,25 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestRestoredProfileViewer(t *testing.T) {
+	s := &stage{publicBase: "https://browser.test", clientEnabled: true}
+	s.clientViewKey[0] = 1
+	st := &session{mcpOwned: true, localEligible: true, siteName: "public", profileScope: "public", profile: "qa", localGrant: "app"}
+	link := s.profileViewer(st, "back")
+	c, ok := s.claims(strings.TrimPrefix(link, "https://browser.test/view#"))
+	if !ok || c.Session != "back" || c.Grant != "app" || !st.canTransferProfile(c) {
+		t.Fatal("restored viewer cannot switch again with the original grant")
+	}
+	st.localEligible = false
+	if s.profileViewer(st, "back") != "" {
+		t.Fatal("ordinary viewer changed origin")
+	}
+}
 
 func TestMCPDuringLocalReturn(t *testing.T) {
 	st := &session{mcpOwned: true, returning: &returnState{Expires: time.Now().Add(time.Minute)}}

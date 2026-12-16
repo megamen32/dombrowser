@@ -67,7 +67,7 @@ function harness(){
   },
   async retireProvenRestore(){},
   async confirmRetirements(includeCurrent,deferCleanup=false){events.push({kind:'cleanup',includeCurrent,deferCleanup});},
-  nativeLink:url=>url,
+  showNative:url=>events.push({kind:'navigate',url}),
   location:{replace:url=>events.push({kind:'navigate',url})}
  };
  vm.runInNewContext(leaseSource+'\n'+abandonSource+'\n'+restoreSource+'\nglobalThis.makeLease=typeof returnLease==="function"?returnLease:null;globalThis.restore=restoreClientState;',context);

@@ -42,7 +42,7 @@ function startup({failLedger='destination',cancelFails=false,allowedModes=['scra
   },
   async retireProvenRestore(){events.push({kind:'unproven-cancel'});},
   async confirmRetirements(includeCurrent){events.push({kind:'cleanup',includeCurrent});},
-  nativeLink:url=>url,
+  showNative:url=>events.push({kind:'navigate',url}),
   location:{replace(url){events.push({kind:'navigate',url});}},
   newTab(){events.push({kind:'website-start'});}
  };
@@ -107,7 +107,7 @@ function forwardStartup({stage='retired',record=true,activationFails=false,lockF
    }
    throw Error('Unexpected recovery request '+path);
   },
-  nativeLink:url=>url,
+  showNative:url=>events.push({kind:'navigate',url}),
   location:{replace(url){events.push({kind:'navigate',url});}},
   newTab(){events.push({kind:'website-start'});}
  };

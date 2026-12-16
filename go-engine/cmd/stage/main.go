@@ -51,6 +51,7 @@ type session struct {
 	openOperationID               string
 	profile                       string
 	localProfile                  string
+	localGrant                    string
 	localEligible                 bool
 	profileScope                  string
 	profileDirty                  bool

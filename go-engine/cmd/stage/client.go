@@ -46,6 +46,7 @@ type returnReceipt struct {
 	expires time.Time
 }
 type localProfileLease struct {
+	grant                             string
 	renderer                          string
 	profile, start, operation, source string
 	until                             time.Time
@@ -309,6 +310,7 @@ func (s *stage) clientHTTP(w http.ResponseWriter, r *http.Request) bool {
 		if st.localProfile == "" {
 			st.localProfile = token()
 		}
+		st.localGrant = c.Grant
 		st.sessionStorageTransferVersion = engine.SessionStorageTransferVersion
 		writeJSON(w, map[string]any{"session_id": c.Session, "local_profile": st.localProfile, "expires": c.Exp})
 		return true

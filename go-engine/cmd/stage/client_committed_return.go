@@ -218,7 +218,7 @@ func (s *stage) clientCommittedReturnHTTP(w http.ResponseWriter, st *session, a 
 			if s.localProfiles == nil {
 				s.localProfiles = make(map[string]localProfileLease)
 			}
-			s.localProfiles[r.Binding.OwnerCapabilityDigest] = localProfileLease{profile: st.profile, start: st.startURL, source: a.SessionID, until: time.Now().Add(12 * time.Hour)}
+			s.localProfiles[r.Binding.OwnerCapabilityDigest] = localProfileLease{grant: st.localGrant, profile: st.profile, start: st.startURL, source: a.SessionID, until: time.Now().Add(12 * time.Hour)}
 		}
 		s.forgetSessionLocked(a.SessionID, st)
 		s.mu.Unlock()
@@ -268,6 +268,7 @@ func (s *stage) prepareCommittedReturnHTTP(w http.ResponseWriter, st *session, a
 	source := transferNativeCopy{SessionID: a.SessionID, InstanceID: s.transferInstance, OperationID: st.openOperationID}
 	if st.localEligible {
 		source.Profile, source.StartURL = st.profile, st.startURL
+		source.Grant = st.localGrant
 	}
 	r, err := s.transfers.Prepare(owner.ID, "to-local", owner.Binding, payload, source)
 	if err != nil {

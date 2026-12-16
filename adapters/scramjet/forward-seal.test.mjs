@@ -64,7 +64,7 @@ function harness(options={}){
  };
  context.localSockets=new Set();
  context.committedReturnCoordinator=null;
- context.nativeLink=url=>url;
+ context.showNative=url=>context.location.replace(url);
  vm.runInNewContext(modePolicySource+'\n'+modeBindings+'\n'+snapshotSource+transferSource+';globalThis.runTransfer=transfer;',context);
  return {run:()=>context.runTransfer('dom'),result:()=>({operationId,version,epoch,removed,cleared,navigated,sourceAtRemoval,stageVersion,serverPhase,asyncComplete,syncComplete,syncHello,asyncHello,activationAttempts,nativeNavigations,aborts,ledgerEvents,forwardRecord:forwardLedger.get('fixture-forward-record'),message:context.message,phase:context.phase,inert:context.root.inert})};
 }

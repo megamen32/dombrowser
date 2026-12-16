@@ -48,10 +48,20 @@ const setPhase=(next,message)=>{
  for(const b of [domButton,display]){b.disabled=next!=='client'||!!committedReturnCoordinator||!canHandoff||!modeAllowed(b.dataset.mode);b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
  say(message)
 };
+const tabNodes=new Map();
 function updateTabs(){
  select.replaceChildren(...tabs.map(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=t.title||t.url||'Новая вкладка';return o}));
  if(active)select.value=active.id;
  tabbar.hidden=!tabs.length;
+ const workspace=globalThis.DOMBrowserChrome?.workspace;
+ if(workspace?.label){
+  const added=active&&!tabNodes.has(active.id);
+  workspace.render=()=>renderBrowserTabs(document.querySelector('#tab-list'),tabNodes,tabs,active?.id,workspace,
+   id=>{if(phase==='client'&&active?.id!==id)selectTab(tabs.find(t=>t.id===id))},
+   id=>{if(phase==='client')closeTab(tabs.find(t=>t.id===id))});
+  workspace.render();
+  if(added)globalThis.DOMBrowserChrome.revealTabs();
+ }
  document.querySelector('#tab-new').disabled=tabs.length>=8;
 }
 function currentURL(tab=active){
@@ -173,14 +183,14 @@ function newTab(url=''){
  tabs.push(tab);element.addEventListener('load',()=>{if(active===tab)globalThis.BezBrowserWebMCP?.paintCursor?.('clear');if(phase==='client'&&tabs.includes(tab))refreshTab(tab,false,true)});
  selectTab(tab);if(url)go(url);
 }
-function closeTab(){
- if(!active)return;
- const closing=active,index=tabs.indexOf(closing);
+function closeTab(closing=active){
+ if(!closing)return;
+ const index=tabs.indexOf(closing);
  // Remove the executor and the controller's live frame reference together.
  closing.element.remove();
  const frameIndex=controller.frames.indexOf(closing.frame);if(frameIndex>=0)controller.frames.splice(frameIndex,1);
  tabs.splice(index,1);
- if(!tabs.length)newTab();else selectTab(tabs[Math.max(0,index-1)]);
+ if(!tabs.length)newTab();else if(closing===active)selectTab(tabs[Math.max(0,index-1)]);else updateTabs();
 }
 select.onchange=()=>{if(phase==='client')selectTab(tabs.find(t=>t.id===select.value));else if(active)select.value=active.id};
 document.querySelector('#tab-new').onclick=()=>{if(phase==='client')newTab()};
@@ -244,7 +254,10 @@ if(window.parent!==window)try{
  const url=new URL(sessionStorage.getItem('dombrowser:integration-home'));
  if(url.protocol==='https:'&&!url.username&&!url.password)embeddedHome=url.href;
 }catch{}
-const nativeLink=url=>embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url;
+function showNative(url){
+ globalThis.DOMBrowserChrome?.workspace.saveSwitch();
+ location.replace(embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url);
+}
 document.querySelector('#demo').onclick=()=>{if(embeddedHome)return go(embeddedHome);if(active)active.home=true;startPage?.show(phase==='client'?'':'Открой действующую ссылку запуска браузера')};
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');
@@ -397,7 +410,7 @@ async function runCommittedTransfer(operationId,sourceContext){
  await committedStep(()=>coordinator.acknowledgeAndRelease(async()=>{await releaseLocalScope();}));
  sessionStorage.removeItem(committedRecoveryKey);
  try{localStorage.removeItem(committedTailKey(operationId));sessionStorage.removeItem(committedTabKey(storageScope));}catch{}
- location.replace(nativeLink(activated.viewer_url));
+ showNative(activated.viewer_url);
 }
 async function issueOperationId(){
  const {operationId}=await (await api('/operation-id')).json();
@@ -490,7 +503,7 @@ async function transfer(mode){
   if(!activated)return;
   // Persistent Local backup survives every uncertain activation outcome.
   try{await releaseLocalScope()}catch{}
-  clearForward();location.replace(nativeLink(activated.viewer_url));
+  clearForward();showNative(activated.viewer_url);
  }
  async function capture(){
   const before=stamp();
@@ -896,7 +909,7 @@ async function abandonRestore(data){
  catch(error){await retireProvenRestore(data,error);throw error}
  if(!cancelled.viewer_url)throw Error('Не удалось восстановить исходную серверную сессию');
  await confirmRetirements(true,work?.pending===true);
- restoreWork.delete(data);location.replace(nativeLink(cancelled.viewer_url));return false;
+  restoreWork.delete(data);showNative(cancelled.viewer_url);return false;
 }
 function returnLease(data){
  const until=Date.now()+120000;
@@ -1112,7 +1125,7 @@ async function start(){
     if(recovery.stage==='retired'){
      const activated=await activateRetiredForward(data);
      if(!activated)return;
-     await confirmRetirements(true);clearForward();location.replace(nativeLink(activated.viewer_url));return;
+     await confirmRetirements(true);clearForward();showNative(activated.viewer_url);return;
     }
     if(!['opening','prepared','unverified'].includes(data.handoffActivationState))throw Error('Запуск серверной сессии ещё не подтверждён; сохранённые данные остаются на месте');
     const cancelled=await (await api('/abort-handoff',{revision:data.handoffRevision,storageScope})).json();
@@ -1122,7 +1135,7 @@ async function start(){
   }
  if(data.viewer_url&&!committedRecovery){
   if(data.deferredActivationVersion===1&&data.handoffActivationState!=='activated')throw Error('Нет точного подтверждения завершения исходной страницы');
-  location.replace(nativeLink(data.viewer_url));return;
+  showNative(data.viewer_url);return;
  }
  if(data.storageTransferVersion!==2)throw Error('Требуется актуальная версия передачи данных');
  if(data.sessionStorageTransferVersion!==undefined&&data.sessionStorageTransferVersion!==1)throw Error('Неподдерживаемая версия передачи данных вкладки');
@@ -1133,7 +1146,7 @@ async function start(){
  committedStorageTransferVersion=data.committedStorageTransferVersion||0;
  if(committedStorageTransferVersion===1){committedRuntime??=await import('/committed-transfer.mjs');committedJournal??=committedRuntime.createCommittedJournal(indexedDB);}
  if(data.transferDirection==='to-local')data=await prepareCommittedReturn(data);
- if(data.resumeViewer){location.replace(nativeLink(data.resumeViewer));return}
+ if(data.resumeViewer){showNative(data.resumeViewer);return}
  const committedReturn=data.transferDirection==='to-local';
  modePolicy?.restrict(data.allowedModes);
  if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
