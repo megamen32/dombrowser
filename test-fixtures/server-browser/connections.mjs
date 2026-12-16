@@ -1,9 +1,9 @@
 // Opt-in test: real Rust issuer, private host approval, native MCP and Chrome.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {request} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -53,7 +53,17 @@ function approve(query,subject){
 try {
   writeFileSync(join(root,'host.json'),JSON.stringify(config));
   writeFileSync(join(root,'client.json'),JSON.stringify(document));
-  await launch(issuer,[join(root,'host.json'),join(root,'client.json'),socketPath],/DOMBrowser Connections ready/);
+  const state=join(root,'state');mkdirSync(state,{mode:0o700});
+  const startIssuer=async()=>{
+    await launch(issuer,[join(root,'host.json'),join(root,'client.json'),socketPath,state],/DOMBrowser Connections ready/);
+    return processes.at(-1);
+  };
+  const expectRefusal=reason=>{
+    const attempt=spawnSync(resolve(issuer),[join(root,'host.json'),join(root,'client.json'),join(root,'other.sock'),state],{timeout:5000});
+    assert.equal(attempt.status,1,reason);
+  };
+  const first=await startIssuer();
+  expectRefusal('two writers must not share one catalog');
   const addr=await launch(stage,['--connections-socket',socketPath,'--listen','127.0.0.1:0','--public-web',
     '--chrome',process.env.CHROME_BIN||'/usr/bin/google-chrome',
     '--canonical-assets',resolve(assets),'--fixture','engine/fixture.html','--next','engine/next.html',
@@ -96,13 +106,19 @@ try {
       assert.equal(response.status,200);
       assert.equal((await fetch(endpoint,{headers:{Authorization:'Bearer '+access_token}})).status,401);
     };
-    call.refresh=async()=>{
+    call.refresh=async(reuse=false)=>{
       assert.ok(refresh_token);
       const response=await fetch(worker+new URL(meta.token_endpoint).pathname,{method:'POST',
         body:new URLSearchParams({client_id:document.client_id,resource:resource.resource,grant_type:'refresh_token',refresh_token})});
+      if(reuse){
+        assert.equal(response.status,400);
+        assert.equal((await response.json()).error,'invalid_grant');
+        return;
+      }
       assert.equal(response.status,200);
       const next=await response.json();
       assert.ok(next.access_token&&next.access_token!==access_token&&next.refresh_token&&next.refresh_token!==refresh_token);
+      return next.access_token;
     };
     return call;
   }
@@ -139,14 +155,31 @@ try {
     req.on('error',reject);req.end(JSON.stringify(grants));
   });
   assert.equal(await replace([config.grants[0],config.grants[0]]),400);
+  mkdirSync(join(state,'issuer.next'));
+  assert.equal(await replace([]),503,'failed write must not change the active catalog');
+  rmSync(join(state,'issuer.next'),{recursive:true});
   assert.equal(await hello(shared.viewer_url),200);
   assert.equal(await replace([config.grants[0],{subject:'restricted',connections:[connection('private')]}]),204);
   assert.equal(await hello(shared.viewer_url),404);
   await assert.rejects(changed('browser_connections',{}),{code:403});
-  assert.deepEqual((await (await connect('restricted'))('browser_connections',{})).connections,['private']);
+  const updated=await connect('restricted');
+  assert.deepEqual((await updated('browser_connections',{})).connections,['private']);
+  const stopped=once(first,'exit');first.kill();await stopped;
+  writeFileSync(join(root,'host.json'),JSON.stringify({...config,grants:[]}));
+  expectRefusal('changed bootstrap must not overwrite saved grants');
+  writeFileSync(join(root,'host.json'),JSON.stringify(config));
+  const second=await startIssuer();
+  assert.equal(await hello(personal.viewer_url),200,'existing viewer must survive issuer restart');
+  assert.equal(await hello(reopened.viewer_url),404,'revoked link must stay revoked');
+  await assert.rejects(changed('browser_connections',{}),{code:403});
+  assert.deepEqual((await updated('browser_connections',{})).connections,['private']);
   await close(reopened);await close(personal);
-  await all.refresh();
-  console.log('PASS: discovery → PKCE → MCP; isolated Chrome profiles, reopen, viewer and MCP revocation, changed grants, refresh rotation');
+  const renewed=await all.refresh();
+  const done=once(second,'exit');second.kill();await done;
+  await startIssuer();
+  await all.refresh(true);
+  assert.equal((await fetch(endpoint,{headers:{Authorization:'Bearer '+renewed}})).status,401,'reuse must revoke the renewed family');
+  console.log('PASS: PKCE → MCP → Chrome; profile isolation, viewer, revocation, failed writes, restart, rotation and reuse');
 } finally {
   await Promise.allSettled(clients.map(c=>c.close()));
   for(const child of processes.reverse())if(child.exitCode===null && child.signalCode===null){

@@ -3,8 +3,9 @@
 One host, one trusted public OAuth client and one private profile directory per
 worker. The host owns authentication and approval. The Rust library uses
 `oauth-as` 1.2.0 for authorization code + PKCE S256, resource binding, refresh
-rotation and revocation. OAuth records are in memory: an issuer restart requires
-new authorization. The browser's saved profiles survive. This is the first part
+rotation and revocation. Restarting the issuer preserves active grants, tokens,
+rotations and revocations. Only unexchanged codes require starting sign-in again.
+Browser profiles have their own storage. This is the first part
 of the [Connections design](../docs/dombrowser-connections.md).
 
 ## Host contract
@@ -53,6 +54,26 @@ Browser operations use the returned `session_id`; access is checked against
 the current grant. Viewer links are bound to the opening access token. Open
 again after renewal to obtain fresh links to the same profile. The pilot
 uses native browser sessions, separate from the legacy and Local workers.
+
+## Issuer state and rollout
+
+Run `dombrowser-connections HOST.json CLIENT.json PRIVATE_SOCKET STATE_DIR`.
+The socket parent and state directory must already exist with mode `0700`.
+The user unit creates both, using `RuntimeDirectory` for the socket and
+`StateDirectory` for durable data. Keep the state directory on local storage.
+One issuer holds its exclusive lock; the worker needs only the socket.
+`issuer.json` contains sensitive OAuth credentials. Keep it and its staging
+file `issuer.next` out of source control, logs and release bundles.
+
+The first launch seeds the catalog from `host.json`. Later launches restore
+the last successful `/host/grants` update, including an empty catalog. Changes
+to the origin, pinned client, client document or bootstrap grants stop startup
+instead of overwriting existing state. Use `/host/grants` for normal changes.
+For a deliberate issuer replacement, stop the old issuer, provision a fresh
+state directory, apply the current host catalog and reauthorize. Never restore
+an older snapshot over newer revocations. Upgrading from the in-memory pilot
+requires one fresh authorization. The library's `private_router` remains
+ephemeral; use `router_with_state` with a directory for persistent hosts.
 
 ## Run and check
 

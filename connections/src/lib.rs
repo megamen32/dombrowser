@@ -1,5 +1,6 @@
 //! Private OAuth adapter. Only the host may supply an approved grant. The
 //! worker consumes the account mapping locally, never as a public MCP reply.
+mod store;
 use axum::{
     extract::{Request, State},
     http::{header, HeaderMap, StatusCode},
@@ -9,20 +10,20 @@ use axum::{
 };
 use oauth_as::{
     cimd::{CimdPolicy, ClientIdUrl, ValidatedClientIdDocument},
-    AuthorizationServer, FixedWindowRateLimiter, MemoryStorage, ProtectedResourceConfig,
+    AuthorizationServer, FixedWindowRateLimiter, ProtectedResourceConfig,
     ProtectedResourceMetadata, ScopeSet, ServerConfig, ServiceBuilder, Storage,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
     time::Duration,
 };
 use url::Url;
 
 const SCOPE: &str = "browser:control";
-type Server = AuthorizationServer<MemoryStorage>;
+type Server = AuthorizationServer<store::Store>;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +34,7 @@ pub struct Connection {
     pub home: String,
 }
 
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
     /// Stable, host-qualified access context, not a user-supplied account name.
@@ -46,13 +47,11 @@ struct Registry {
     client: String,
     resource: String,
     challenge: String,
-    grants: Mutex<Catalog>,
-    views: Mutex<HashMap<String, Weak<oauth_as::IssuedToken>>>,
 }
 
 // Codes, refresh tokens and links refer to a specific revision, not a reusable
 // host subject. Removing then re-adding a grant must not revive old access.
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct Catalog {
     last: u64,
     current: HashMap<String, Grant>,
@@ -88,12 +87,11 @@ async fn replace_grants(
     State(reg): State<Arc<Registry>>,
     Json(grants): Json<Vec<Grant>>,
 ) -> StatusCode {
-    let mut catalog = reg.grants.lock().unwrap();
-    let Ok(next) = catalog.replace(grants) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    *catalog = next;
-    StatusCode::NO_CONTENT
+    match reg.server.store().replace(grants) {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::BAD_REQUEST,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 #[test]
@@ -167,13 +165,15 @@ async fn approved_by_host(
     Json(subject): Json<String>,
 ) -> std::result::Result<Redirect, StatusCode> {
     let grant = reg
-        .grants
-        .lock()
-        .unwrap()
-        .current
-        .iter()
-        .find(|(_, g)| g.subject == subject)
-        .map(|(key, _)| key.clone())
+        .server
+        .store()
+        .catalog(|catalog| {
+            catalog
+                .current
+                .iter()
+                .find(|(_, g)| g.subject == subject)
+                .map(|(key, _)| key.clone())
+        })
         .ok_or(StatusCode::FORBIDDEN)?;
     issue(&reg, &grant, &uri).await
 }
@@ -185,7 +185,7 @@ async fn authorize(
     let grant = req
         .extensions()
         .get::<Grant>()
-        .and_then(|g| reg.grants.lock().unwrap().key(g))
+        .and_then(|g| reg.server.store().catalog(|catalog| catalog.key(g)))
         .ok_or(StatusCode::FORBIDDEN)?;
     issue(&reg, &grant, req.uri()).await
 }
@@ -258,35 +258,28 @@ async fn lookup(reg: &Registry, bearer: &str) -> Response {
     };
     // A viewer link carries only a one-way reference, never the MCP bearer.
     let reference = oauth_as::pkce::code_challenge_s256(bearer);
-    let catalog = reg.grants.lock().unwrap();
-    match token
-        .subject
-        .as_ref()
-        .and_then(|key| catalog.current.get(key))
-    {
-        Some(g) => {
-            reg.views
-                .lock()
-                .unwrap()
-                .insert(reference.clone(), Arc::downgrade(&token));
-            (
+    reg.server.store().catalog(|catalog| {
+        match token
+            .subject
+            .as_ref()
+            .and_then(|key| catalog.current.get(key))
+        {
+            Some(g) => (
                 [
                     ("cache-control", "no-store"),
                     ("dombrowser-view", &reference),
                 ],
                 Json(&g.connections),
             )
-                .into_response()
+                .into_response(),
+            None => StatusCode::FORBIDDEN.into_response(),
         }
-        None => StatusCode::FORBIDDEN.into_response(),
-    }
+    })
 }
 
 async fn view(State(reg): State<Arc<Registry>>, headers: HeaderMap) -> Response {
     let reference = headers.get("dombrowser-view").and_then(|v| v.to_str().ok());
-    let Some(token) =
-        reference.and_then(|key| reg.views.lock().unwrap().get(key).and_then(Weak::upgrade))
-    else {
+    let Some(token) = reference.and_then(|key| reg.server.store().viewer(key)) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     lookup(&reg, &token.access_token).await
@@ -301,7 +294,17 @@ pub async fn private_router(
     document: &[u8],
     grants: Vec<Grant>,
 ) -> Result<Router> {
-    let grants = Mutex::new(Catalog::default().replace(grants)?);
+    router_with_state(origin, client, document, grants, None).await
+}
+
+/// The state directory must be private to this issuer. Pass None only for ephemeral tests.
+pub async fn router_with_state(
+    origin: &str,
+    client: &str,
+    document: &[u8],
+    grants: Vec<Grant>,
+    directory: Option<&std::path::Path>,
+) -> Result<Router> {
     let url = Url::parse(origin)?;
     if url.scheme() != "https" || url.origin().ascii_serialization() != origin {
         return Err("expected canonical HTTPS origin".into());
@@ -320,8 +323,11 @@ pub async fn private_router(
     config.issue_refresh_tokens = registered.allows_grant(oauth_as::GrantType::RefreshToken);
     let refresh = config.issue_refresh_tokens;
     let server = Arc::new(
-        AuthorizationServer::try_new(config, MemoryStorage::new())?
-            .with_rate_limiter(Box::new(FixedWindowRateLimiter::new())),
+        AuthorizationServer::try_new(
+            config,
+            store::Store::open(directory, origin, client, document, grants)?,
+        )?
+        .with_rate_limiter(Box::new(FixedWindowRateLimiter::new())),
     );
     server.register_client(registered).await?;
     let mut protected = ProtectedResourceConfig::new(&resource, &issuer);
@@ -356,8 +362,6 @@ pub async fn private_router(
             "Bearer resource_metadata=\"{origin}{}\", scope=\"{SCOPE}\"",
             protected.well_known_path()
         ),
-        grants,
-        views: Mutex::default(),
     });
     let weak = Arc::downgrade(&registry);
     tokio::spawn(async move {
@@ -369,10 +373,6 @@ pub async fn private_router(
                 .store()
                 .sweep_expired(std::time::SystemTime::now())
                 .await;
-            reg.views
-                .lock()
-                .unwrap()
-                .retain(|_, token| token.strong_count() != 0);
         }
     });
     Ok(Router::new()

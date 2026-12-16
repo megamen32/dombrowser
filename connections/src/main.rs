@@ -1,6 +1,6 @@
 //! One local host adapter per trusted MCP client. The socket is private to
 //! the host and its worker. Public traffic must go through the worker only.
-use dombrowser_connections::{private_router, Grant};
+use dombrowser_connections::{router_with_state, Grant};
 use serde::Deserialize;
 use std::{env, fs, os::unix::fs::PermissionsExt, path::Path};
 
@@ -15,8 +15,10 @@ struct Config {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = env::args_os().collect();
-    let [_, config, document, socket] = args.as_slice() else {
-        return Err("usage: dombrowser-connections HOST.json CLIENT.json PRIVATE_SOCKET".into());
+    let [_, config, document, socket, state] = args.as_slice() else {
+        return Err(
+            "usage: dombrowser-connections HOST.json CLIENT.json PRIVATE_SOCKET STATE_DIR".into(),
+        );
     };
     let parent = Path::new(socket)
         .parent()
@@ -25,7 +27,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         return Err("socket directory must be private to the host".into());
     }
     let cfg: Config = serde_json::from_slice(&fs::read(config)?)?;
-    let app = private_router(&cfg.origin, &cfg.client, &fs::read(document)?, cfg.grants).await?;
+    let app = router_with_state(
+        &cfg.origin,
+        &cfg.client,
+        &fs::read(document)?,
+        cfg.grants,
+        Some(Path::new(state)),
+    )
+    .await?;
     let listener = tokio::net::UnixListener::bind(socket)?;
     eprintln!("DOMBrowser Connections ready");
     let result = axum::serve(listener, app)
