@@ -208,28 +208,36 @@
       if(session===ownedSession&&result?.structuredContent?.tabs)updateTabs(result.structuredContent);
     });
     const list=document.querySelector('#tab-list');
-    if(list){
-      const focused=document.activeElement,hadFocus=list.contains(focused),ids=new Set(batch.tabs.map(t=>t.id));
+    const workspace=globalThis.DOMBrowserChrome?.workspace;
+    function renderTabs(){
+      // The pinned host is presentation only: it never enters Chromium or WebMCP.
+      const entries=workspace?.label?[{id:null,title:workspace.label},...batch.tabs]:batch.tabs;
+      const focused=document.activeElement,hadFocus=list.contains(focused),ids=new Set(entries.map(t=>t.id));
       for(const [id,nodes] of tabNodes)if(!ids.has(id)){nodes.row.remove();tabNodes.delete(id);}
       let before=list.firstElementChild;
-      for(const t of batch.tabs){
+      for(const t of entries){
+        const pinned=t.id===null;
         let nodes=tabNodes.get(t.id);
         if(!nodes){
           const row=document.createElement('div');row.className='browser-tab';row.dataset.tabId=t.id;row.setAttribute('role','presentation');
           const tab=document.createElement('button');tab.type='button';tab.dataset.tabId=t.id;tab.setAttribute('role','tab');tab.setAttribute('aria-controls','surface');
           const close=document.createElement('button');close.type='button';close.className='tab-close';close.dataset.tabClose=t.id;close.textContent='×';
-          tab.addEventListener('click',()=>{if(session&&activeTab!==t.id)action({action:'tab_select',tab_id:t.id});});
+          if(pinned){delete row.dataset.tabId;delete tab.dataset.tabId;tab.removeAttribute('aria-controls');}
+          tab.addEventListener('click',()=>{
+            if(pinned||workspace?.active)workspace.select(pinned);
+            if(!pinned&&session&&activeTab!==t.id)action({action:'tab_select',tab_id:t.id});
+          });
           close.addEventListener('click',()=>{if(session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:t.id});});
           tab.addEventListener('keydown',e=>{
-            if(e.key==='Delete'){e.preventDefault();if(session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:t.id});return;}
+            if(e.key==='Delete'){e.preventDefault();if(!pinned&&session&&!document.body.hasAttribute('data-readonly'))action({action:'tab_close',tab_id:t.id});return;}
             if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
             const buttons=[...list.querySelectorAll('[role="tab"]')],index=buttons.indexOf(tab);
             const next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(index+(e.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length;
             e.preventDefault();buttons[next]?.focus();
           });
-          row.append(tab,close);nodes={row,tab,close};tabNodes.set(t.id,nodes);
+          row.append(tab);if(!pinned)row.append(close);nodes={row,tab,close};tabNodes.set(t.id,nodes);
         }
-        const label=(t.title||(t.url!=='about:blank'&&t.url)||'Новая вкладка').slice(0,200),selected=t.id===activeTab;
+        const label=(t.title||(t.url!=='about:blank'&&t.url)||'Новая вкладка').slice(0,200),selected=workspace?.active?pinned:t.id===activeTab;
         nodes.tab.textContent=label;nodes.tab.title=label+(t.url&&t.url!==label?'\n'+t.url:'');
         nodes.tab.setAttribute('aria-selected',String(selected));nodes.tab.tabIndex=selected?0:-1;
         nodes.row.toggleAttribute('data-active',selected);
@@ -238,7 +246,11 @@
       }
       // Reconcile in place: background updates must not steal page or tab focus.
       if(hadFocus&&!list.contains(focused))tabNodes.get(activeTab)?.tab.focus();
-      if(membershipChanged||activeTab!==previousActive){
+    }
+    if(list){
+      if(workspace)workspace.render=renderTabs;
+      renderTabs();
+      if(!workspace?.active&&(membershipChanged||activeTab!==previousActive)){
         globalThis.DOMBrowserChrome?.revealTabs?.();
         const visible=activeTab!==previousActive?activeTab:added.at(-1)?.id||activeTab;
         tabNodes.get(visible)?.tab.scrollIntoView({block:'nearest',inline:'nearest'});

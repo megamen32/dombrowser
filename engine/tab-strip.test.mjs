@@ -70,6 +70,27 @@ function fixture({preferences={},local=false}={}){
 }
 const tab=(id,title=id)=>({id,title,url:'https://example.invalid/'+id,can_back:false,can_forward:false});
 
+test('only the embedding parent can add a pinned app to the native strip and expose connections',()=>{
+ const f=fixture(),events=[];
+ const parent=f.context.parent={postMessage:(data,origin)=>events.push([data.type,origin])};
+ const config={origin:'https://provider.test',source:parent,data:{type:'dombrowser.workspace',label:'Аналитика'}};
+ const batch={tabs:[tab('a')],active_tab:'a',tab_policy:'single'};
+ f.publish(batch);
+ for(const change of [{source:{}},{origin:'null'}])f.emitWindow('message',{...config,...change});
+ assert.equal(f.buttons().length,1);
+ f.emitWindow('message',config);f.publish(batch);
+ const [app,site]=f.buttons();assert.equal(app.textContent,'Аналитика');
+ assert.equal(app.getAttribute('aria-selected'),'true');assert.equal(site.getAttribute('aria-selected'),'false');
+ assert.equal(f.body.hasAttribute('data-single-tab-only'),false);
+ app.fire('keydown',{key:'Delete'});site.fire('click');
+ assert.deepEqual(events.at(-1),['dombrowser.site',config.origin]);
+ assert.equal(site.getAttribute('aria-selected'),'true');assert.deepEqual(f.actions,[]);
+ f.nodes.get('settings-connections').fire('click');
+ assert.deepEqual(events.at(-1),['dombrowser.connections',config.origin]);
+ app.fire('click');f.publish(batch);assert.deepEqual(events.at(-1),['dombrowser.app',config.origin]);
+ assert.equal(f.buttons()[0],app);assert.equal(app.getAttribute('aria-selected'),'true');
+});
+
 test('server markup supplies a horizontal accessible list and retains the Local select',()=>{
  assert.match(html,/<[^>]+id="tab-list"[^>]+role="tablist"/);
  assert.match(html,/<select id="tabs"/);assert.match(html,/id="tab-new"/);

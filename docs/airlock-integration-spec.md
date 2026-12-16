@@ -6,9 +6,11 @@ of the unwanted UI. This document is the handoff and acceptance contract.
 
 ## Existing Airlock applications (2026-12-16)
 
-Google Trends and Jira use `RegisterWorkspace` from the v0.2.0 Go client on
+Google Trends and Jira use `RegisterWorkspace` from the v0.3.0 Go client on
 their original deployments. Preserve their existing forms and data tools;
-the second tab is the original website, not a generic page-text search.
+pin the original form in the same native tab list as the website. Do not
+implement tabs in app templates. Connections belong in the browser settings,
+not below the viewer. Keep the form usable while the browser starts.
 Google Trends keeps Analytics and the HasData connection. Jira resolves the
 selected cloud ID against the caller's authorized sites before opening its
 dedicated profile. Browser login is independent of the read-only Jira API.

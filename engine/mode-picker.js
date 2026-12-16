@@ -68,7 +68,30 @@
  let timer,busy=false,submenu=false,navState={back:false,forward:false,hasPage:false};
  let tabsTimer,tabsHovered=false,tabsPointer=null;
  let tabPolicy='',tabCount=0,tabPolicyAction=null,policyPending=false;
- const singleOnly=()=>tabPolicy==='single'&&tabCount<=1;
+ const workspace={label:'',active:false,render:null};
+ const singleOnly=()=>!workspace.label&&tabPolicy==='single'&&tabCount<=1;
+ if(serverTabs)window.addEventListener('message',event=>{
+  if(event.source!==window.parent||window.parent===window||!event.origin?.startsWith('https://')||event.data?.type!=='dombrowser.workspace')return;
+  if(workspace.origin&&workspace.origin!==event.origin)return;
+  const notify=type=>event.source.postMessage({type,height:tabbar.offsetHeight},event.origin);
+  if(!workspace.origin){
+   workspace.origin=event.origin;
+   const connections=button('settings-connections','Подключения','<span class="mode-label">Подключения</span><span aria-hidden="true">›</span>');
+   connections.setAttribute('role','menuitem');connections.onclick=()=>{close(true);notify('dombrowser.connections')};
+   settings.insertBefore(connections,multi);
+  }
+  const label=event.data.label;
+  if(workspace.label||typeof label!=='string'||!label.trim()||label.length>80)return;
+  workspace.select=active=>{
+   workspace.active=active;body.toggleAttribute('data-app-active',active);
+   for(const el of [nav,foot,document.querySelector('#surface')])el.inert=active;
+   workspace.render?.();revealTabs();wake();
+   notify(active?'dombrowser.app':'dombrowser.site');
+  };
+  workspace.label=label;applyTabPolicy();workspace.select(true);
+  document.querySelector('#tab-new').addEventListener('click',()=>workspace.select(false));
+  if(window.ResizeObserver)new ResizeObserver(()=>{if(workspace.active)notify('dombrowser.app')}).observe(tabbar);
+ });
  function applyTabPolicy(){
   body.toggleAttribute('data-single-tab-only',singleOnly());
   multi.hidden=!serverTabs||!tabPolicy;
@@ -229,6 +252,6 @@
  for(const item of items)observer.observe(item,{attributes:true,attributeFilter:['aria-pressed','aria-busy','disabled','title','hidden']});
  globalThis.DOMBrowserModes?.subscribe(sync);
  new MutationObserver(()=>setNavigation(navState.back,navState.forward,navState.hasPage)).observe(body,{attributes:true,attributeFilter:['data-home-open']});
- globalThis.DOMBrowserChrome=Object.freeze({setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
+ globalThis.DOMBrowserChrome=Object.freeze({workspace,setNavigation,preferences:()=>({...prefs}),restorePreferences:p=>{if(p&&typeof p==='object'){prefs=normalized(p);save();apply()}},wake,revealTabs,setTabPolicy});
  page(false,false);setNavigation(false,false,false);sync();apply();
 })();

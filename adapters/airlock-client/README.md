@@ -39,5 +39,7 @@ Use `RegisterWorkspace(app, resolve)` instead of `Register` to add both an
 authenticated `/browser` iframe and the `read_site` tool beside an existing
 app. Resolve the optional `site` parameter against the caller's own sites;
 return a stable per-site `Connection` and an HTTPS home. Keep the original
-UI mounted and use `loading="lazy"` for the hidden browser. The embedded
-sign-in handshake matches `airlock-dombrowser/views/embed.js`.
+ UI mounted in a fixed, opaque `inset:0` sibling with `data-workspace-app="Tasks"`
+ above the full-size `/browser` iframe. The label becomes a pinned tab in the
+ native strip. Use `data-workspace-fallback` on a direct link to `/browser`
+ while loading or signing in. Do not add a separate tab switcher or footer.
