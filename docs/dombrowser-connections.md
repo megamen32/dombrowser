@@ -202,6 +202,12 @@ line counts alone do not establish that it would be cheaper.
 
 ## Delivery and acceptance
 
+For Local ↔ DOM/Screen, background network activity alone must not block a
+mode change or require a second click. Test in both directions with ongoing
+requests. Distinguish reconnecting the same running page after a network
+change from moving execution to another browser. Verify call continuity
+separately; a restored URL and profile do not prove a call resumed.
+
 1. **Browser first.** Use the browser tab inside the existing Jira and Google
    Trends applications. Verify the original UI, two accounts
    on one site, a clean third profile, restart, logout and profile switching.
