@@ -8,7 +8,12 @@ of the unwanted UI. This document is the handoff and acceptance contract.
 
 Decision and rationale: [ADR-0001 — One browser tab strip and settings menu](adr/0001-browser-controls.md).
 
-Google Trends and Jira use `RegisterWorkspace` from the v0.3.0 Go client on
+**Integration boundary:** Airlock itself cannot be modified for this project.
+Use its existing user-authorized routes and native application dependencies.
+An Airlock user opening Trends or Jira must not have to open the DOMBrowser
+application separately. Signing in to an external site remains independent.
+
+Google Trends and Jira use `RegisterWorkspace` from the v0.3.2 Go client on
 their original deployments. Preserve their existing forms and data tools;
 pin the original form in the same native tab list as the website. Do not
 implement tabs in app templates. Connections belong in the browser settings,
@@ -19,6 +24,14 @@ dedicated profile. Browser login is independent of the read-only Jira API.
 `read_site` reads the same personal tab. The browser iframe and the existing
 interface stay mounted when switching. Test the actual dashboard with
 `airlock-dombrowser/deployment/yc44/check.py`.
+
+**Open gap:** the current dashboard check completes first-use sign-in in a
+second tab. That does not prove single-entry launch. Test with a clean Chrome
+profile, sign into Airlock only, and open each original app without priming the
+provider. Fail on any extra page, provider sign-in prompt, or unavailable
+address bar. Check Settings → Connections, retained drafts and profile
+isolation with a second user. A successful `read_site` alone proves only the
+server path.
 
 ## Optional native provider pilot (historical)
 
@@ -105,7 +118,7 @@ the following experiment**. App root and integration Home are distinct.
    supported, caller-scoped delivery path. Evaluate a host-supported app launch
    or request delegation with the same authorized handlers. Do not copy browser
    cookies, put secrets in launch URLs, weaken access to public, or assume a
-   host extension exists. If platform work is needed, agree that change first.
+   host extension exists. Keep changes in the applications and DOMBrowser.
 
 ## Launch contract (proposal, not a shipped API)
 
