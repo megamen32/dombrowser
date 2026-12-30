@@ -52,6 +52,7 @@ node --test --test-concurrency=1 --test-timeout=90000 \
   engine/mode-shell.test.mjs \
   engine/live-mode-policy.test.mjs \
   engine/live-launcher.test.mjs \
+  engine/network-policy.test.mjs \
   engine/tab-strip.test.mjs \
   adapters/airlock-client/embed.test.mjs \
   engine/legacy-mode-policy.test.mjs \

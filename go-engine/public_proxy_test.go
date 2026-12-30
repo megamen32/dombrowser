@@ -47,6 +47,35 @@ func TestNetworkPolicy(t *testing.T) {
 	}
 }
 
+// The same table as engine/network-policy.test.mjs: an address named in allow
+// is a permitted resolver answer even when private, never a literal URL.
+func TestNetworkPolicyNamedAddress(t *testing.T) {
+	cfg, err := parseNetworkPolicy([]byte(`{"allow":["10.0.0.1","10.0.0.2","fd00::1"],"deny":["10.0.0.2/32","8.8.8.0/24"]}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		ip   string
+		dns  bool
+		want bool
+	}{
+		{"home address named in allow is a resolver answer", "10.0.0.1", true, true},
+		{"home IPv6 named in allow", "fd00::1", true, true},
+		{"mapped home address named in allow", "::ffff:10.0.0.1", true, true},
+		{"the same address in the link itself", "10.0.0.1", false, false},
+		{"home address not named", "10.0.0.9", true, false},
+		{"named, but deny wins", "10.0.0.2", true, false},
+		{"public, but deny wins", "8.8.8.8", true, false},
+		{"public", "1.1.1.1", true, true},
+		{"public literal", "1.1.1.1", false, true},
+	} {
+		if got := cfg.permits(netip.MustParseAddr(tc.ip), tc.dns); got != tc.want {
+			t.Errorf("%s: %s dns=%v got %v, want %v", tc.name, tc.ip, tc.dns, got, tc.want)
+		}
+	}
+}
+
 func TestNetworkPolicyReload(t *testing.T) {
 	path := t.TempDir() + "/network.json"
 	t.Setenv("DOM_MIRROR_NETWORK_CONFIG", path)

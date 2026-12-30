@@ -74,11 +74,14 @@ export async function resolvePublic(host,lookupFn=lookup,allowPrivate=process.en
   const cfg=await networkConfig();
   const literal=net.isIP(name);
   const answers=literal?[{address:name,family:literal}]:cfg.dnsServers?.length?await configuredLookup(name,cfg.dnsServers,cfg.connectTimeoutMs):await lookupFn(name,{all:true,verbatim:true});
-  if(!answers.length||answers.some(a=>{
-    const ip=ipaddr.process(a.address);
-    return cfg.deny.some(([range,bits])=>range.kind()===ip.kind()&&ip.match(range,bits))||!isPublicAddress(a.address,allowPrivate,literal?[]:cfg.allow);
-  }))throw Error('Non-public or protected address is not allowed by the browser network policy');
+  if(!answers.length||answers.some(a=>!permitsAnswer(cfg,a.address,literal,allowPrivate)))throw Error('Non-public or protected address is not allowed by the browser network policy');
   return cfg.connectTimeoutMs?{...answers[0],connectTimeoutMs:cfg.connectTimeoutMs}:answers[0];
+}
+// Pure: may one resolver answer be used? An address written in the URL itself
+// (literal) never gets the allow list, and deny wins over allow.
+export function permitsAnswer({allow,deny},address,literal,allowPrivate=false){
+  const ip=ipaddr.process(address);
+  return !deny.some(([range,bits])=>range.kind()===ip.kind()&&ip.match(range,bits))&&isPublicAddress(address,allowPrivate,literal?[]:allow);
 }
 // Opens a raw TCP stream to the destination, directly or as an HTTP CONNECT
 // tunnel through the upstream egress.

@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {resolvePublic} from './public-proxy.mjs';
+import {parseAllowList,permitsAnswer,resolvePublic} from './public-proxy.mjs';
+
+// The same table as TestNetworkPolicyNamedAddress in go-engine.
+test('an address named in allow is a resolver answer, never a literal',()=>{
+  const cfg={allow:parseAllowList('10.0.0.1 10.0.0.2 fd00::1'),deny:parseAllowList('10.0.0.2/32 8.8.8.0/24')};
+  for(const [name,address,literal,want] of [
+    ['home address named in allow is a resolver answer','10.0.0.1',false,true],
+    ['home IPv6 named in allow','fd00::1',false,true],
+    ['mapped home address named in allow','::ffff:10.0.0.1',false,true],
+    ['the same address in the link itself','10.0.0.1',true,false],
+    ['home address not named','10.0.0.9',false,false],
+    ['named, but deny wins','10.0.0.2',false,false],
+    ['public, but deny wins','8.8.8.8',false,false],
+    ['public','1.1.1.1',false,true],
+    ['public literal','1.1.1.1',true,true],
+  ])assert.equal(permitsAnswer(cfg,address,literal),want,name);
+});
 
 test('network file changes apply to the next DNS answer',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'network-'));
