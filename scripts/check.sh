@@ -63,6 +63,7 @@ node --test --test-concurrency=1 --test-timeout=90000 \
   adapters/scramjet/server-launch-token.test.mjs \
   adapters/scramjet/server-launcher.test.mjs \
   adapters/scramjet/public-launcher.test.mjs \
+  adapters/scramjet/owner-session.test.mjs \
   adapters/scramjet/server-only-http.test.mjs \
   adapters/scramjet/viewer-shell.test.mjs \
   pool/pool.test.mjs \
