@@ -36,6 +36,10 @@ disable automatic return.
 
 Environment variables:
 - DOM_MIRROR_CHROME_IDLE_MS=30000: empty-browser grace period.
+- DOM_MIRROR_CHROME_STARTUP_MS=30000: cold Chrome startup budget in milliseconds
+  (1–45000), from process launch through the initial DevTools target. It does
+  not change navigation or CDP command timeouts. On expiry the failed launch is
+  stopped and the caller receives a Chrome startup error, not a session ID.
 - CLIENT_FIRST_IDLE_RETURN_MS=300000: idle return delay; 0 disables automatic
   return.
 - CLIENT_FIRST_SWEEP_MS=15000: adapter sweep interval.

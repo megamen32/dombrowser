@@ -70,22 +70,6 @@ func (e *Engine) launchLocked(sessionProxy string) error {
 			chromedp.Flag("disable-extensions-except", extension), chromedp.Flag("load-extension", extension),
 			chromedp.Flag("enable-features", "NetworkService,NetworkServiceInProcess,WebMCP"), chromedp.Flag("proxy-server", sessionProxy))
 	}
-	var bootstrap *bootstrapTransport
-	opts = append(opts, chromedp.Flag("remote-debugging-address", "127.0.0.1"), chromedp.WithDialer(func(ctx context.Context, address string) (chromedp.Transport, error) {
-		dial, stopDial := context.WithTimeout(ctx, timeout)
-		defer stopDial()
-		connection, err := remote.DialContext(dial, address)
-		if err != nil {
-			return nil, err
-		}
-		bootstrap = newBootstrapTransport(connection)
-		return bootstrap, nil
-	}))
-	startupBudget := timeout
-	if e.browserStartupTimeout > 0 {
-		startupBudget = e.browserStartupTimeout
-		opts = append(opts, chromedp.WSURLReadTimeout(startupBudget))
-	}
 	var pipe *extensionPipe
 	if e.contextExtension != "" {
 		var err error
@@ -95,24 +79,46 @@ func (e *Engine) launchLocked(sessionProxy string) error {
 		}
 		opts = append(opts, chromedp.Flag("disable-extensions", false), chromedp.Flag("disable-component-extensions-with-background-pages", true), chromedp.Flag("enable-unsafe-extension-debugging", true), chromedp.Flag("remote-debugging-pipe", true), chromedp.ModifyCmdFunc(pipe.configure))
 	}
-	alloc, stopAlloc := chromedp.NewExecAllocator(e.parent, opts...)
+	startupBudget := e.browserStartupTimeout
+	deadline := time.Now().Add(startupBudget)
+	var bootstrap *bootstrapTransport
+	opts = append(opts, chromedp.WSURLReadTimeout(startupBudget), chromedp.Flag("remote-debugging-address", "127.0.0.1"),
+		chromedp.WithDialer(func(ctx context.Context, address string) (chromedp.Transport, error) {
+			// Give the WebSocket handshake the same deadline, not another full
+			// budget or the steady-state command timeout.
+			dial, stopDial := context.WithDeadline(ctx, deadline)
+			defer stopDial()
+			connection, err := remote.DialContext(dial, address)
+			if err != nil {
+				return nil, err
+			}
+			bootstrap = newBootstrapTransport(connection)
+			return bootstrap, nil
+		}))
+	// A deadline may fire before Allocate takes ownership of Chrome. Only
+	// cancel the lifetime from the timer: Chromedp's stopRoot also waits on
+	// the allocation semaphore and must run once, after initialization returns.
+	lifetime, cancelLaunch := context.WithCancel(e.parent)
+	alloc, stopAlloc := chromedp.NewExecAllocator(lifetime, opts...)
 	root, stopRoot := chromedp.NewContext(alloc)
 	stop := func() {
+		cancelLaunch()
 		stopRoot()
 		stopAlloc()
 		if pipe != nil {
 			pipe.close()
 		}
 	}
-	if err := initializeWithStartupBudget(root, stopRoot, startupBudget, func() error { return chromedp.Do(root) }); err != nil {
+	initErr := initializeBy(root, cancelLaunch, deadline, func() error { return chromedp.Do(root) })
+	if err := chromeStartupFailure(initErr, startupBudget); err != nil {
 		stop()
-		return fmt.Errorf("start Chrome: %w", err)
+		return err
 	}
 	if pipe != nil {
-		url, err := pipe.load(e.contextExtension, startupBudget)
+		url, err := pipe.load(e.contextExtension, timeout)
 		if err != nil {
 			stop()
-			return err
+			return fmt.Errorf("Не удалось загрузить расширение Chrome: %w", err)
 		}
 		e.workerURL = url
 	}
@@ -144,7 +150,7 @@ func (e *Engine) launchLocked(sessionProxy string) error {
 	}
 	if err := e.startTargetGuard(); err != nil {
 		e.stopBrowserLocked()
-		return err
+		return fmt.Errorf("Не удалось настроить вкладки Chrome: %w", err)
 	}
 	e.running.Store(&browserGeneration{ctx: root})
 	go func() {

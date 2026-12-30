@@ -66,14 +66,12 @@ func TestExplicitTabActivationLive(t *testing.T) {
 	}
 	fixture := []byte(`<!doctype html><title>Owned activation opener</title><input id="draft"><a id="popup" href="https://demo.invalid/fixture/next" target="_blank">Open actual popup</a><script>globalThis.__activationBoot='opener-'+Math.random()</script>`)
 	next := []byte(`<!doctype html><title>Owned activation popup</title><input id="draft"><script>globalThis.__activationBoot='popup-'+Math.random()</script>`)
-	e, err := New(context.Background(), chrome, fixture, 1, 2, WithRecorder(bundle), WithNextFixture(next))
+	// This test verifies tab semantics, not cold-start performance.
+	e, err := New(context.Background(), chrome, fixture, 1, 2, WithRecorder(bundle), WithNextFixture(next), WithBrowserStartupTimeout(45*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	// These tests verify real tab semantics, not cold-start performance.
-	// Preserve the production 15-second deadline and per-operation limits.
-	e.browserStartupTimeout = 45 * time.Second
 	started := time.Now()
 	s, err := e.Open()
 	t.Logf("cold Chromium session open: %s", time.Since(started))

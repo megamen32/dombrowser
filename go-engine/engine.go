@@ -37,7 +37,7 @@ type Engine struct {
 	parent                      context.Context
 	chrome                      string
 	browserIdle                 time.Duration
-	browserStartupTimeout       time.Duration // Optional allowance for cold-start integration tests.
+	browserStartupTimeout       time.Duration
 	idleTimer                   *time.Timer
 	routeID                     string
 	root                        context.Context
@@ -145,7 +145,7 @@ func New(parent context.Context, chrome string, fixture []byte, maxSessions, max
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{helperLimit: helperLimit, parent: parent, chrome: chrome, browserIdle: 30 * time.Second, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
+	e := &Engine{helperLimit: helperLimit, parent: parent, chrome: chrome, browserIdle: 30 * time.Second, browserStartupTimeout: DefaultBrowserStartupTimeout, sessions: make(map[*Session]struct{}), maxSessions: maxSessions, maxTabs: maxTabs, fixtures: map[string][]byte{FixtureURL: append([]byte(nil), fixture...)}}
 	for _, option := range options {
 		if err := option(e); err != nil {
 			return nil, err

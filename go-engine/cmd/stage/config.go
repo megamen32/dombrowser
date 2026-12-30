@@ -23,8 +23,7 @@ func credentialPath() string {
 	return ""
 }
 
-func durationEnv(name string, fallback time.Duration) (time.Duration, error) {
-	v := os.Getenv(name)
+func durationSetting(name, v string, fallback time.Duration) (time.Duration, error) {
 	if v == "" {
 		return fallback, nil
 	}
