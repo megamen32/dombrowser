@@ -62,6 +62,7 @@ function embeddedState(){
  const cached=tab?.url&&startPage?.entries().find(item=>item.url===new URL(tab.url).origin+'/')?.icon;
  embed.publish({
   navigate:go,
+  tools:tab?.url&&!tab.home&&!tab.navigationTicket&&!tab.navigationError?embedTools:null,
   mode:requested=>{if(requested!=='scramjet'&&!root.inert&&canHandoff&&modeAllowed(requested))void transfer(requested)}
  },{
   page:tab?.url&&!tab.home&&!tab.navigationError?{url:tab.url,title:tab.title,icon:cached||icon}:null,
@@ -678,6 +679,26 @@ function localDriver(browser,frame){
  return browser.connect({document:frame.contentDocument,sessionId:returnSourceSessionId||'local',tabId:active.id,
   storage:sessionStorage,getURL:()=>currentURL().href,onCursor:event=>projectLocal(browser,frame,event)});
 }
+function embeddedPage(){
+ const api=globalThis.BezBrowserWebMCP,tab=active,frame=tab?.element;
+ if(!api||phase!=='client'||tab?.home||tab?.navigationTicket||tab?.navigationError||
+    committedReturnCoordinator||!frame?.contentDocument?.body)throw Error('Local page unavailable');
+ return {page:localDriver(api,frame),tab:tab.id};
+}
+const embedTools={
+ read(signal){
+  signal.throwIfAborted();
+  const {page,tab}=embeddedPage();
+  return {...page.snapshot(),tab};
+ },
+ write(name,args,seen,signal){
+  signal.throwIfAborted();
+  const {page,tab}=embeddedPage();
+  if(tab!==seen.tab)throw Error('Stale tab');
+  return page.execute({tabId:seen.tabId,documentId:seen.documentId,revision:seen.revision,
+   operationId:crypto.randomUUID(),name,args});
+ }
+};
 async function serveLocalTools(browser,driver){
  let observation;
  while(phase==='client'){
