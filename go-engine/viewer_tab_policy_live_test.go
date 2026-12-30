@@ -26,14 +26,12 @@ func TestViewerTabPolicyLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := []byte(`<!doctype html><title>Opener</title><a id="popup" target="_blank" href="https://demo.invalid/fixture/next">Open link</a><button id="script" onclick="window.open('https://demo.invalid/fixture/next','_blank')">Open window</button>`)
-	e, err := New(context.Background(), chrome, fixture, 1, 3, WithRecorder(bundle), WithNextFixture([]byte("<title>Next</title>")))
+	// This test verifies tab semantics, not cold-start performance.
+	e, err := New(context.Background(), chrome, fixture, 1, 3, WithRecorder(bundle), WithNextFixture([]byte("<title>Next</title>")), WithBrowserStartupTimeout(45*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	// These tests verify real tab semantics, not cold-start performance.
-	// Preserve the production 15-second deadline and per-operation limits.
-	e.browserStartupTimeout = 45 * time.Second
 	started := time.Now()
 	s, err := e.Open()
 	t.Logf("cold Chromium session open: %s", time.Since(started))

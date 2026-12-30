@@ -29,6 +29,8 @@ import (
 const maxSessions = 3
 const maxTabs = 8
 const cookie = "dombrowser_go_stage"
+const chromeIdleSetting = "DOM_MIRROR_CHROME_IDLE_MS"
+const chromeStartupSetting = "DOM_MIRROR_CHROME_STARTUP_MS"
 
 type session struct {
 	core                          coreState
@@ -174,11 +176,11 @@ func (s *session) addURLWithSessionStorage(url string, state *engine.SessionStor
 		t, err = s.browser.NewTab()
 	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("Не удалось открыть вкладку Chrome: %w", err)
 	}
 	if err = t.Navigate(url); err != nil {
 		t.Close()
-		return "", err
+		return "", fmt.Errorf("Не удалось загрузить страницу: %w", err)
 	}
 	id := token()
 	s.tabs[id] = t
@@ -918,7 +920,11 @@ func main() {
 	if err = validatePublicBase(*publicBase); err != nil {
 		log.Fatal(err)
 	}
-	idle, err := durationEnv("DOM_MIRROR_CHROME_IDLE_MS", 30*time.Second)
+	idle, err := durationSetting(chromeIdleSetting, os.Getenv(chromeIdleSetting), 30*time.Second)
+	if err != nil {
+		log.Fatal(err)
+	}
+	startup, err := durationSetting(chromeStartupSetting, os.Getenv(chromeStartupSetting), engine.DefaultBrowserStartupTimeout)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -937,7 +943,7 @@ func main() {
 	bundle := read(*rrweb)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(read(*next)), engine.WithRouteID(pool.routeID), engine.WithBrowserIdleTimeout(idle)}
+	opts := []engine.Option{engine.WithRecorder(bundle), engine.WithNextFixture(read(*next)), engine.WithRouteID(pool.routeID), engine.WithBrowserIdleTimeout(idle), engine.WithBrowserStartupTimeout(startup)}
 	fixtureOption, err := fixtureResourceOption(*fixtureResources, *preview)
 	if err != nil {
 		log.Fatal(err)
