@@ -110,10 +110,14 @@ and Local services. Example (defaults, no installation-specific addresses):
 ```
 
 Replace the file atomically. Each new direct connection reads it; existing
-tunnels and tabs keep running. `allow` overrides the legacy environment list
-for DNS answers only. `deny` wins, including for literal URLs. Use IPs or
+tunnels and tabs keep running. `allow` replaces the legacy environment list
+and applies to DNS answers only: a name may resolve to an address named
+there even when it is private, e.g. an owner's site that resolves to a home
+address on this host. The same address written directly in a URL is still
+refused. `deny` wins over `allow`, including for literal URLs. Use IPs or
 CIDRs for both. Empty `dnsServers` uses system DNS; otherwise supply resolver
-IPs (port 53). The timeout is for Go connection establishment and Local
+IPs (port 53). With `dnsServers` set, the Go engine still answers names
+from `/etc/hosts`. The timeout is for Go connection establishment and Local
 CONNECT tunnels. Invalid files fail new direct connections. A separately
 configured Local upstream proxy resolves names and enforces its own policy.
 

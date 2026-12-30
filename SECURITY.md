@@ -9,5 +9,7 @@
 - Browser profile directories contain sensitive site state. Keep them private;
   do not include them in logs, backups intended for publication, or Git.
 - The public URL mode rejects private and special-use network destinations.
+  Only a DNS answer to an address the operator named in `allow` is exempt;
+  a private literal URL is always refused.
   A site registry is operator-controlled, not an untrusted URL allowlist.
 - Do not expose Chromium DevTools endpoints or the native worker publicly.

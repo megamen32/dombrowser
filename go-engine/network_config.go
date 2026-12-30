@@ -83,8 +83,9 @@ func (p networkPolicy) permits(ip netip.Addr, dns bool) bool {
 	if publicIP(ip) {
 		return true
 	}
-	// Synthetic edge IPs are resolver answers, never direct URL destinations.
-	if dns && ip.IsGlobalUnicast() && !ip.IsPrivate() && ip.Zone() == "" {
+	// An operator-named address is trusted as a resolver answer, home or not,
+	// never as a direct URL destination.
+	if dns && ip.IsGlobalUnicast() && ip.Zone() == "" {
 		for _, prefix := range p.allow {
 			if prefix.Contains(ip) {
 				return true
@@ -95,6 +96,8 @@ func (p networkPolicy) permits(ip netip.Addr, dns bool) bool {
 }
 
 func (p networkPolicy) lookup(ctx context.Context, name string) ([]netip.Addr, error) {
+	// The Go resolver reads /etc/hosts before asking these servers; the answer
+	// still passes through permits.
 	var err error
 	for _, server := range p.servers {
 		resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
