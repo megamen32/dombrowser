@@ -213,6 +213,24 @@ may announce it. Commands do not cross into an arbitrary iframe or mint or
 transfer credentials to the parent.
 
 An embed does not grant MCP rights to a session that did not have them before:
+the public Local launcher still creates a viewer-only session. MCP clients
+must use their existing authorized session entry point.
+
+### Page tools for an embedded desktop
+
+`dombrowser.embed.v1` reports `tools: true` when the viewer provides the
+page-tool channel. The named parent may send a `tool` message scoped to its
+existing `instance`, with a UUID `id` and `name: browser_snapshot`. The
+`tool-result` with that `id` returns a `value` with the snapshot ID and
+numbered visible controls. `browser_click` and `browser_type` require that
+snapshot ID in `snapshot` and a listed `target`; typing takes `text` and
+never submits. Take a new snapshot after any attempted action. The receiver
+uses the current viewer's tab and DOMBrowser's document/revision checks,
+never credentials supplied by the parent. There is no JavaScript evaluation
+or tab-selection tool on this channel. The parent must confirm writes;
+`tool-cancel` with the in-flight ID discards its reply and aborts outstanding
+transport, but cannot undo input already dispatched to the site.
+
 without the signed-in, mapped owner described next, the Local launcher still
 creates a viewer-only session. MCP clients must use their existing authorized
 session entry point.

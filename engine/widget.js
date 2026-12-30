@@ -184,6 +184,7 @@
     const buttons=[localButton,domButton,displayButton];
     const allowed=buttons.filter(b=>b&&!b.hidden&&!b.disabled).map(b=>b.dataset.mode);
     embed.publish({
+      tools:localTransport&&hasBrowserCore&&page&&!document.body.hasAttribute('data-readonly')?embedTools:null,
       navigate:url=>{if(!document.body.hasAttribute('data-readonly')){startPage?.hide();void action({action:'navigate',url});}},
       mode:requested=>buttons.find(button=>button?.dataset.mode===requested)?.click()
     },{page,mode,loading:!!displayRequest||returningClient||document.body.hasAttribute('data-navigation-busy'),allowed});
@@ -240,6 +241,29 @@
       }
     }
   }
+  async function embedRequest(payload,tab,id,signal){
+    signal.throwIfAborted();
+    if(!hasBrowserCore||!tab||tab!==activeTab||!id||id!==session||disposed||
+       returningClient||displayRequest||document.body.hasAttribute('data-readonly')||
+       document.body.hasAttribute('data-navigation-busy'))throw Error('Browser session unavailable');
+    const result=await localTransport.call('browser_action',{
+      action:'webmcp',session_id:id,expected_tab:tab,value:JSON.stringify(payload)
+    },signal);
+    signal.throwIfAborted();
+    if(result.isError||tab!==activeTab||id!==session)throw Error('Browser session changed');
+    return result.structuredContent;
+  }
+  const embedTools={
+    async read(signal){
+      const tab=activeTab,id=session;
+      const snapshot=await embedRequest({name:'browser_snapshot',refs:true},tab,id,signal);
+      return {...snapshot,tab,session:id};
+    },
+    write(name,args,seen,signal){
+      return embedRequest({name,args,documentId:seen.documentId,revision:seen.revision},
+        seen.tab,seen.session,signal);
+    }
+  };
   let hasBrowserCore=false;
   function installWebMCP(){
     const api=globalThis.BezBrowserWebMCP,context=document.modelContext||navigator.modelContext;
