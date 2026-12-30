@@ -57,20 +57,32 @@ export function ownerSession(body){
   return {session_id:content.session_id,control};
 }
 
+// The page the window opens; anything else is not a page address.
+export function pageURL(raw){
+  if(typeof raw!=='string'||raw.length>4096)return '';
+  try{
+    const url=new URL(raw);
+    return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
+  }catch{return '';}
+}
+
 export async function createOwnerSession({loginFile=process.env.DOM_OWNER_LOGIN_FILE,tokenFile=process.env.DOM_GO_MCP_TOKEN_FILE,url=process.env.DOM_GO_ENGINE_URL,fetchImpl=fetch}={}){
   if(!loginFile||!tokenFile||!url)return null;
   const config=parseOwnerLogin(await readFile(loginFile,'utf8'));
   const token=(await readFile(tokenFile,'utf8')).trim();
   if(token.length<32)throw Error('Invalid owner MCP token file');
   const mcp=new URL('/mcp',url);
-  return Object.freeze({async open(cookieHeader){
+  return Object.freeze({async open(cookieHeader,raw){
+    // The session starts on the window's page: an empty page cannot move to Local.
+    const page=pageURL(raw);
+    if(!page)return null;
     const value=cookieValue(cookieHeader,config.cookie);
     if(!value)return null;
     const check=await fetchImpl(config.check,{headers:{cookie:config.cookie+'='+value},redirect:'manual'});
     const profile=loginSubject(config,check.status,check.headers.get('x-gptadmin-user'));
     if(!profile)return null;
     const reply=await fetchImpl(mcp,{method:'POST',redirect:'manual',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},
-      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'browser_open',arguments:{profile,url:'about:blank'}}})});
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'browser_open',arguments:{profile,url:page}}})});
     if(!reply.ok)throw Error('The owner browser session is unavailable');
     return ownerSession(await reply.json());
   }});

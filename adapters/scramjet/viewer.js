@@ -11,6 +11,11 @@ domButton.disabled=display.disabled=true;
 const navigation=globalThis.DOMBrowserNavigation,sessionKey='dombrowser:client-session:v1';
 let token='',rememberedURL='';
 const returnSourceSessionId=new URLSearchParams(location.search).get('return')||'';
+function pageAddress(raw){try{const u=new URL(raw||'');return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';}catch{return ''}}
+const requestedURL=pageAddress(new URLSearchParams(location.search).get('url'));
+// A window that continues in the owner's session already shows the address it was
+// opened with, so the host's first navigation there does nothing.
+let openedURL=globalThis.DOMBrowserEmbed&&returnSourceSessionId?requestedURL:'';
 try{token=decodeURIComponent(location.hash.slice(1))}catch{}
 const suppliedToken=token;
 try{
@@ -182,7 +187,7 @@ function newTab(url=''){
  const element=document.createElement('iframe');element.title='Client-first browser';element.setAttribute('allow',"tools 'none'");root.append(element);
  const tab={id:String(++nextTab),element,frame:controller.createFrame(element),url:'',title:''};
  tabs.push(tab);element.addEventListener('load',()=>{if(active===tab)globalThis.BezBrowserWebMCP?.paintCursor?.('clear');if(phase==='client'&&tabs.includes(tab))refreshTab(tab,false,true)});
- selectTab(tab);if(url)go(url);
+ selectTab(tab);if(url)go(url,true);
 }
 function closeTab(closing=active){
  if(!closing)return;
@@ -244,9 +249,9 @@ const transport={ready:true,async init(){},
   finally{inFlight--;if(write)writes--}
  }
 };
-function go(raw){
+function go(raw,first=false){
  if(phase!=='client'||!active){say(phase==='starting'?'Браузер ещё подключается…':'Нет действующей сессии. Открой ссылку запуска браузера.',true);return;}
- try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();beginNavigation(active,u.href);active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
+ try{if(startPage?.visible())raw=startPage.address(raw);const u=new URL(/^https?:\/\//i.test(raw.trim())?raw.trim():'https://'+raw.trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error('Нужен HTTP(S) URL');if(!first){if(openedURL&&u.href===active.url){openedURL='';return;}openedURL='';}active.url=u.href;active.title='';active.home=false;active.lastRequested=u.href;if(active.history)active.history.pending=null;startPage?.hide();beginNavigation(active,u.href);active.frame.go(u.href);updateTabs();say('Открываю '+u.hostname+'…')}
  catch(e){say(e.message,true)}
 }
 const tabNavigation=globalThis.DOMBrowserChrome.navigation;
@@ -1091,7 +1096,7 @@ async function restoreCommittedReturn(){
 async function start(){
  if(!modeAllowed('scramjet'))throw Error('Локальный режим отключён в этом приложении');
  if(!token&&!returnSourceSessionId){
-  const launch=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store'});
+  const launch=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(requestedURL?{url:requestedURL}:{}),cache:'no-store'});
   if(launch.ok){
    const grant=await launch.json();
    // The signed-in owner's window continues in their own session, not a new one.

@@ -20,17 +20,19 @@ export function createPublicLauncher({origin,enabled=false,launcher,local,owner=
     throw fail(403,'launcher_origin_mismatch','Browser startup requires the canonical same origin');
    let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>1024)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
    let input;try{input=JSON.parse(raw||'{}');}catch{throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
-   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');
+   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>key!=='url'))throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');
+   // The window's first page; each entry validates it against its own policy.
+   const address=typeof input.url==='string'?input.url:'';
    if(!launcher&&!local&&!owner)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
    const current=now();if(current-window>=60_000){window=current;issued=0;}
    if(issued>=30)return json(res,429,{error:'Browser startup is busy; retry shortly',code:'public_launch_rate_limited'},{'Retry-After':'60'});
    issued++;
    // The signed-in owner's window is their own session; everyone else needs the opt-in.
-   const ownerURL=owner?await owner(req):null;
+   const ownerURL=owner?await owner(req,address):null;
    if(ownerURL)return json(res,200,{owner_url:ownerURL});
    if(!enabled)throw fail(403,'public_launch_disabled','Public browser startup is disabled');
    if(local){
-    const minted=local();
+    const minted=await local(address);
     return json(res,200,{client_token:new URL(minted.url).hash.slice(1),expires_in:minted.expires_in});
    }
    const minted=await launcher.mint(),url=new URL(minted.url),token=url.hash.slice('#launcher='.length);

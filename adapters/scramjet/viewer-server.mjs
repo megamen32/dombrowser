@@ -17,7 +17,7 @@ import {toStorageState,fromStorageState,sessionStorageTransferOf} from './handof
 import {createGoBackend} from './go-backend.mjs';
 import {configuredStartURL} from './server-launcher.mjs';
 import {configuredPublicLaunch,createPublicLauncher} from './public-launcher.mjs';
-import {createOwnerSession} from './owner-session.mjs';
+import {createOwnerSession,pageURL} from './owner-session.mjs';
 import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
 import {patchScramjetStorageSource} from './storage-bridge.js';
 import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
@@ -37,7 +37,7 @@ const liveOptions={owner,startURL,publicLaunch,launcherCheckURL:checkedLauncherU
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
 const ownerSession=goBackend&&localEnabled?await createOwnerSession():null;
-const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:serverOnly?goBackend?.launcher:null,local:localEnabled?()=>createLocalSession(''):null,owner:ownerSession?ownerWindow:null});
+const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:serverOnly?goBackend?.launcher:null,local:localEnabled?address=>createLocalSession(pageURL(address)):null,owner:ownerSession?ownerWindow:null});
 // A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
 // entry points remain available through their existing all-modes application.
 const legacyNative=!goBackend&&allowedModes.some(mode=>mode!=='scramjet')?await import('../../engine/browser.mjs'):null;
@@ -339,9 +339,9 @@ async function adoptControl(control,data){
 }
 // The signed-in owner's window is their own MCP session, adopted by this viewer.
 // A window that cannot become that session still opens, without agent access.
-async function ownerWindow(req){
+async function ownerWindow(req,address){
  try{
-  const opened=await ownerSession.open(req.headers.cookie);
+  const opened=await ownerSession.open(req.headers.cookie,address);
   return opened?(await adoptControl(opened.control,{})).viewer_url:null;
  }catch(error){
   console.warn('Owner window session unavailable:',String(error.message).slice(0,200));

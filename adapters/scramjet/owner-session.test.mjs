@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cookieValue,loginSubject,ownerSession,parseOwnerLogin} from './owner-session.mjs';
+import {cookieValue,loginSubject,ownerSession,pageURL,parseOwnerLogin} from './owner-session.mjs';
 
 const valid={check:'http://127.0.0.1:18991/check',login:'https://auth.example/login',cookie:'gptadmin_auth',subjects:{alice:'owner'}};
 
@@ -23,8 +23,23 @@ test('owner login accepts the existing login file and refuses anything else',()=
   ]) assert.throws(()=>parseOwnerLogin(raw),/Invalid owner login configuration/);
 });
 
+test('only an HTTP(S) address is a page',()=>{
+ for(const [raw,expected] of [
+  ['https://example.com/page','https://example.com/page'],
+  ['http://example.com','http://example.com/'],
+  ['ftp://example.com/file',''],
+  ['javascript:alert(1)',''],
+  ['https://user:pass@example.com/',''],
+  ['example.com',''],
+  ['',''],
+  [null,''],
+  [42,''],
+  ['https://example.com/'+'a'.repeat(4096),''],
+ ]) assert.equal(pageURL(raw),expected);
+});
+
 test('the login cookie is read by its exact name',()=>{
-  for(const [header,name,expected] of [
+ for(const [header,name,expected] of [
    ['gptadmin_auth=alice','gptadmin_auth','alice'],
    ['a=1; gptadmin_auth=alice; b=2','gptadmin_auth','alice'],
    ['gptadmin_auth=a=b','gptadmin_auth','a=b'],

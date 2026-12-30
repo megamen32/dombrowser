@@ -203,6 +203,9 @@ forward the login cookie to the viewer.
 On `/view-api/launcher` the viewer verifies the cookie through `check`, opens
 the owner's profile with the existing `browser_open` MCP tool and adopts that
 session into Local; the reply is `owner_url` and the window continues there.
+The desktop passes the window's first address as `url` on the viewer URL: the
+owner's session starts on that page, because an empty page cannot move to
+Local, and the host's first navigation to it is not repeated.
 The capability stays inside the viewer document: it is never sent to the
 desktop, its configuration or the parent page. Without a signed-in, mapped
 user the window keeps its viewer-only session and no MCP client can see it.

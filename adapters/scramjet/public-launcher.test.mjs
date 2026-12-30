@@ -55,15 +55,20 @@ test('disabled public grant route cannot mint and mint admission is bounded',asy
 });
 
 test('a signed-in owner gets their own session before the public opt-in',async t=>{
-  const owner=req=>req.headers.cookie==='gptadmin_auth=alice'?'https://viewer.example/?return=1#capability':null;
+  const addresses=[];
+  const owner=(req,address)=>{addresses.push(address);return req.headers.cookie==='gptadmin_auth=alice'?'https://viewer.example/?return=1#capability':null;};
   const closed=await fixture(t,{enabled:false,owner});
-  const mine=await closed.request({origin:closed.origin,cookie:'gptadmin_auth=alice'});
+  const mine=await closed.request({origin:closed.origin,cookie:'gptadmin_auth=alice'},'POST','{"url":"https://example.com/page"}');
   assert.equal(mine.status,200);assert.deepEqual(mine.value,{owner_url:'https://viewer.example/?return=1#capability'});assert.equal(closed.mints,0);
+  assert.deepEqual(addresses,['https://example.com/page']);
   const anonymous=await closed.request({origin:closed.origin});
   assert.equal(anonymous.status,403);assert.equal(anonymous.value.code,'public_launch_disabled');
+  assert.deepEqual(addresses,['https://example.com/page','']);
   const open=await fixture(t,{owner});
   const guest=await open.request({origin:open.origin,cookie:'gptadmin_auth=bob'});
   assert.equal(guest.status,200);assert.equal(guest.value.launcher_token,'fixture.'+'a'.repeat(43));
+  for(const body of ['{"other":1}','{"url":"https://example.com/","other":1}','[]'])assert.equal((await open.request({origin:open.origin},'POST',body)).status,400);
+  assert.equal((await open.request({origin:open.origin},'POST','{"url":5}')).status,200);
 });
 
 test('public mint allocates no native session and its grant reuses existing durable start admission',async t=>{
