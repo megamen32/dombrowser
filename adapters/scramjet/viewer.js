@@ -8,7 +8,8 @@ const startPage=globalThis.DOMBrowserHome,iconAttempts=new Set();
 localButton.setAttribute('aria-pressed','true');
 localButton.title='Scramjet: локальный браузер';
 domButton.disabled=display.disabled=true;
-const navigation=globalThis.DOMBrowserNavigation,sessionKey='dombrowser:client-session:v1';
+const navigation=globalThis.DOMBrowserNavigation,embed=globalThis.DOMBrowserEmbed;
+const defaultSessionKey='dombrowser:client-session:v1',sessionKey=embed?.key(defaultSessionKey)||defaultSessionKey;
 let token='',rememberedURL='';
 const returnSourceSessionId=new URLSearchParams(location.search).get('return')||'';
 function pageAddress(raw){try{const u=new URL(raw||'');return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';}catch{return ''}}
@@ -35,7 +36,7 @@ function beginNavigation(tab,url){
 }
 function failNavigation(tab,message){
  if(!tab?.navigationTicket)return;
- tab.navigationError=true;navigation?.finish(tab.navigationTicket,message,true);
+ tab.navigationError=true;navigation?.finish(tab.navigationTicket,message,true);if(tab===active)embed?.fail();
 }
 let storageBridge,storageScope,cookieState,canonicalTabStorage,sessionStorageTransferVersion=0,deferredActivationVersion=0,forwardRecoveryKey='';
 let committedStorageTransferVersion=0,committedRecoveryKey='',committedRuntime,committedJournal,committedNetworkOwner,committedDOMFenceFactory,committedReturnRuntime,committedReturnCoordinator;
@@ -51,9 +52,28 @@ const setPhase=(next,message)=>{
  phase=next;localButton.disabled=next!=='client'||!modeAllowed('scramjet');select.disabled=next!=='client';
  address.disabled=next!=='client';document.querySelector('#nav button[type=submit]').disabled=next!=='client';
  for(const b of [domButton,display]){b.disabled=next!=='client'||!!committedReturnCoordinator||!canHandoff||!modeAllowed(b.dataset.mode);b.setAttribute('aria-busy',String((next==='transferring'||next==='draining')&&b.dataset.mode===transferMode));}
- say(message)
+ say(message);
+ if(next==='failed')embed?.fail();
 };
 const tabNodes=new Map();
+function embeddedState(){
+ if(!embed||phase!=='client')return;
+ const tab=active;
+ let icon=null;
+ try{
+  const href=tab?.element.contentDocument?.querySelector('link[rel~="icon"]')?.getAttribute('href')||'/favicon.ico';
+  if(tab?.url)icon=new URL(href,tab.url).href;
+ }catch{}
+ const cached=tab?.url&&startPage?.entries().find(item=>item.url===new URL(tab.url).origin+'/')?.icon;
+ embed.publish({
+  navigate:go,
+  mode:requested=>{if(requested!=='scramjet'&&!root.inert&&canHandoff&&modeAllowed(requested))void transfer(requested)}
+ },{
+  page:tab?.url&&!tab.home&&!tab.navigationError?{url:tab.url,title:tab.title,icon:cached||icon}:null,
+  mode:'local',loading:!!tab?.navigationTicket,
+  allowed:[localButton,domButton,display].filter(button=>!button.disabled).map(button=>button.dataset.mode)
+ });
+}
 function updateTabs(){
  select.replaceChildren(...tabs.map(t=>{const o=document.createElement('option');o.value=t.id;o.textContent=t.title||t.url||'Новая вкладка';return o}));
  if(active)select.value=active.id;
@@ -69,6 +89,7 @@ function updateTabs(){
   if(added&&workspace.label)globalThis.DOMBrowserChrome.revealTabs();
  }
  document.querySelector('#tab-new').disabled=tabs.length>=8;
+ embeddedState();
 }
 function currentURL(tab=active){
  const raw=new URL(tab.element.contentWindow.location.href);
@@ -93,7 +114,7 @@ async function rememberTab(tab,url){
   const mime=(result.headers||[]).find(([k])=>k.toLowerCase()==='content-type')?.[1]?.split(';')[0];
   if(result.status!==200||!mime)return;
   const icon=await startPage.thumbnail(result.body,mime);
-  if(icon)startPage.remember(url,icon);
+  if(icon){startPage.remember(url,icon);if(tab===active)embeddedState();}
  }catch{}
 }
 // Chromium's Navigation API, when available, is authoritative. Older or
@@ -132,6 +153,7 @@ function bindNavigation(tab){
   const win=tab.element.contentWindow,doc=tab.element.contentDocument;
   if(!doc||tab.navDocument===doc)return;
   tab.navDocument=doc;
+ if(embed)doc.addEventListener('pointerdown',embed.focus,true);
   win.addEventListener('popstate',()=>{if(tabs.includes(tab))refreshTab(tab,true)});
   win.addEventListener('hashchange',()=>{if(tabs.includes(tab))refreshTab(tab)});
   const n=win.navigation;
@@ -262,7 +284,8 @@ if(window.parent!==window)try{
 }catch{}
 function showNative(url){
  globalThis.DOMBrowserChrome?.workspace.saveSwitch();
- location.replace(embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url);
+ const target=embeddedHome?url+'&home='+encodeURIComponent(embeddedHome):url;
+ location.replace(embed?.withScope(target)||target);
 }
 document.querySelector('#demo').title='Начальная страница';
 document.querySelector('#demo').setAttribute('aria-label','Начальная страница');

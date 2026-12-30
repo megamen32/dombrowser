@@ -68,7 +68,7 @@
   }
   // The host's standard WebUI inspector selects this marked iframe. Its
   // refs remain the SDK's own; only the execution of actions is adapted.
-  const localTransport=window.DOMBrowserTransport;
+  const localTransport=window.DOMBrowserTransport,embed=globalThis.DOMBrowserEmbed;
   const tabNavigation=globalThis.DOMBrowserChrome?.navigation||createTabNavigation();
   let surfaceVersion=0,displayURL='',surfaceKey='';
   function markSurface(f){
@@ -168,7 +168,7 @@
   }
   // Navigation completion belongs to action()'s captured ticket. An older
   // queued input failure must never finish the currently visible navigation.
-  function fail(e){error.textContent=' '+(e.message||String(e));}
+  function fail(e){error.textContent=' '+(e.message||String(e));globalThis.DOMBrowserEmbed?.fail();}
   let pushMode=false,transportEpoch=0;
   function setTransport(mode){
     const value=mode==='push';if(value===pushMode)return;
@@ -176,6 +176,18 @@
     if(!pushMode&&session)void poll(session);
   }
   let webTabs=[],webRegistration=null,webRegistering=false;
+  function embeddedState(){
+    if(!embed||!session)return;
+    const tab=webTabs.find(t=>t.active);
+    const mode=lastDisplayFrame?.mode==='pixels'?'screen':'dom';
+    const page=tab?.url?{url:tab.url,title:tab.title}:null;
+    const buttons=[localButton,domButton,displayButton];
+    const allowed=buttons.filter(b=>b&&!b.hidden&&!b.disabled).map(b=>b.dataset.mode);
+    embed.publish({
+      navigate:url=>{if(!document.body.hasAttribute('data-readonly')){startPage?.hide();void action({action:'navigate',url});}},
+      mode:requested=>buttons.find(button=>button?.dataset.mode===requested)?.click()
+    },{page,mode,loading:!!displayRequest||returningClient||document.body.hasAttribute('data-navigation-busy'),allowed});
+  }
   const webTabIds=new Map(),tabNodes=new Map();let nextWebTab=0;
   function updateTabs(batch){
     if(!Array.isArray(batch.tabs)||!batch.tabs.length)return;
@@ -193,6 +205,7 @@
       inputSync.reset();resizeEpoch++;lastSize='';
     }
     activeTab=batch.active_tab||activeTab;
+    embeddedState();
     const navigation=batch.tabs.find(t=>t.id===activeTab);
     globalThis.DOMBrowserChrome?.setNavigation(navigation?.can_back,navigation?.can_forward,!!navigation?.url&&navigation.url!=='about:blank');
     const options=batch.tabs.map((t,i)=>({id:t.id,label:(i+1)+'. '+(t.title||t.url||'Новая вкладка').slice(0,100)}));
@@ -737,6 +750,7 @@
       const label=displayRequest.mode==='pixels'?'Переключаю в экран…':'Переключаю в DOM…';
       if(state.textContent!==label)state.textContent=label;
     }
+    embeddedState();
     if(foot){
       const t=state.textContent;
       foot.hidden=!busy&&(t==='Подключено'||t.startsWith('Графический режим (вручную)'))&&!error.textContent.trim();
@@ -747,7 +761,7 @@
     cancelDisplay();
     displayError=message;
     state.textContent=lastDisplayFrame?.label||'Подключено';
-    if(message)error.textContent=' '+message;
+    if(message){error.textContent=' '+message;embed?.fail();}
     renderDisplayStatus();
   }
   function reconcileDisplay(){
@@ -912,7 +926,7 @@
       const result=await inputSync.barrier(()=>localTransport.returnClient());
       if(!result?.viewer_url)throw Error('Сессия изменилась');
       globalThis.DOMBrowserChrome?.workspace.saveSwitch();
-      location.replace(result.viewer_url);
+      location.replace(embed?.withScope(result.viewer_url)||result.viewer_url);
     }catch(e){
       returningClient=false;root.inert=false;
       document.querySelector('#tabbar').inert=false;address.disabled=false;
@@ -920,6 +934,7 @@
       error.textContent=' '+e.message;renderDisplayStatus();
     }
   }
+  if(embed)new MutationObserver(embeddedState).observe(document.body,{attributes:true,attributeFilter:['data-navigation-busy','data-navigation-error']});
   if(threeModes)localButton.addEventListener('click',()=>{void returnToClient();});
   displayButton.addEventListener('click',()=>{void toggleDisplay(threeModes?'pixels':undefined);});
   if(threeModes)domButton.addEventListener('click',()=>{void toggleDisplay('dom');});

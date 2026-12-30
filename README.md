@@ -190,6 +190,33 @@ has not yet been selected.
 
 DOMBrowser runs standalone by default. To distribute new sessions across private hosts (with or without Kubernetes/K3s), see [Optional worker pool](docs/worker-pool.md).
 
+### Embed the standalone viewer in a desktop
+
+Use the Local viewer's canonical entry from a deployment with its own
+authorized launcher. Set `DOM_MIRROR_FRAME_ANCESTORS` to the exact permitted
+desktop origin (and `'self'` if needed) on both the Local and mirror
+responses. Keep the launcher behind the appropriate deployment boundary;
+enabling framing does not authorize creating sessions. Do not copy the MCP
+bearer or viewer capabilities into the desktop's config.
+
+Add the desktop origin as `embed` and a distinct, tab-local UUID per window
+as `instance` on the viewer URL. The viewer keeps its own tab strip and uses
+the desktop's address and mode controls. Messages sent directly from the
+designated parent carry `protocol: "dombrowser.embed.v1"` and the same
+`instance`; the commands are `navigate` (`url`: an HTTP(S) URL), and `mode`
+(`mode`: `local`, `dom` or `screen`). The reverse messages are `ready`,
+`state` (`page` with real `url`, `title` and any `icon`, `mode`, `modes`,
+`loading`), `focus`, `error` and `origin`. Check the source window and exact
+origin before processing any message; `origin` announces the next trusted
+viewer document before handoff. Only a previously authenticated viewer origin
+may announce it. Commands do not cross into an arbitrary iframe or mint or
+transfer credentials to the parent.
+
+An embed does not grant MCP rights to a session that did not have them before:
+without the signed-in, mapped owner described next, the Local launcher still
+creates a viewer-only session. MCP clients must use their existing authorized
+session entry point.
+
 ### Desktop window as the signed-in owner
 
 A desktop that embeds the Local viewer can start a window as the owner's own
