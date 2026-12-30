@@ -141,3 +141,7 @@ body[data-home-open][data-navigation-error] .foot{display:block}
 @media(prefers-reduced-motion:reduce){#navigation-progress span{animation:none;width:100%;opacity:.8}body[data-navigation-busy] #reload svg{animation:none}}
 
 .home-site:disabled,.home-search button:disabled{opacity:.5;cursor:not-allowed}
+
+/* Host supplies address and mode controls; the viewer keeps its one tab strip. */
+body[data-embed-host] :is(#nav,#nav-reveal,#chrome-restore){display:none!important}
+body[data-embed-host] #surface{bottom:0!important}

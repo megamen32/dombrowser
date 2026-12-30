@@ -50,6 +50,7 @@ node --test --test-concurrency=1 --test-timeout=90000 \
   engine/test-widget-ax.test.mjs \
   engine/mode-policy.test.mjs \
   engine/mode-shell.test.mjs \
+  engine/embed-host.test.mjs \
   engine/live-mode-policy.test.mjs \
   engine/live-launcher.test.mjs \
   engine/network-policy.test.mjs \

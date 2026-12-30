@@ -3,7 +3,9 @@
 // The mirror uses WebSocket/SSE and falls back to polling the same RPC.
 (() => {
  const canonicalEntry=document.body.dataset.canonicalEntry||location.pathname;
- const bootstrap=globalThis.DOMBrowserBootstrap||{},viewKey='dombrowser:view-token',launcherKey='dombrowser:launcher-grant';
+ const bootstrap=globalThis.DOMBrowserBootstrap||{},embed=globalThis.DOMBrowserEmbed;
+ const key=name=>embed?.key(name)||name,viewKey=key('dombrowser:view-token'),launcherKey=key('dombrowser:launcher-grant');
+ const entry=embed?.withScope(canonicalEntry,false)||canonicalEntry;
  const publicLaunch=bootstrap.publicLaunch===true;
  const [raw,encodedHome]=location.hash.slice(1).split('&home=');
  let fragment='';try{fragment=decodeURIComponent(raw);}catch{}
@@ -27,7 +29,7 @@
   }catch{}
  }
  if(fragment)try{if(homeURL)sessionStorage.setItem(homeKey,homeURL);else sessionStorage.removeItem(homeKey)}catch{tokenRetained=false}
- if(tokenRetained&&grantRetained)history.replaceState(null,'',canonicalEntry);
+ if(tokenRetained&&grantRetained)history.replaceState(null,'',entry);
  let listener,session='',mode='push',stream=null,retry,started=false,wsDisabled=false,launchVisible=false,launchPromise=null,entryMessage='',queuedURL='';
  const emit=(method,params)=>listener?.({jsonrpc:'2.0',method,params});
  const error=e=>{const el=document.querySelector('#error');if(el)el.textContent=' '+(e?.message||String(e));};
@@ -49,6 +51,7 @@
  }
  function unavailable(message){
   stop();session='';
+  embed?.fail();
   emit('dom-browser/session-unavailable',{});
   showLauncher(message||'Сеанс завершён. Можно начать новый по адресу в строке браузера.');
  }
@@ -113,7 +116,7 @@
     const next=decodeURIComponent(url.hash.slice(1));if(!next||/\s/.test(next))throw Error('Получена неверная ссылка просмотра');
     stop();token=next;let retained=false;
     try{sessionStorage.setItem(viewKey,token);retained=sessionStorage.getItem(viewKey)===token;}catch{}
-    if(!launcherFragment||grantRetained)history.replaceState(null,'',canonicalEntry+(retained?'':'#'+encodeURIComponent(token)));
+    if(!launcherFragment||grantRetained)history.replaceState(null,'',entry+(retained?'':'#'+encodeURIComponent(token)));
     wsDisabled=false;
     await connect();
     while(queuedURL){
@@ -176,7 +179,7 @@
   if(!url)return false;
   if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
   globalThis.DOMBrowserChrome?.workspace?.saveSwitch();
-  stop();location.replace(url);return true;
+  stop();location.replace(embed?.withScope(url)||url);return true;
  }
  async function startStream(){
   if(!session||stream||document.hidden)return;

@@ -75,6 +75,7 @@ async function clientAsset(path,file){
 // Reject npm asset drift before accepting any browser session.
 if(localEnabled)for(const [path,[file]] of assets)if(path==='/scramjet/scramjet.js'||path.startsWith('/controller/'))await clientAsset(path,file);
 const clientAssetVersion=localEnabled?createHash('sha256').update(await readFile(new URL('sw.js',root))).update(JSON.stringify([...transformedAssets].sort(([a],[b])=>a<b?-1:a>b?1:0))).digest('hex'):'';
+const frameAncestors=process.env.DOM_MIRROR_FRAME_ANCESTORS||"'self'";
 const staticHeaders={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
 const json=(res,status,value)=>{res.writeHead(status,{...staticHeaders,'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value))};
 function webURL(raw){
@@ -763,12 +764,12 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
   }
   if(serverOnly&&await live.handle(req,res,path))return;
   if(req.method==='GET'&&path==='/'){
-   res.writeHead(200,{...staticHeaders,'Content-Type':'text/html; charset=utf-8','X-Frame-Options':'SAMEORIGIN'});
+   res.writeHead(200,{...staticHeaders,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':'frame-ancestors '+frameAncestors});
    return res.end(buildClientViewer({allowedModes}));
   }
   if(req.method==='GET'&&assets.has(path)){
    const [file,mime]=assets.get(path);
-   res.writeHead(200,{...staticHeaders,'Content-Type':mime,...(path==='/'?{'X-Frame-Options':'SAMEORIGIN'}:{})});
+   res.writeHead(200,{...staticHeaders,'Content-Type':mime});
    return res.end(await clientAsset(path,file));
   }
   if(req.method!=='POST'||!['/local-tool','/hello','/operation-id','/transport','/handoff','/recover-handoff','/complete-handoff','/abort-handoff','/activate-handoff','/complete-return','/cancel-return','/renew-return','/commit-handoff','/finalize-handoff','/transfer-status','/abort-transfer','/ack-transfer','/retire-return','/final-return','/ack-final-return'].includes(path))return json(res,404,{error:'Unknown client route'});
