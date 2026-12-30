@@ -8,6 +8,7 @@ test('owner login accepts the existing login file and refuses anything else',()=
   assert.deepEqual(parseOwnerLogin(JSON.stringify(valid)),{check:'http://127.0.0.1:18991/check',cookie:'gptadmin_auth',subjects:{alice:'owner'}});
   assert.deepEqual(parseOwnerLogin(JSON.stringify({...valid,login:undefined})).subjects,{alice:'owner'});
   assert.deepEqual(parseOwnerLogin(JSON.stringify({...valid,check:'http://[::1]:18991/check'})).check,'http://[::1]:18991/check');
+  assert.deepEqual(parseOwnerLogin(JSON.stringify({...valid,subjects:{alice:'host:alice:work'}})).subjects,{alice:'host:alice:work'});
   for(const raw of [
    '', '[]', 'null',
    JSON.stringify({...valid,check:'https://127.0.0.1:18991/check'}),
@@ -17,7 +18,6 @@ test('owner login accepts the existing login file and refuses anything else',()=
    JSON.stringify({...valid,cookie:'bad cookie'}),
    JSON.stringify({...valid,login:'http://auth.example/login'}),
    JSON.stringify({...valid,subjects:[]}),
-   JSON.stringify({...valid,subjects:{alice:'host:alice:work'}}),
    JSON.stringify({...valid,subjects:{alice:'Owner'}}),
    JSON.stringify({...valid,subjects:{alice:''}}),
   ]) assert.throws(()=>parseOwnerLogin(raw),/Invalid owner login configuration/);
