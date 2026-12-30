@@ -62,7 +62,7 @@ function fixture({preferences={},local=false,embedded=false,storage,sessionStora
   action:value=>actions.push(JSON.parse(JSON.stringify(value))),inputSync:{reset(){}},root:nodes.get('surface')};
  context.URL=URL;context.crypto=globalThis.crypto;context.sessionStorage=sessionStorage;context.location={ancestorOrigins:[origin]};
  context.window=context;context.parent=embedded?{postMessage(){}}:context;vm.createContext(context);vm.runInContext(chrome,context);
- vm.runInContext('let webTabs=[],webTabIds=new Map(),nextWebTab=0,activeTab,resizeEpoch=0,lastSize="",session="owned",tabNodes=new Map();\n'+update+'\nglobalThis.publish=updateTabs;',context);
+ vm.runInContext('let webTabs=[],webTabIds=new Map(),nextWebTab=0,activeTab,resizeEpoch=0,lastSize="",session="owned",tabNodes=new Map();\nfunction embeddedState(){}\n'+update+'\nglobalThis.publish=updateTabs;',context);
  function advance(ms){const end=clock+ms;while(true){const next=[...timers].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;clock=next[1].at;timers.delete(next[0]);next[1].fn();}clock=end;}
  return{context,body,bar,strip,nodes,actions,scrolled,advance,originalSaved,saved:()=>saved,
   publish:batch=>context.publish(batch),visible:()=>body.hasAttribute('data-tabs-peek'),
