@@ -341,12 +341,15 @@ async function adoptControl(control,data){
 // The signed-in owner's window is their own MCP session, adopted by this viewer.
 // A window that cannot become that session still opens, without agent access.
 async function ownerWindow(req,address){
+ let verified=false;
  try{
   const opened=await ownerSession.open(req.headers.cookie,address);
-  return opened?(await adoptControl(opened.control,{})).viewer_url:null;
+  if(!opened)return null;
+  verified=true;
+  return (await adoptControl(opened.control,{})).viewer_url;
  }catch(error){
   console.warn('Owner window session unavailable:',String(error.message).slice(0,200));
-  return null;
+  return verified?{owner_unavailable:true}:null;
  }
 }
 async function completeReturn(req,res,s){

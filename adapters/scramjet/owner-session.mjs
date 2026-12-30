@@ -4,9 +4,9 @@
 import {readFile} from 'node:fs/promises';
 import net from 'node:net';
 
-const profileName=/^[a-z0-9][a-z0-9_-]{0,47}$/;
+const profileName=/^[a-z0-9][a-z0-9_:-]{0,47}$/;
 const cookieName=/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const sessionID=/^[\w-]{1,128}$/;
+const sessionID=/^(?=.{1,128}$)(?:[a-z0-9][a-z0-9-]{0,62}~)?[\w-]{1,128}$/;
 
 // Same contract as the Connections login file: a loopback verifier names the
 // signed-in user and only a mapped user is admitted. Here the mapped value is
@@ -78,11 +78,11 @@ export async function createOwnerSession({loginFile=process.env.DOM_OWNER_LOGIN_
     if(!page)return null;
     const value=cookieValue(cookieHeader,config.cookie);
     if(!value)return null;
-    const check=await fetchImpl(config.check,{headers:{cookie:config.cookie+'='+value},redirect:'manual'});
+    const check=await fetchImpl(config.check,{headers:{cookie:config.cookie+'='+value},redirect:'manual',signal:AbortSignal.timeout(10000)});
     const profile=loginSubject(config,check.status,check.headers.get('x-gptadmin-user'));
     if(!profile)return null;
     const reply=await fetchImpl(mcp,{method:'POST',redirect:'manual',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},
-      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'browser_open',arguments:{profile,url:page}}})});
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'browser_open',arguments:{profile,url:page}}}),signal:AbortSignal.timeout(10000)});
     if(!reply.ok)throw Error('The owner browser session is unavailable');
     return ownerSession(await reply.json());
   }});
