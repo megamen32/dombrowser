@@ -3,13 +3,12 @@
 An independent Chromium browser runtime for humans and AI agents, with an
 interactive DOM mirror, native accessibility tree and browser actions.
 
-## Development and release policy
+## Development policy
 
-Keep one working checkout on `main` and one active Go release. Do not accumulate
-per-commit project copies in the home directory. Use temporary worktrees only
-for isolated changes. After merge, verify publication, preserve unique data and
-check for running consumers before removing them. Keep rollback artifacts in
-managed release storage, separate from source and temporary build output.
+Keep one working checkout on `main`. Do not accumulate per-commit project copies
+in the home directory. Use temporary worktrees only for isolated changes. After
+merge, preserve unique data and check for running consumers before removing them.
+Keep rollback artifacts separate from source and temporary build output.
 
 Use test-driven development: reproduce the user-visible failure first, make the
 smallest passing change, then refactor. Keep decisions in pure functions and
@@ -185,6 +184,17 @@ source tree, not a copy of deployment credentials, user data or infrastructure.
 Production deployments must explicitly migrate to it. Third-party components
 retain their original licenses. A project-wide license for newly published code
 has not yet been selected.
+
+### Linux package artifact
+
+After the unit and real-Chrome checks pass, the checks workflow stores a Linux
+x86-64 archive and SHA-256 checksum as the `dombrowser-linux-amd64-<commit>`
+artifact for 14 days. Download it from that `main` workflow run with
+`gh run download`. Extract the archive into a fresh directory: `bin/dombrowser-go`, `adapters/`, `engine/`,
+`static/`, `extension/` and `go-assets/` are at its root. The Node runtime
+dependencies are included; the host supplies Node.js 22+ and Chrome.
+`evidence/source` identifies the exact commit. No install or build step on
+the target host is needed.
 
 ## Optional worker pool
 
