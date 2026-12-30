@@ -19,9 +19,19 @@
  function cancel(){
   pending?.controller.abort();pending=null;observation=null;
  }
+ const writeDecision=(message,seen)=>{
+  const {name,snapshot,target,text}=message;
+  const op=name==='browser_click'?'click':name==='browser_type'?'type':'';
+  const node=Number.isInteger(target)?seen?.nodes[target-1]:null;
+  if(!op||!seen||seen.id!==snapshot||!node?.actions.includes(op)||
+     op==='type'&&(typeof text!=='string'||text.length>4096))return null;
+  const args={ref:seen.result.nodes[target-1].ref,...(op==='type'?{text,clear:true}:{})};
+  return {name,args};
+ };
  async function tool(message){
-  const {id,name,snapshot,target,text}=message;
-  if(!requestID(id)||pending)return;
+  const {id,name}=message;
+  if(!requestID(id))return;
+  if(pending){if(pending.id!==id)send('tool-result',{id,error:true});return;}
   const controller=new AbortController(),{signal}=controller,run={id,controller};
   pending=run;
   try{
@@ -40,12 +50,10 @@
     observation={id,result,nodes};
     value={snapshot:id,nodes,truncated:Boolean(result.truncated||result.nextOffset!=null||result.nodes.length>200)};
    }else{
-    const op=name==='browser_click'?'click':name==='browser_type'?'type':'';
-    const seen=observation,node=Number.isInteger(target)?seen?.nodes[target-1]:null;
-    if(!op||!node?.actions.includes(op)||seen.id!==snapshot||op==='type'&&(typeof text!=='string'||text.length>4096))throw Error();
+    const seen=observation,decision=writeDecision(message,seen);
+    if(!decision)throw Error();
     observation=null;
-    const args={ref:seen.result.nodes[target-1].ref,...(op==='type'?{text,clear:true}:{})};
-    const receipt=await active.tools.write(name,args,seen.result,signal);
+    const receipt=await active.tools.write(decision.name,decision.args,seen.result,signal);
     signal.throwIfAborted();
     if(receipt?.status!=='applied'&&receipt?.status!=='verified')throw Error();
     value={status:receipt.status};
@@ -74,6 +82,8 @@
    const url=checkedURL(message.url);
    if(url){cancel();active.navigate(url.href);}
   }else if(message.type==='tool'){
+   if(!requestID(message.id))return;
+   if(pending){if(pending.id!==message.id)send('tool-result',{id:message.id,error:true});return;}
    void tool(message);
   }else if(message.type==='tool-cancel'){
    if(pending?.id===message.id)cancel();
@@ -84,7 +94,7 @@
  window.addEventListener('pagehide',cancel);
  globalThis.DOMBrowserEmbed=Object.freeze({
   key:name=>name+':'+host+':'+instance,
-  withScope,focus,
+  withScope,focus,writeDecision,
   fail:()=>{cancel();send('error');},
   publish(handlers,{page,mode,loading,allowed}){
    active=handlers;

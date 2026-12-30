@@ -103,6 +103,35 @@ test('embed page tools take one exact target from this viewer’s snapshot',asyn
  assert.deepEqual(calls,[['browser_click','private-ref','private']]);
 });
 
+
+test('write decisions are pure and enforce snapshot, target, action, and text bounds',()=>{
+ const decide=fixture().bridge.writeDecision;
+ const seen={id:'snapshot',result:{nodes:[{ref:'private'}]},nodes:[{actions:['type']} ]};
+ const base={name:'browser_type',snapshot:'snapshot',target:1};
+ assert.equal(decide({...base,name:'browser_eval',text:'ok'},seen),null);
+ assert.equal(decide({...base,snapshot:'stale',text:'ok'},seen),null);
+ assert.equal(decide({...base,target:2,text:'ok'},seen),null);
+ assert.equal(decide({...base,text:7},seen),null);
+ assert.equal(decide({...base,text:'x'.repeat(4097)},seen),null);
+ assert.equal(JSON.stringify(decide({...base,text:'x'.repeat(4096)},seen)),
+  JSON.stringify({name:'browser_type',args:{ref:'private',text:'x'.repeat(4096),clear:true}}));
+});
+
+test('busy tool request rejects a distinct valid ID and ignores malformed or duplicate IDs',async()=>{
+ const f=fixture(),id='440b87ac-8a38-4e15-9182-353529617211';
+ let complete;
+ f.handlers.tools={read:()=>new Promise(resolve=>{complete=resolve;})};f.publish();
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ f.request({type:'tool',id:'bad',name:'browser_snapshot'});
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ f.request({type:'tool',id:'440b87ac-8a38-4e15-9182-353529617212',name:'browser_snapshot'});
+ assert.equal(f.messages.at(-1).data.error,true);
+ assert.equal(f.messages.filter(x=>x.data.type==='tool-result').length,1);
+ complete({documentId:'doc',revision:1,nodes:[]});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.messages.filter(x=>x.data.type==='tool-result').length,2);
+});
+
 test('cancellation discards a late snapshot reply and its controls',async()=>{
  const f=fixture(),id='440b87ac-8a38-4e15-9182-353529617211';
  let complete,signal;

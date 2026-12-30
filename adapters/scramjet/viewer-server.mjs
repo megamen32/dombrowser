@@ -17,6 +17,7 @@ import {toStorageState,fromStorageState,sessionStorageTransferOf} from './handof
 import {createGoBackend} from './go-backend.mjs';
 import {configuredStartURL} from './server-launcher.mjs';
 import {configuredPublicLaunch,createPublicLauncher} from './public-launcher.mjs';
+import {createOwnerSession,pageURL} from './owner-session.mjs';
 import {transformCookieAsset,COOKIE_ASSET_SHA256} from './cookie-compat.mjs';
 import {patchScramjetStorageSource} from './storage-bridge.js';
 import {configuredModes,requireMode,nativeMode} from '../../engine/mode-policy.mjs';
@@ -35,7 +36,8 @@ const sessions=new Map(),serverSessions=new Map(),lifetime=12*60*60*1000,maxSess
 const liveOptions={owner,startURL,publicLaunch,launcherCheckURL:checkedLauncherURL,publicBase:serverOnly?base:mirror,threeModes:true,allowedModes,canonicalRoot:serverOnly,onReturnClient:localEnabled?returnClient:null,onHello:id=>{const s=serverSessions.get(id);return s&&s.expires>Date.now()?{recent:s.recent||[],chrome:s.chrome,...(s.returnURL?{return_url:s.returnURL}:{}),...(s.returnFailure?{return_error:s.returnFailure}:{})}:{};}};
 // Go is opt-in. Avoid loading Playwright's browser module in that mode.
 const goBackend=process.env.DOM_GO_ENGINE_URL?await createGoBackend(liveOptions):null;
-const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:serverOnly?goBackend?.launcher:null,local:localEnabled?()=>createLocalSession(''):null});
+const ownerSession=goBackend&&localEnabled?await createOwnerSession():null;
+const publicLauncher=createPublicLauncher({origin:base,enabled:publicLaunch,launcher:serverOnly?goBackend?.launcher:null,local:localEnabled?address=>createLocalSession(pageURL(address)):null,owner:ownerSession?ownerWindow:null});
 // A Local-only adapter owns no native engine. Ordinary legacy Node MCP/profile
 // entry points remain available through their existing all-modes application.
 const legacyNative=!goBackend&&allowedModes.some(mode=>mode!=='scramjet')?await import('../../engine/browser.mjs'):null;
@@ -326,6 +328,29 @@ async function returnClient(id,data={},idleMs=0){
   sessions.set(s.token,s);
   return {viewer_url:s.returnURL};
  }finally{s.handoff=false}
+}
+// A control view of a server session moves that session to this Local viewer.
+async function adoptControl(control,data){
+ const {id,localProfile,expires}=await goBackend.adoptControl(control);
+ if(!serverSessions.has(id)){
+  if(sessions.size>=maxSessions)throw Object.assign(Error('Local capacity reached'),{status:409,code:'local_capacity'});
+  serverSessions.set(id,{serverId:id,localProfile,expires:Math.min(expires*1000,Date.now()+lifetime),viewerURL:base+'/view#'+control,phase:'transferred',forward:{activationState:'activated'},storageScope:randomUUID(),reads:new Set(),writes:0,inFlight:0});
+ }
+ return returnClient(id,data);
+}
+// The signed-in owner's window is their own MCP session, adopted by this viewer.
+// A window that cannot become that session still opens, without agent access.
+async function ownerWindow(req,address){
+ let verified=false;
+ try{
+  const opened=await ownerSession.open(req.headers.cookie,address);
+  if(!opened)return null;
+  verified=true;
+  return (await adoptControl(opened.control,{})).viewer_url;
+ }catch(error){
+  console.warn('Owner window session unavailable:',String(error.message).slice(0,200));
+  return verified?{owner_unavailable:true}:null;
+ }
 }
 async function completeReturn(req,res,s){
  const {revision,storageScope}=await body(req,8192);
@@ -739,13 +764,8 @@ const server=http.createServer({maxHeaderSize:32768},async(req,res)=>{
    const control=/^View ([\w.-]+)$/.exec(req.headers.authorization||'')?.[1];
    if(!control||req.headers.origin!==new URL(base).origin)return json(res,403,{error:'Control viewer required'});
    const data=await body(req,16384);
-   const {id,localProfile,expires}=await goBackend.adoptControl(control);
-   if(!serverSessions.has(id)){
-    if(sessions.size>=maxSessions)return json(res,409,{error:'Local capacity reached'});
-    serverSessions.set(id,{serverId:id,localProfile,expires:Math.min(expires*1000,Date.now()+lifetime),viewerURL:base+'/view#'+control,phase:'transferred',forward:{activationState:'activated'},storageScope:randomUUID(),reads:new Set(),writes:0,inFlight:0});
-   }
-   try{return json(res,200,await returnClient(id,data));}
-   catch(e){return json(res,409,{error:e.code==='startup_busy'?'Страница ещё запускается. Повторите переход.':'Состояние страницы пока нельзя перенести. Серверная вкладка сохранена.'});}
+   try{return json(res,200,await adoptControl(control,data));}
+   catch(e){return json(res,409,{error:e.code==='local_capacity'?'Local capacity reached':e.code==='startup_busy'?'Страница ещё запускается. Повторите переход.':'Состояние страницы пока нельзя перенести. Серверная вкладка сохранена.'});}
   }
   if(serverOnly&&path==='/view-api/bootstrap'){
    if(req.method!=='GET')return json(res,405,{error:'GET required'});
