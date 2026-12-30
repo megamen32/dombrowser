@@ -9,22 +9,26 @@ export function configuredPublicLaunch(raw=process.env.DOMBROWSER_PUBLIC_LAUNCH)
 
 // Only this opt-in entry is public. Native allocation still uses the existing
 // signed grant, durable prepared operation and native capacity admission.
-export function createPublicLauncher({origin,enabled=false,launcher,local,now=()=>Date.now()}){
- if(new URL(origin).origin!==origin||typeof enabled!=='boolean')throw Error('Invalid public launcher configuration');
+// A signed-in owner is answered before that opt-in: their window is their own session.
+export function createPublicLauncher({origin,enabled=false,launcher,local,owner=null,now=()=>Date.now()}){
+ if(new URL(origin).origin!==origin||typeof enabled!=='boolean'||owner!==null&&typeof owner!=='function')throw Error('Invalid public launcher configuration');
  let window=now(),issued=0;
  return Object.freeze({enabled,async handle(req,res){
   try{
    if(req.method!=='POST')return json(res,405,{error:'POST required',code:'method_not_allowed'},{Allow:'POST'});
-   if(!enabled)throw fail(403,'public_launch_disabled','Public browser startup is disabled');
    if(req.headers.origin!==origin||(req.headers['sec-fetch-site']!==undefined&&req.headers['sec-fetch-site']!=='same-origin'))
     throw fail(403,'launcher_origin_mismatch','Browser startup requires the canonical same origin');
    let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>1024)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
    let input;try{input=JSON.parse(raw||'{}');}catch{throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');}
    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)throw fail(400,'invalid_launch_request','Invalid launcher bootstrap request');
-   if(!launcher&&!local)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
+   if(!launcher&&!local&&!owner)throw fail(503,'launcher_unavailable','Server startup is temporarily unavailable');
    const current=now();if(current-window>=60_000){window=current;issued=0;}
    if(issued>=30)return json(res,429,{error:'Browser startup is busy; retry shortly',code:'public_launch_rate_limited'},{'Retry-After':'60'});
    issued++;
+   // The signed-in owner's window is their own session; everyone else needs the opt-in.
+   const ownerURL=owner?await owner(req):null;
+   if(ownerURL)return json(res,200,{owner_url:ownerURL});
+   if(!enabled)throw fail(403,'public_launch_disabled','Public browser startup is disabled');
    if(local){
     const minted=local();
     return json(res,200,{client_token:new URL(minted.url).hash.slice(1),expires_in:minted.expires_in});

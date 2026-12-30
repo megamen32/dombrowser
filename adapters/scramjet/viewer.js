@@ -1094,6 +1094,11 @@ async function start(){
   const launch=await fetch('/view-api/launcher',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store'});
   if(launch.ok){
    const grant=await launch.json();
+   // The signed-in owner's window continues in their own session, not a new one.
+   if(typeof grant.owner_url==='string'&&/^https?:\/\/[^#]+#[A-Za-z0-9_.-]+$/.test(grant.owner_url)&&new URL(grant.owner_url).origin===location.origin){
+    const target=globalThis.DOMBrowserEmbed?.withScope(grant.owner_url)||grant.owner_url;
+    location.replace(target);return;
+   }
    if(typeof grant.client_token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(grant.client_token)){
     token=grant.client_token;headers.Authorization='Client '+token;rememberClientURL('');
    }

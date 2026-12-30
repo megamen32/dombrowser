@@ -189,3 +189,22 @@ has not yet been selected.
 ## Optional worker pool
 
 DOMBrowser runs standalone by default. To distribute new sessions across private hosts (with or without Kubernetes/K3s), see [Optional worker pool](docs/worker-pool.md).
+
+### Desktop window as the signed-in owner
+
+A desktop that embeds the Local viewer can start a window as the owner's own
+MCP session, so an agent with MCP access sees the window's page as an ordinary
+tab. Configure the Local viewer with `DOM_OWNER_LOGIN_FILE` (the same JSON as
+the Connections login file: a loopback `check`, the login `cookie` and
+`subjects`, where each mapped subject is that user's durable browser profile)
+and `DOM_GO_MCP_TOKEN_FILE` (the worker's MCP bearer). The deployment must
+forward the login cookie to the viewer.
+
+On `/view-api/launcher` the viewer verifies the cookie through `check`, opens
+the owner's profile with the existing `browser_open` MCP tool and adopts that
+session into Local; the reply is `owner_url` and the window continues there.
+The capability stays inside the viewer document: it is never sent to the
+desktop, its configuration or the parent page. Without a signed-in, mapped
+user the window keeps its viewer-only session and no MCP client can see it.
+Agent access in Local mode needs the worker's transfer journal
+(`DOM_TRANSFER_JOURNAL_DIR`).

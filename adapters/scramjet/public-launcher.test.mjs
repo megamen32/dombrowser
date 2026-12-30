@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {createPublicLauncher,configuredPublicLaunch} from './public-launcher.mjs';
 import {createServerLauncher} from './server-launcher.mjs';
 
-async function fixture(t,{enabled=true,launcher}={}){
+async function fixture(t,{enabled=true,launcher,owner=null}={}){
  let handler;
  const server=http.createServer((req,res)=>handler.handle(req,res));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -16,7 +16,7 @@ async function fixture(t,{enabled=true,launcher}={}){
  launcher??={bootstrap:()=>({startURL:'https://airlockrun.ru/',allowedModes:['dom','pixels']}),mint:async()=>{
   mints++;return {url:origin+'/#launcher=fixture.'+'a'.repeat(43),expires_in:2592000};
  }};
- handler=createPublicLauncher({origin,enabled,launcher,now:()=>clock});
+ handler=createPublicLauncher({origin,enabled,launcher,owner,now:()=>clock});
  t.after(()=>new Promise(resolve=>server.close(resolve)));
  async function request(headers={},method='POST',body='{}'){
   const response=await fetch(origin+'/view-api/launcher',{method,headers,body:method==='GET'?undefined:body});
@@ -52,6 +52,18 @@ test('disabled public grant route cannot mint and mint admission is bounded',asy
  for(let i=0;i<30;i++)assert.equal((await f.request({origin:f.origin})).status,200);
  const limited=await f.request({origin:f.origin});assert.equal(limited.status,429);assert.equal(limited.value.code,'public_launch_rate_limited');assert.equal(f.mints,30);
  f.advance(60_000);assert.equal((await f.request({origin:f.origin})).status,200);
+});
+
+test('a signed-in owner gets their own session before the public opt-in',async t=>{
+  const owner=req=>req.headers.cookie==='gptadmin_auth=alice'?'https://viewer.example/?return=1#capability':null;
+  const closed=await fixture(t,{enabled:false,owner});
+  const mine=await closed.request({origin:closed.origin,cookie:'gptadmin_auth=alice'});
+  assert.equal(mine.status,200);assert.deepEqual(mine.value,{owner_url:'https://viewer.example/?return=1#capability'});assert.equal(closed.mints,0);
+  const anonymous=await closed.request({origin:closed.origin});
+  assert.equal(anonymous.status,403);assert.equal(anonymous.value.code,'public_launch_disabled');
+  const open=await fixture(t,{owner});
+  const guest=await open.request({origin:open.origin,cookie:'gptadmin_auth=bob'});
+  assert.equal(guest.status,200);assert.equal(guest.value.launcher_token,'fixture.'+'a'.repeat(43));
 });
 
 test('public mint allocates no native session and its grant reuses existing durable start admission',async t=>{
