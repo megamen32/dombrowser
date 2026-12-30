@@ -186,12 +186,12 @@ Production deployments must explicitly migrate to it. Third-party components
 retain their original licenses. A project-wide license for newly published code
 has not yet been selected.
 
-### Linux release package
+### Linux package artifact
 
-After the unit and real-Chrome checks pass on `main`, the existing checks
-workflow publishes a Linux x86-64 archive and SHA-256 checksum under the
-`dombrowser-<full commit SHA>` GitHub Release. Extract the archive into a
-fresh release directory: `bin/dombrowser-go`, `adapters/`, `engine/`,
+After the unit and real-Chrome checks pass, the checks workflow stores a Linux
+x86-64 archive and SHA-256 checksum as the `dombrowser-linux-amd64-<commit>`
+artifact for 14 days. Download it from that `main` workflow run with
+`gh run download`. Extract the archive into a fresh directory: `bin/dombrowser-go`, `adapters/`, `engine/`,
 `static/`, `extension/` and `go-assets/` are at its root. The Node runtime
 dependencies are included; the host supplies Node.js 22+ and Chrome.
 `evidence/source` identifies the exact commit. No install or build step on
