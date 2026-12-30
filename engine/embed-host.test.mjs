@@ -13,12 +13,12 @@ function fixture(params={embed:host,instance},framed=true){
  const parent={postMessage:(data,origin)=>messages.push({data,origin})};
  const window={parent,addEventListener:(name,fn)=>events.set(name,fn)};
  if(!framed)window.parent=window;
- const context={window,URL,URLSearchParams,JSON,location:new URL(client+'/?'+new URLSearchParams(params)),document:{body:{dataset:{}}}};
+ const context={window,AbortController,URL,URLSearchParams,JSON,location:new URL(client+'/?'+new URLSearchParams(params)),document:{body:{dataset:{}}}};
  runInNewContext(script,context);
  const bridge=context.DOMBrowserEmbed;
  const state={page:{url:'https://example.test/',title:'Fixture'},mode:'local',loading:false,allowed:['scramjet','pixels']};
  const handlers={navigate:url=>commands.push(['url',url]),mode:mode=>commands.push(['mode',mode])};
- return {bridge,messages,commands,state,publish:()=>bridge.publish(handlers,state),
+ return {bridge,messages,commands,state,handlers,publish:()=>bridge.publish(handlers,state),
   request:(data,origin=host,source=parent)=>events.get('message')({source,origin,data:{protocol,instance,...data}})};
 }
 
@@ -65,4 +65,82 @@ test('embed bridge precedes both standalone executors, absent in MCP Apps',()=>{
  assert.ok(local.indexOf(protocol)>=0&&local.indexOf(protocol)<local.indexOf('src="/viewer.js"'));
  assert.ok(live.indexOf(protocol)>=0&&live.indexOf(protocol)<live.indexOf("view-token'"));
  assert.ok(!buildViewer().includes(protocol));
+});
+
+test('embed page tools take one exact target from this viewer’s snapshot',async()=>{
+ const f=fixture(),calls=[];
+ const [id,write,repeat]=[
+  '440b87ac-8a38-4e15-9182-353529617211','440b87ac-8a38-4e15-9182-353529617212','440b87ac-8a38-4e15-9182-353529617213'
+ ];
+ f.handlers.tools={
+  read:()=>({documentId:'private',revision:4,nodes:[{ref:'private-ref',role:'button',name:'Save',actions:['click','key']}]}),
+  write:(name,args,seen)=>{calls.push([name,args.ref,seen.documentId]);return {status:'applied'};}
+ };
+ f.publish();
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ f.request({type:'tool',id,name:'browser_snapshot'},'https://other.example');
+ await flush();
+ assert.equal(f.messages.length,2);
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ await flush();
+ const snapshot=f.messages.at(-1).data;
+ assert.equal(snapshot.type,'tool-result');
+ assert.equal(snapshot.value.nodes[0].target,1);
+ assert.deepEqual([...snapshot.value.nodes[0].actions],['click']);
+ assert.equal(JSON.stringify(snapshot).includes('private'),false);
+ for(const [name,target,seen,allowed] of [
+  ['browser_eval',1,id,false],
+  ['browser_type',1,id,false],
+  ['browser_click',1,'other',false],
+  ['browser_click',2,id,false],
+  ['browser_click',1,id,true],
+  ['browser_click',1,id,false]
+ ]){
+  f.request({type:'tool',id:allowed?write:repeat,name,snapshot:seen,target});
+  await flush();
+  assert.equal(f.messages.at(-1).data.error,allowed?undefined:true);
+ }
+ assert.deepEqual(calls,[['browser_click','private-ref','private']]);
+});
+
+
+test('write decisions are pure and enforce snapshot, target, action, and text bounds',()=>{
+ const decide=fixture().bridge.writeDecision;
+ const seen={id:'snapshot',result:{nodes:[{ref:'private'}]},nodes:[{actions:['type']} ]};
+ const base={name:'browser_type',snapshot:'snapshot',target:1};
+ assert.equal(decide({...base,name:'browser_eval',text:'ok'},seen),null);
+ assert.equal(decide({...base,snapshot:'stale',text:'ok'},seen),null);
+ assert.equal(decide({...base,target:2,text:'ok'},seen),null);
+ assert.equal(decide({...base,text:7},seen),null);
+ assert.equal(decide({...base,text:'x'.repeat(4097)},seen),null);
+ assert.equal(JSON.stringify(decide({...base,text:'x'.repeat(4096)},seen)),
+  JSON.stringify({name:'browser_type',args:{ref:'private',text:'x'.repeat(4096),clear:true}}));
+});
+
+test('busy tool request rejects a distinct valid ID and ignores malformed or duplicate IDs',async()=>{
+ const f=fixture(),id='440b87ac-8a38-4e15-9182-353529617211';
+ let complete;
+ f.handlers.tools={read:()=>new Promise(resolve=>{complete=resolve;})};f.publish();
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ f.request({type:'tool',id:'bad',name:'browser_snapshot'});
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ f.request({type:'tool',id:'440b87ac-8a38-4e15-9182-353529617212',name:'browser_snapshot'});
+ assert.equal(f.messages.at(-1).data.error,true);
+ assert.equal(f.messages.filter(x=>x.data.type==='tool-result').length,1);
+ complete({documentId:'doc',revision:1,nodes:[]});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.messages.filter(x=>x.data.type==='tool-result').length,2);
+});
+
+test('cancellation discards a late snapshot reply and its controls',async()=>{
+ const f=fixture(),id='440b87ac-8a38-4e15-9182-353529617211';
+ let complete,signal;
+ f.handlers.tools={read:s=>{signal=s;return new Promise(resolve=>{complete=resolve;});}};
+ f.publish();
+ f.request({type:'tool',id,name:'browser_snapshot'});
+ f.request({type:'tool-cancel',id});
+ assert.equal(signal.aborted,true);
+ complete({documentId:'doc',revision:1,nodes:[]});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(f.messages.map(x=>x.data.type),['ready','state']);
 });

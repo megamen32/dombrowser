@@ -219,7 +219,7 @@
  window.DOMBrowserTransport=Object.freeze({
   subscribe(fn){listener=fn;},
   async workspace(body,signal){return (await request('/view-api/workspace',body,signal)).json()},
-  async call(name,args){return (await request('/view-api/rpc',{name,arguments:args})).json();},
+  async call(name,args,signal){return (await request('/view-api/rpc',{name,arguments:args},signal)).json();},
   async returnClient(){
    if(globalThis.DOMBrowserModes?.allows('scramjet')===false)throw Error('Локальный режим отключён в этом приложении');
    const payload={recent:globalThis.DOMBrowserHome?.entries()||[],chrome:globalThis.DOMBrowserChrome?.preferences()};

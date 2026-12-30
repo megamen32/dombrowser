@@ -163,7 +163,9 @@ func (st *session) webAction(input string) (map[string]any, error) {
 		Name       string
 		DocumentID string
 		Revision   int
+		Refs       bool
 		Args       struct {
+			Ref      string  `json:"ref,omitempty"`
 			Selector string  `json:"selector,omitempty"`
 			Text     *string `json:"text,omitempty"`
 			Key      string  `json:"key,omitempty"`
@@ -178,7 +180,7 @@ func (st *session) webAction(input string) (map[string]any, error) {
 	ctx := context.Background()
 	switch command.Name {
 	case "browser_snapshot":
-		raw, err := st.tabs[st.active].ContextAction(ctx, map[string]any{"name": command.Name, "tabId": st.active, "web": true})
+		raw, err := st.tabs[st.active].ContextAction(ctx, map[string]any{"name": command.Name, "tabId": st.active, "web": !command.Refs})
 		if err != nil {
 			return nil, err
 		}
